@@ -1228,6 +1228,7 @@ static int p36_session_load_payload_impl(p36_session *s, FILE *fp, uint64_t payl
                     p36_payload_read_tensor(ink->conv_attn_post[il], fp, conv_post_bytes, &remaining, err, errlen) != 0 ||
                     p36_payload_read_tensor(ink->conv_ffn_post[il], fp, conv_post_bytes, &remaining, err, errlen) != 0)
                     return 1;
+                ink->basin_sealed_blks[il] = 0u;
             }
         } else {
             for (uint32_t il = 0; il < P36_N_LAYER; il++) {

@@ -1,0 +1,159 @@
+#version 460
+
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_control_flow_attributes : require
+
+/* BasinKV Phase 1 — Zero-atomic 4-pass 4-bit (BF16) subgroup-ballot radix Top-K selector
+ * + 1-hop successor co-fetch for Inkling-2-Mini (forced wave32).
+ *
+ * Uses per-wave32 subgroupBallot counts in SGPRs (zero LDS histogram atomics, zero bank
+ * conflicts) and subgroupInclusiveAdd across the 16 bins (zero serial scan), writing
+ * `sink_blks` pinned blocks [0 .. sink_blks - 1] + `topk` top blocks directly into
+ * block_table[kvh * sel_stride + i]. Softmax in attn_decode_sparse is permutation-invariant.
+ *
+ * Dispatch: (n_head_kv = 8, 1, 1), local_size_x = 256 (8 wave32s). */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer ScoreBuf { vec2 score_buf[]; };
+layout(set = 0, binding = 1) writeonly buffer BlockTable { uint block_table[]; };
+
+layout(push_constant) uniform Push {
+    uint n_far_blk;
+    uint sink_blks;
+    uint topk;
+    uint score_stride;
+    uint sel_stride;
+    uint use_cofetch;
+} pc;
+
+shared uint sh_whist[8][16];
+shared uint sh_chosen_nib;
+shared uint sh_rem_next;
+shared uint sh_cnt_gt;
+shared uint sh_cnt_eq;
+
+uint float_to_ord(float x) {
+    if (isnan(x)) return 0u;
+    uint u = floatBitsToUint(x);
+    return ((u & 0x80000000u) != 0u) ? ~u : (u ^ 0x80000000u);
+}
+
+uint block_key16(uint off, uint b) {
+    uint k = float_to_ord(score_buf[off + b].x);
+    if (pc.use_cofetch != 0u && b > 0u) {
+        uint kp = float_to_ord(score_buf[off + b - 1u].y);
+        if (kp > 0u) kp -= 1u;
+        k = max(k, kp);
+    }
+    return k >> 16u; /* BF16 precision: sign + 8-bit exp + 7-bit mantissa */
+}
+
+void main(void) {
+    uint kvh = gl_WorkGroupID.x;
+    uint tid = gl_LocalInvocationID.x;
+    uint hw = tid >> 5u;
+    uint lane = tid & 31u;
+    uint off = kvh * pc.score_stride;
+    uint sel_off = kvh * pc.sel_stride;
+
+    uint n_cand = (pc.n_far_blk > pc.sink_blks) ? (pc.n_far_blk - pc.sink_blks) : 0u;
+    uint n_loop = pc.sink_blks + ((n_cand + 255u) & ~255u);
+
+    uint prefix = 0u;
+    uint mask = 0u;
+    uint rem = pc.topk;
+
+    /* 4-pass 4-bit MSB radix select (16 bits = BF16), zero LDS atomics. */
+    [[unroll]] for (int pass = 3; pass >= 0; pass--) {
+        uint shift = uint(pass) * 4u;
+        uint loc_c[16];
+        [[unroll]] for (uint i = 0u; i < 16u; i++) loc_c[i] = 0u;
+
+        for (uint b = pc.sink_blks + tid; b < n_loop; b += 256u) {
+            uint nib = 16u;
+            if (b < pc.n_far_blk) {
+                uint k = block_key16(off, b);
+                if ((k & mask) == prefix) nib = (k >> shift) & 15u;
+            }
+            [[unroll]] for (uint i = 0u; i < 16u; i++) {
+                loc_c[i] += bitCount(subgroupBallot(nib == i).x);
+            }
+        }
+
+        if (lane == 0u) {
+            [[unroll]] for (uint i = 0u; i < 16u; i++) sh_whist[hw][i] = loc_c[i];
+        }
+        barrier();
+
+        if (hw == 0u) {
+            uint rbin = 15u - (lane & 15u);
+            uint bin_sum = 0u;
+            if (lane < 16u) {
+                bin_sum = sh_whist[0][rbin] + sh_whist[1][rbin]
+                        + sh_whist[2][rbin] + sh_whist[3][rbin]
+                        + sh_whist[4][rbin] + sh_whist[5][rbin]
+                        + sh_whist[6][rbin] + sh_whist[7][rbin];
+            }
+            uint pref = subgroupInclusiveAdd(bin_sum);
+            uint prev_pref = pref - bin_sum;
+            if (lane < 16u && prev_pref < rem && rem <= pref) {
+                sh_chosen_nib = rbin;
+                sh_rem_next = rem - prev_pref;
+            }
+        }
+        barrier();
+
+        prefix |= (sh_chosen_nib << shift);
+        mask |= (15u << shift);
+        rem = sh_rem_next;
+    }
+
+    uint thresh = prefix;
+    if (tid < pc.sink_blks) {
+        block_table[sel_off + tid] = tid;
+    }
+    if (tid == 0u) {
+        sh_cnt_gt = 0u;
+        sh_cnt_eq = 0u;
+    }
+    barrier();
+
+    /* Collect strictly greater-than-threshold blocks with wave-coalesced atomics. */
+    for (uint b = pc.sink_blks + tid; b < n_loop; b += 256u) {
+        bool hit = (b < pc.n_far_blk) && (block_key16(off, b) > thresh);
+        uvec4 bal = subgroupBallot(hit);
+        uint wcnt = bitCount(bal.x);
+        uint wbase = 0u;
+        if (wcnt > 0u) {
+            if (lane == 0u) wbase = atomicAdd(sh_cnt_gt, wcnt);
+            wbase = subgroupBroadcastFirst(wbase);
+            if (hit) {
+                uint idx = wbase + subgroupBallotExclusiveBitCount(bal);
+                if (idx < pc.topk) block_table[sel_off + pc.sink_blks + idx] = b;
+            }
+        }
+    }
+    barrier();
+
+    uint gt_cnt = min(sh_cnt_gt, pc.topk);
+    uint need_eq = pc.topk - gt_cnt;
+    if (need_eq > 0u) {
+        for (uint b = pc.sink_blks + tid; b < n_loop; b += 256u) {
+            bool hit = (b < pc.n_far_blk) && (block_key16(off, b) == thresh);
+            uvec4 bal = subgroupBallot(hit);
+            uint wcnt = bitCount(bal.x);
+            uint wbase = 0u;
+            if (wcnt > 0u) {
+                if (lane == 0u) wbase = atomicAdd(sh_cnt_eq, wcnt);
+                wbase = subgroupBroadcastFirst(wbase);
+                if (hit) {
+                    uint idx = wbase + subgroupBallotExclusiveBitCount(bal);
+                    if (idx < need_eq) block_table[sel_off + pc.sink_blks + gt_cnt + idx] = b;
+                }
+            }
+        }
+    }
+}

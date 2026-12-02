@@ -1,0 +1,131 @@
+#version 460
+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_control_flow_attributes : require
+
+/* BasinKV Phase 1 — Shrunk-Box Quest INT8 index seeder for Inkling-2-Mini (D = 128, pure NoPE).
+ * Seals completed 32-token full-attention KV blocks into TWO 16-token sub-block summaries so
+ * scoring keeps BasinKV's B=16 precision while attention remains native blk32 zero-copy.
+ *
+ * Index entry layout [sub_blk, kvh, 68] (272 bytes, 16-byte aligned, canonical dim order 0..127):
+ *   words  0..31 : int8  mid[128]  (4 dims/word, scale = s_mid)
+ *   words 32..63 : uint8 rad[128]  (4 dims/word, scale = s_rad)
+ *   word  64     : packHalf2x16(vec2(s_mid, s_rad))
+ *   words 65..67 : padding
+ *
+ * Dispatch: (n_head_kv = 8, (blk_end - blk_begin) * 2, 1), local_size_x = 32 (forced wave32). */
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+#ifdef KV_Q4
+#define KV_WORDS 20u
+#define KV_ELEM uint
+void kvq4_h(uint w, uint sm, uint sh8, out f16vec2 lo, out f16vec2 hi) {
+    uint ws = w >> sh8;
+    uint p0 = (ws & 0x000f000fu) | 0x64006400u;
+    uint p1 = ((ws >> 4u) & 0x000f000fu) | 0x64006400u;
+    f16vec2 dm = unpackFloat2x16(sm);
+    f16vec2 d = f16vec2(dm.x);
+    f16vec2 m = f16vec2(dm.y);
+    lo = fma(unpackFloat2x16(p0) - f16vec2(1024.0hf), d, m);
+    hi = fma(unpackFloat2x16(p1) - f16vec2(1024.0hf), d, m);
+}
+vec4 perm_from_pair(vec4 v, uint is_odd) {
+    vec4 peer = subgroupShuffleXor(v, 1u);
+    return (is_odd == 0u) ? vec4(v.x, v.z, peer.x, peer.z)
+                          : vec4(peer.y, peer.w, v.y, v.w);
+}
+#elif defined(KV_Q8)
+#define KV_WORDS 34u
+#define KV_ELEM uint
+vec4 kvq8(uint w, uint sw, uint sshift) {
+    float d = unpackHalf2x16(sw >> sshift).x;
+    return vec4(float(bitfieldExtract(int(w), 0, 8)), float(bitfieldExtract(int(w), 8, 8)),
+                float(bitfieldExtract(int(w), 16, 8)), float(bitfieldExtract(int(w), 24, 8))) * d;
+}
+#else
+#define KV_WORDS 32u
+#define KV_ELEM f16vec4
+#endif
+
+layout(set = 0, binding = 0) readonly buffer CacheK { KV_ELEM cache_k[]; };
+layout(set = 0, binding = 1) writeonly buffer IdxBuf { uint idx_buf[]; };
+
+layout(push_constant) uniform Push {
+    uint n_head_kv;
+    uint blk_begin;
+    uint blk_end;
+    uint pad0;
+} pc;
+
+void main(void) {
+    uint kvh = gl_WorkGroupID.x;
+    uint sub_blk = pc.blk_begin * 2u + gl_WorkGroupID.y;
+    uint blk32 = sub_blk >> 1u;
+    if (blk32 >= pc.blk_end) return;
+    uint sub_half = sub_blk & 1u;
+    uint lane = gl_LocalInvocationID.x;
+
+#ifdef KV_Q4
+    uint lane_w = lane >> 1u;
+    uint lane_s = 16u + (lane >> 3u);
+    uint is_odd = lane & 1u;
+    uint sh8 = is_odd * 8u;
+#elif defined(KV_Q8)
+    uint lane_s = 32u + (lane >> 4u);
+    uint sshift = 16u * ((lane >> 3u) & 1u);
+#endif
+
+    uint blk_base = ((blk32 * pc.n_head_kv + kvh) * 32u + sub_half * 16u) * KV_WORDS;
+    vec4 kmin = vec4(1.0e30);
+    vec4 kmax = vec4(-1.0e30);
+
+    for (uint t = 0u; t < 16u; t++) {
+        uint hb = blk_base + t * KV_WORDS;
+#ifdef KV_Q4
+        f16vec2 lo, hi;
+        kvq4_h(cache_k[hb + lane_w], cache_k[hb + lane_s], sh8, lo, hi);
+        vec4 kv = perm_from_pair(vec4(lo, hi), is_odd);
+#elif defined(KV_Q8)
+        vec4 kv = kvq8(cache_k[hb + lane], cache_k[hb + lane_s], sshift);
+#else
+        vec4 kv = vec4(cache_k[hb + lane]);
+#endif
+        kmin = min(kmin, kv);
+        kmax = max(kmax, kv);
+    }
+
+    vec4 mid = 0.5 * (kmax + kmin);
+    vec4 rad = 0.5 * (kmax - kmin);
+
+    float max_mid = subgroupMax(max(max(abs(mid.x), abs(mid.y)), max(abs(mid.z), abs(mid.w))));
+    float max_rad = subgroupMax(max(max(rad.x, rad.y), max(rad.z, rad.w)));
+
+    float s_mid = float(float16_t(max_mid / 127.0));
+    if (max_mid > 0.0 && s_mid == 0.0) s_mid = 6.1035156e-5;
+    float s_rad = float(float16_t(max_rad / 255.0));
+    if (max_rad > 0.0 && s_rad == 0.0) s_rad = 6.1035156e-5;
+
+    ivec4 qm = (s_mid > 0.0) ? clamp(ivec4(round(mid / s_mid)), -127, 127) : ivec4(0);
+    uvec4 qr = (s_rad > 0.0) ? uvec4(clamp(ivec4(round(rad / s_rad)), 0, 255)) : uvec4(0u);
+
+    uint wm = (uint(qm.x) & 255u)
+            | ((uint(qm.y) & 255u) << 8u)
+            | ((uint(qm.z) & 255u) << 16u)
+            | ((uint(qm.w) & 255u) << 24u);
+    uint wr = (qr.x & 255u)
+            | ((qr.y & 255u) << 8u)
+            | ((qr.z & 255u) << 16u)
+            | ((qr.w & 255u) << 24u);
+
+    uint dst = (sub_blk * pc.n_head_kv + kvh) * 68u;
+    idx_buf[dst + lane] = wm;
+    idx_buf[dst + 32u + lane] = wr;
+    if (lane == 0u) {
+        idx_buf[dst + 64u] = packHalf2x16(vec2(s_mid, s_rad));
+    }
+}
