@@ -68,6 +68,13 @@ layout(set = 0, binding = 6) readonly buffer CacheV { KV_ELEM cache_v[]; };
 layout(set = 0, binding = 7) writeonly buffer OutBuf { vec4 out_buf[]; };
 layout(set = 0, binding = 8) readonly buffer NewK { KV_ELEM new_k[]; };
 layout(set = 0, binding = 9) readonly buffer NewV { KV_ELEM new_v[]; };
+#ifdef BASINKV_PAGED
+layout(set = 0, binding = 10) readonly buffer L2PBuf { int l2p[]; };
+uint next_resident_kb(uint kb, uint k_end_tile) {
+    while (kb < k_end_tile && l2p[kb >> 5u] < 0) kb += 32u;
+    return kb;
+}
+#endif
 
 layout(push_constant) uniform Push {
     uint n_head;
@@ -142,6 +149,34 @@ void main(void) {
     uint q_pos0 = pc.pos0 + t0;
 
     KV_RAW pk[ROWS_PER_HW], pv[ROWS_PER_HW];
+#ifdef BASINKV_PAGED
+#define FETCH_TILE(KB) \
+    { \
+        uint blk_base = (uint(l2p[(KB) >> 5u]) * pc.n_head_kv + kvh) * 32u * KV_WORDS; \
+        [[unroll]] for (uint r = 0u; r < ROWS_PER_HW; r++) { \
+            uint row = hw + r * BQ; \
+            uint k_idx = (KB) + row; \
+            pk[r] = KV_RAW_ZERO; pv[r] = KV_RAW_ZERO; \
+            if (k_idx < k_end_tile) { \
+                uint kv_base = blk_base + row * KV_WORDS; \
+                pk[r] = LOAD_RAW(cache_k, kv_base); \
+                pv[r] = LOAD_RAW(cache_v, kv_base); \
+            } \
+        } \
+    }
+    uint kb = next_resident_kb(k_min_tile, k_end_tile);
+    if (kb < k_end_tile) FETCH_TILE(kb)
+
+    while (kb < k_end_tile) {
+        uvec2 dv[ROWS_PER_HW];
+        [[unroll]] for (uint r = 0u; r < ROWS_PER_HW; r++) {
+            uint row = hw + r * BQ;
+            dv[r] = DECODE_U2(pv[r]);
+            sh_kv[row * K_STRIDE2 + lane] = DECODE_U2(pk[r]);
+        }
+        uint kb_next = next_resident_kb(kb + BK, k_end_tile);
+        if (kb_next < k_end_tile) FETCH_TILE(kb_next)
+#else
 #define FETCH_TILE(KB) \
     if (pc.is_swa == 0u) { \
         uint blk_base = (((KB) >> 5u) * pc.n_head_kv + kvh) * 32u * KV_WORDS; \
@@ -183,6 +218,7 @@ void main(void) {
             sh_kv[row * K_STRIDE2 + lane] = DECODE_U2(pk[r]);
         }
         if (kb + BK < k_end_tile) FETCH_TILE(kb + BK)
+#endif
         uint d_base = (q_pos0 >= kb + 31u) ? (q_pos0 - kb - 31u) : 0u;
         bool far_tile = d_base >= pc.rel_extent;
         if (!far_tile) {
@@ -261,6 +297,9 @@ void main(void) {
             }
         }
         barrier();
+#ifdef BASINKV_PAGED
+        kb = kb_next;
+#endif
     }
 
     if (active_t) {

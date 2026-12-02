@@ -66,6 +66,16 @@ layout(set = 0, binding = 7) writeonly buffer OutBuf { vec4 out_buf[]; };
 layout(set = 0, binding = 8) writeonly buffer PartBuf { float part_buf[]; };
 #ifdef BASINKV_SPARSE
 layout(set = 0, binding = 9) readonly buffer BlockTable { uint block_table[]; };
+#ifdef BASINKV_PAGED
+layout(set = 0, binding = 10) readonly buffer L2PBuf { int l2p[]; };
+#define KV_HEAD_BLK_NEAR(slot) (((uint(l2p[(slot) >> 5u]) * pc.n_head_kv + kvh) * 32u + ((slot) & 31u)) * KV_WORDS)
+#define BASINKV_IS_PAGED true
+#define BASINKV_L2P(b) l2p[(b)]
+#else
+#define KV_HEAD_BLK_NEAR(slot) KV_HEAD_BLK(slot)
+#define BASINKV_IS_PAGED false
+#define BASINKV_L2P(b) int(b)
+#endif
 layout(push_constant) uniform Push {
     uint n_head;
     uint n_head_kv;
@@ -269,7 +279,13 @@ vec4 perm_from_pair(vec4 v, uint is_odd) {
 #define ATTN_KV_BODY(CK, CV) do { \
     [[branch]] if (far_split) { \
         for (uint vb = vb_begin; vb < vb_end; vb++) { \
-            uint phys_blk = block_table[kvh * pc.sel_stride + vb]; \
+            uint log_blk = block_table[kvh * pc.sel_stride + vb]; \
+            uint phys_blk = log_blk; \
+            if (BASINKV_IS_PAGED) { \
+                int pb_i = BASINKV_L2P(log_blk); \
+                if (pb_i < 0) continue; \
+                phys_blk = uint(pb_i); \
+            } \
             uint base = (phys_blk * pc.n_head_kv + kvh) * 32u * KV_WORDS + hw * KV_WORDS; \
             [[unroll]] for (uint half_i = 0u; half_i < 2u; half_i++) { \
                 uint kv_base0 = base + half_i * (16u * KV_WORDS); \
@@ -298,8 +314,8 @@ vec4 perm_from_pair(vec4 v, uint is_odd) {
         float r2 = (lane < 16u) ? r_buf[(h_base + h0 + 2u) * 16u + lane] * LOG2E : 0.0; \
         for (; k + 8u < k_end; k += 16u) { \
             uint k1 = k + 8u; \
-            uint kv_base0 = KV_HEAD_BLK(k); \
-            uint kv_base1 = KV_HEAD_BLK(k1); \
+            uint kv_base0 = KV_HEAD_BLK_NEAR(k); \
+            uint kv_base1 = KV_HEAD_BLK_NEAR(k1); \
             uint dist0 = pos_t - k; \
             uint dist1 = pos_t - k1; \
             float rb0 = (dist0 < pc.rel_extent && lane < 16u) ? rel_bias[dist0 * 16u + lane] : 0.0; \
@@ -322,7 +338,7 @@ vec4 perm_from_pair(vec4 v, uint is_odd) {
             o2 = fma(vv0, vec4(p2a), fma(vv1, vec4(p2b), o2)); l2 += p2a + p2b; \
         } \
         if (k < k_end) { \
-            uint kv_base = KV_HEAD_BLK(k); \
+            uint kv_base = KV_HEAD_BLK_NEAR(k); \
             uint dist = pos_t - k; \
             float rb = (dist < pc.rel_extent && lane < 16u) ? rel_bias[dist * 16u + lane] : 0.0; \
             float s0, s1, s2; \

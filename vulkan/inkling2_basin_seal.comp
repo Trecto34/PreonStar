@@ -54,6 +54,9 @@ vec4 kvq8(uint w, uint sw, uint sshift) {
 
 layout(set = 0, binding = 0) readonly buffer CacheK { KV_ELEM cache_k[]; };
 layout(set = 0, binding = 1) writeonly buffer IdxBuf { uint idx_buf[]; };
+#ifdef BASINKV_PAGED
+layout(set = 0, binding = 2) readonly buffer L2PBuf { int l2p[]; };
+#endif
 
 layout(push_constant) uniform Push {
     uint n_head_kv;
@@ -80,7 +83,13 @@ void main(void) {
     uint sshift = 16u * ((lane >> 3u) & 1u);
 #endif
 
+#ifdef BASINKV_PAGED
+    int pb = l2p[blk32];
+    if (pb < 0) return;
+    uint blk_base = ((uint(pb) * pc.n_head_kv + kvh) * 32u + sub_half * 16u) * KV_WORDS;
+#else
     uint blk_base = ((blk32 * pc.n_head_kv + kvh) * 32u + sub_half * 16u) * KV_WORDS;
+#endif
     vec4 kmin = vec4(1.0e30);
     vec4 kmax = vec4(-1.0e30);
 

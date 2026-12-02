@@ -1462,6 +1462,94 @@ int p36_gpu_inkling2_attn_sparse_tensor(
         float                 alpha,
         uint32_t              use_cofetch);
 
+int p36_gpu_inkling2_conv_kv_store_paged_tensor(
+        const p36_gpu_tensor *k_in,
+        const p36_gpu_tensor *v_in,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              k_weight_offset,
+        uint64_t              v_weight_offset,
+        p36_gpu_tensor       *k_state,
+        p36_gpu_tensor       *v_state,
+        const p36_gpu_tensor *k_dyn,
+        const p36_gpu_tensor *v_dyn,
+        p36_gpu_tensor       *cache_k,
+        p36_gpu_tensor       *cache_v,
+        const p36_gpu_tensor *l2p_buf,
+        uint32_t              n_head_kv,
+        uint32_t              n_tok,
+        uint32_t              pos0,
+        uint32_t              kv_cap,
+        float                 inv_scale,
+        float                 qk_clip);
+
+int p36_gpu_inkling2_basin_seal_paged_tensor(
+        const p36_gpu_tensor *cache_k,
+        p36_gpu_tensor       *idx_buf,
+        const p36_gpu_tensor *l2p_buf,
+        uint32_t              n_head_kv,
+        uint32_t              blk_begin,
+        uint32_t              blk_end);
+
+int p36_gpu_inkling2_basin_select_tensor(
+        const p36_gpu_tensor *q,
+        const p36_gpu_tensor *idx_buf,
+        p36_gpu_tensor       *sel_out,
+        uint32_t              n_head_kv,
+        uint32_t              n_far_blk,
+        uint32_t              sink_blks,
+        uint32_t              topk,
+        float                 scale,
+        float                 alpha,
+        uint32_t              use_cofetch);
+
+int p36_gpu_inkling2_attn_sparse_paged_tensor(
+        p36_gpu_tensor       *out,
+        const p36_gpu_tensor *q,
+        const p36_gpu_tensor *r,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              rel_bias_offset,
+        uint64_t              rel_bias_bytes,
+        const p36_gpu_tensor *sinks,
+        const p36_gpu_tensor *gate,
+        const p36_gpu_tensor *cache_k,
+        const p36_gpu_tensor *cache_v,
+        const p36_gpu_tensor *idx_buf,
+        p36_gpu_tensor       *sel_out,
+        const p36_gpu_tensor *l2p_buf,
+        uint32_t              n_head,
+        uint32_t              n_head_kv,
+        uint32_t              pos0,
+        uint32_t              kv_cap,
+        uint32_t              rel_extent,
+        float                 scale,
+        uint32_t              sink_blks,
+        uint32_t              topk,
+        float                 alpha,
+        uint32_t              use_cofetch);
+
+int p36_gpu_inkling2_attn_prefill_paged_tensor(
+        p36_gpu_tensor       *out,
+        const p36_gpu_tensor *q,
+        const p36_gpu_tensor *r,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              rel_bias_offset,
+        uint64_t              rel_bias_bytes,
+        const p36_gpu_tensor *sinks,
+        const p36_gpu_tensor *gate,
+        const p36_gpu_tensor *cache_k,
+        const p36_gpu_tensor *cache_v,
+        const p36_gpu_tensor *l2p_buf,
+        uint32_t              n_head,
+        uint32_t              n_head_kv,
+        uint32_t              n_tok,
+        uint32_t              pos0,
+        uint32_t              kv_cap,
+        uint32_t              rel_extent,
+        float                 scale);
+
 int p36_gpu_inkling2_router_topk_tensor(
         p36_gpu_tensor       *selected,
         p36_gpu_tensor       *weights,

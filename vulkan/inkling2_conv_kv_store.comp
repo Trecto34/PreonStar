@@ -88,6 +88,9 @@ void store_q8(float x0, float x1, uint tid, uint hb, bool is_k) {
 layout(set = 0, binding = 8) writeonly buffer CacheK { float16_t cache_k[]; };
 layout(set = 0, binding = 9) writeonly buffer CacheV { float16_t cache_v[]; };
 #endif
+#ifdef BASINKV_PAGED
+layout(set = 0, binding = 10) readonly buffer L2PBuf { int l2p[]; };
+#endif
 
 layout(push_constant) uniform Push {
     uint n_head_kv;
@@ -170,9 +173,14 @@ void main(void) {
          * is_swa == 1: SWA ring buffer (wrapped by mask), linear [slot, h].
          * is_swa == 2: SWA prefill staging buffer (unwrapped), linear [slot, h]. */
         uint slot = (pc.is_swa == 1u) ? (pos & mask) : pos;
+#ifdef BASINKV_PAGED
+        uint phys_blk = uint(l2p[slot >> 5u]);
+        uint kv_idx = ((phys_blk * pc.n_head_kv + h) * 32u) + (slot & 31u);
+#else
         uint kv_idx = (pc.is_swa == 0u)
                     ? ((((slot >> 5u) * pc.n_head_kv + h) * 32u) + (slot & 31u))
                     : (slot * pc.n_head_kv + h);
+#endif
 #ifdef KV_Q4
         uint hb = kv_idx * 20u;
         store_q4(ko0 * kf, ko1 * kf, tid, hb, true);
