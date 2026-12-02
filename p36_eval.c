@@ -1765,6 +1765,7 @@ static eval_config parse_options(int argc, char **argv) {
             c.plain = true;
         } else if (!strcmp(arg, "--self-test-extractors")) {
             c.self_test_extractors = true;
+        } else if (p36_cli_parse_basinkv_arg(arg, &i, argc, argv, "p36-eval")) {
         } else {
             fprintf(stderr, "p36-eval: unknown option: %s\n", arg);
             usage(stderr, NULL);

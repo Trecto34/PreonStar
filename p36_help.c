@@ -183,6 +183,23 @@ static void print_model_runtime(FILE *fp, const help_colors *c,
     opt(fp, c, "--attn-span N",
         "Attention split-K span in keys. Default: 512. 128 measured +2.2% at ctx 2048 only; "
         "error and combine cost both scale with context/span, so it is NOT validated for long context.");
+    opt(fp, c, "--basinkv",
+        "Opt-in long-context sparse KV (in-RAM BasinKV). Default: off, dense full-KV processing.");
+    opt(fp, c, "--basinkv-prefill",
+        "Opt-in block-sparse prefill; auto-enabled past --basinkv-pf-min-ctx tokens. Default: off.");
+    opt(fp, c, "--basinkv-pf-min-ctx N",
+        "Context length from which block-sparse prefill engages. Default: 16384.");
+    opt(fp, c, "--basinkv-prefill-topk N",
+        "Per-64-token-tile attended blocks kept during sparse prefill. Default: 96.");
+    opt(fp, c, "--basinkv-nvme / --basinkv-nvme-dir DIR",
+        "Page evicted KV blocks to NVMe (default dir ~/.p36/basinkv-swap) instead of RAM only.");
+    opt(fp, c, "--basinkv-ram-mb N",
+        "RAM budget in MiB for resident (non-evicted) KV blocks in NVMe mode. Default: 320.");
+    opt(fp, c, "--basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N",
+        "Decode-side sparse-KV knobs: far blocks kept per layer, sink blocks, and min context. "
+        "Defaults: 30 / 2 / 8192.");
+    opt(fp, c, "--basinkv-alpha F / --basinkv-resident N / --basinkv-prefetch-cap N / --basinkv-no-cofetch",
+        "Further BasinKV tuning; see P36_BASINKV_* env vars. --basinkv-stats prints counters.");
     if (full) {
         if (tool != P36_HELP_BENCH) {
             opt(fp, c, "--mtp FILE", "Optional MTP support GGUF used for draft-token probes.");

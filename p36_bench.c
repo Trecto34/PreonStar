@@ -95,6 +95,13 @@ static void usage(FILE *fp) {
         "                         Benchmarking only; observed to break long-context chat.\n"
         "  --attn-span N          Split-K span in keys. Default 512. 128 measured +2.2%% at ctx 2048 only;\n"
         "                         error and combine cost both scale with context/span. Not validated long-context.\n"
+        "  --basinkv              Opt-in long-context sparse KV (in-RAM). Default: off (dense full-KV).\n"
+        "  --basinkv-prefill      Opt-in block-sparse prefill past --basinkv-pf-min-ctx tokens.\n"
+        "  --basinkv-pf-min-ctx N Sparse-prefill threshold. Default: 16384.\n"
+        "  --basinkv-prefill-topk N  Attended blocks per 64-token tile. Default: 96.\n"
+        "  --basinkv-nvme [DIR via --basinkv-nvme-dir]  NVMe KV pager. --basinkv-ram-mb N  RAM budget MiB (320).\n"
+        "  --basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N  Decode sparse-KV knobs (30/2/8192).\n"
+        "  --basinkv-stats        Print BasinKV counters at exit.\n"
         "  --quality              Prefer exact kernels where applicable.\n"
         "  -ctk, --cache-type-k TYPE\n"
         "                         KV cache K type: f16, q8_0, or q4_0.\n"
@@ -344,6 +351,7 @@ static bench_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--ssd-streaming-preload-experts")) {
             int v = parse_int(need_arg(&i, argc, argv, arg), arg);
             c.ssd_streaming_preload_experts = (uint32_t)v;
+        } else if (p36_cli_parse_basinkv_arg(arg, &i, argc, argv, "p36-bench")) {
         } else {
             fprintf(stderr, "p36-bench: unknown option: %s\n", arg);
             usage(stderr);

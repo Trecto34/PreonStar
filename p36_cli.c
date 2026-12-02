@@ -149,6 +149,22 @@ static void usage(FILE *fp) {
         "  --attn-span N\n"
         "      Attention split-K span in keys. Default: 512. 128 measured +2.2%% at ctx 2048 only;\n"
         "      error and combine cost both scale with context/span. Not validated for long context.\n"
+        "  --basinkv\n"
+        "      Opt-in long-context sparse KV (in-RAM BasinKV). Default: off (dense full-KV).\n"
+        "  --basinkv-prefill\n"
+        "      Opt-in block-sparse prefill past --basinkv-pf-min-ctx tokens (default 16384).\n"
+        "  --basinkv-prefill-topk N\n"
+        "      Attended blocks per 64-token tile during sparse prefill. Default: 96.\n"
+        "  --basinkv-nvme\n"
+        "      Page evicted KV blocks to NVMe (default dir ~/.p36/basinkv-swap).\n"
+        "  --basinkv-nvme-dir DIR\n"
+        "      Use DIR as the NVMe swap directory instead of the default.\n"
+        "  --basinkv-ram-mb N\n"
+        "      RAM budget in MiB for resident KV blocks in NVMe mode. Default: 320.\n"
+        "  --basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N\n"
+        "      Decode-side sparse-KV knobs. Defaults: 30 / 2 / 8192.\n"
+        "  --basinkv-stats\n"
+        "      Log BasinKV counters (evictions, NVMe I/O, hit rate).\n"
         "\n"
         "Prompt and generation:\n"
         "  -p, --prompt TEXT\n"
@@ -1782,6 +1798,7 @@ static cli_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--server")) {
             fprintf(stderr, "p36: use p36-server for the HTTP server\n");
             exit(2);
+        } else if (p36_cli_parse_basinkv_arg(arg, &i, argc, argv, "p36")) {
         } else {
             fprintf(stderr, "p36: unknown option: %s\n", arg);
             usage(stderr);

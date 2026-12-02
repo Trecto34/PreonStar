@@ -207,6 +207,7 @@ static server_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--cuda")) {
             server_log(P36_LOG_DEFAULT, "p36-server: %s is not supported; use --vulkan or --cpu", arg);
             exit(2);
+        } else if (p36_cli_parse_basinkv_arg(arg, &i, argc, argv, "p36-server")) {
         } else {
             server_log(P36_LOG_DEFAULT, "p36-server: unknown option: %s", arg);
             usage(stderr);
