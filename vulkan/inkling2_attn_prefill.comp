@@ -66,8 +66,13 @@ layout(set = 0, binding = 4) readonly buffer GateBuf { vec4 gate_buf[]; };
 layout(set = 0, binding = 5) readonly buffer CacheK { KV_ELEM cache_k[]; };
 layout(set = 0, binding = 6) readonly buffer CacheV { KV_ELEM cache_v[]; };
 layout(set = 0, binding = 7) writeonly buffer OutBuf { vec4 out_buf[]; };
+#ifdef BASINKV_SPARSE_PF
+layout(set = 0, binding = 8) readonly buffer PfBlockTable { uint pf_blktbl[]; };
+layout(set = 0, binding = 9) readonly buffer NewV { KV_ELEM new_v[]; };
+#else
 layout(set = 0, binding = 8) readonly buffer NewK { KV_ELEM new_k[]; };
 layout(set = 0, binding = 9) readonly buffer NewV { KV_ELEM new_v[]; };
+#endif
 #ifdef BASINKV_PAGED
 layout(set = 0, binding = 10) readonly buffer L2PBuf { int l2p[]; };
 uint next_resident_kb(uint kb, uint k_end_tile) {
@@ -85,6 +90,12 @@ layout(push_constant) uniform Push {
     uint is_swa;
     uint rel_extent;
     float scale;
+#ifdef BASINKV_SPARSE_PF
+    uint n_sel_far;
+    uint near_begin;
+    uint sel_stride;
+    uint qtile_shift;
+#endif
 } pc;
 
 const uint BK = 32u;
@@ -149,7 +160,154 @@ void main(void) {
     uint q_pos0 = pc.pos0 + t0;
 
     KV_RAW pk[ROWS_PER_HW], pv[ROWS_PER_HW];
+#ifdef BASINKV_SPARSE_PF
+#define FETCH_PHYS(PHYS_BLK, KB_LOG) \
+    { \
+        uint blk_base = ((PHYS_BLK) * pc.n_head_kv + kvh) * 32u * KV_WORDS; \
+        [[unroll]] for (uint r = 0u; r < ROWS_PER_HW; r++) { \
+            uint row = hw + r * BQ; \
+            uint k_idx = (KB_LOG) + row; \
+            pk[r] = KV_RAW_ZERO; pv[r] = KV_RAW_ZERO; \
+            if (k_idx < k_end_tile) { \
+                uint kv_base = blk_base + row * KV_WORDS; \
+                pk[r] = LOAD_RAW(cache_k, kv_base); \
+                pv[r] = LOAD_RAW(cache_v, kv_base); \
+            } \
+        } \
+    }
+
+    /* Pass 1: Far sparse tiles from per-64-token super-tile pf_blktbl (far_tile = true always). */
+    {
+        uint qtile = t0 >> pc.qtile_shift;
+        uint sel_base = (qtile * pc.n_head_kv + kvh) * pc.sel_stride;
+        uint vi = 0u;
+        uint cur_phys = 0u, cur_kb = 0u;
+        while (vi < pc.n_sel_far) {
+            uint lb = pf_blktbl[sel_base + vi];
 #ifdef BASINKV_PAGED
+            int pb = l2p[lb];
+            if (pb < 0) { vi++; continue; }
+            cur_phys = uint(pb);
+#else
+            cur_phys = lb;
+#endif
+            cur_kb = lb << 5u;
+            break;
+        }
+        if (vi < pc.n_sel_far) FETCH_PHYS(cur_phys, cur_kb)
+
+        while (vi < pc.n_sel_far) {
+            uvec2 dv[ROWS_PER_HW];
+            [[unroll]] for (uint r = 0u; r < ROWS_PER_HW; r++) {
+                uint row = hw + r * BQ;
+                dv[r] = DECODE_U2(pv[r]);
+                sh_kv[row * K_STRIDE2 + lane] = DECODE_U2(pk[r]);
+            }
+            uint vi_next = vi + 1u;
+            uint next_phys = 0u, next_kb = 0u;
+            while (vi_next < pc.n_sel_far) {
+                uint lb = pf_blktbl[sel_base + vi_next];
+#ifdef BASINKV_PAGED
+                int pb = l2p[lb];
+                if (pb < 0) { vi_next++; continue; }
+                next_phys = uint(pb);
+#else
+                next_phys = lb;
+#endif
+                next_kb = lb << 5u;
+                break;
+            }
+            if (vi_next < pc.n_sel_far) FETCH_PHYS(next_phys, next_kb)
+            barrier();
+
+            {
+                bool valid = active_t;
+                float s0 = NEG, s1 = NEG, s2 = NEG;
+                if (valid) {
+                    uint kr = lane * K_STRIDE2;
+                    float a0 = 0.0, a1 = 0.0, a2 = 0.0;
+                    [[unroll]] for (uint c = 0u; c < 16u; c++) {
+                        uvec2 ka = sh_kv[kr + 2u * c];
+                        uvec2 kb2 = sh_kv[kr + 2u * c + 1u];
+                        a0 += dot8(sh_q[hw][0][c], ka.x, ka.y, kb2.x, kb2.y);
+                        a1 += dot8(sh_q[hw][1][c], ka.x, ka.y, kb2.x, kb2.y);
+                        a2 += dot8(sh_q[hw][2][c], ka.x, ka.y, kb2.x, kb2.y);
+                    }
+                    s0 = a0; s1 = a1; s2 = a2;
+                }
+                float mn0 = max(m0, subgroupClusteredMax(s0, 32u));
+                float mn1 = max(m1, subgroupClusteredMax(s1, 32u));
+                float mn2 = max(m2, subgroupClusteredMax(s2, 32u));
+                float p0 = valid ? exp2(s0 - mn0) : 0.0;
+                float p1 = valid ? exp2(s1 - mn1) : 0.0;
+                float p2 = valid ? exp2(s2 - mn2) : 0.0;
+                float al0 = exp2(m0 - mn0), al1 = exp2(m1 - mn1), al2 = exp2(m2 - mn2);
+                l0 = fma(l0, al0, subgroupClusteredAdd(p0, 32u));
+                l1 = fma(l1, al1, subgroupClusteredAdd(p1, 32u));
+                l2 = fma(l2, al2, subgroupClusteredAdd(p2, 32u));
+                m0 = mn0; m1 = mn1; m2 = mn2;
+                o0 *= al0; o1 *= al1; o2 *= al2;
+
+                barrier();
+                [[unroll]] for (uint r = 0u; r < ROWS_PER_HW; r++) {
+                    uint row = hw + r * BQ;
+                    sh_kv[row * 32u + lane] = dv[r];
+                }
+                sh_rbp[(hw * BK + lane) * 2u + 0u] = packFloat2x16(f16vec2(float16_t(p0), float16_t(p1)));
+                sh_rbp[(hw * BK + lane) * 2u + 1u] = packFloat2x16(f16vec2(float16_t(p2), float16_t(0.0)));
+                barrier();
+
+                [[unroll]] for (uint jb = 0u; jb < BK; jb += 8u) {
+                    f16vec4 pa0 = f16vec4(0.0), pa1 = f16vec4(0.0), pa2 = f16vec4(0.0);
+                    [[unroll]] for (uint jj = 0u; jj < 8u; jj++) {
+                        uint j = jb + jj;
+                        f16vec2 p01 = unpackFloat2x16(sh_rbp[(hw * BK + j) * 2u + 0u]);
+                        f16vec2 p23 = unpackFloat2x16(sh_rbp[(hw * BK + j) * 2u + 1u]);
+                        uvec2 vu = sh_kv[j * 32u + lane];
+                        f16vec4 vv = f16vec4(unpackFloat2x16(vu.x), unpackFloat2x16(vu.y));
+                        pa0 = fma(vv, f16vec4(p01.x), pa0);
+                        pa1 = fma(vv, f16vec4(p01.y), pa1);
+                        pa2 = fma(vv, f16vec4(p23.x), pa2);
+                    }
+                    o0 += vec4(pa0);
+                    o1 += vec4(pa1);
+                    o2 += vec4(pa2);
+                }
+            }
+            barrier();
+            vi = vi_next;
+            cur_phys = next_phys;
+            cur_kb = next_kb;
+        }
+    }
+
+    /* Pass 2: Dense near window + causal current chunk [near_begin .. k_end_tile). */
+#ifdef BASINKV_PAGED
+#define FETCH_TILE(KB) FETCH_PHYS(uint(l2p[(KB) >> 5u]), (KB))
+    uint kb = next_resident_kb(pc.near_begin, k_end_tile);
+    if (kb < k_end_tile) FETCH_TILE(kb)
+    while (kb < k_end_tile) {
+        uvec2 dv[ROWS_PER_HW];
+        [[unroll]] for (uint r = 0u; r < ROWS_PER_HW; r++) {
+            uint row = hw + r * BQ;
+            dv[r] = DECODE_U2(pv[r]);
+            sh_kv[row * K_STRIDE2 + lane] = DECODE_U2(pk[r]);
+        }
+        uint kb_next = next_resident_kb(kb + BK, k_end_tile);
+        if (kb_next < k_end_tile) FETCH_TILE(kb_next)
+#else
+#define FETCH_TILE(KB) FETCH_PHYS((KB) >> 5u, (KB))
+    FETCH_TILE(pc.near_begin)
+    for (uint kb = pc.near_begin; kb < k_end_tile; kb += BK) {
+        uvec2 dv[ROWS_PER_HW];
+        [[unroll]] for (uint r = 0u; r < ROWS_PER_HW; r++) {
+            uint row = hw + r * BQ;
+            dv[r] = DECODE_U2(pv[r]);
+            sh_kv[row * K_STRIDE2 + lane] = DECODE_U2(pk[r]);
+        }
+        if (kb + BK < k_end_tile) FETCH_TILE(kb + BK)
+#endif
+#elif defined(BASINKV_PAGED)
 #define FETCH_TILE(KB) \
     { \
         uint blk_base = (uint(l2p[(KB) >> 5u]) * pc.n_head_kv + kvh) * 32u * KV_WORDS; \

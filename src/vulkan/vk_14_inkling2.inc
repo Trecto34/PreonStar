@@ -34,16 +34,26 @@ static p36_vk_kernel p36_vk_ink_attn_decode_sparse_paged;
 static p36_vk_kernel p36_vk_ink_basin_seal;
 static p36_vk_kernel p36_vk_ink_basin_seal_paged;
 static p36_vk_kernel p36_vk_ink_basin_score;
+static p36_vk_kernel p36_vk_ink_basin_score_pf;
+static p36_vk_kernel p36_vk_ink_basin_qpool;
 static p36_vk_kernel p36_vk_ink_basin_topk;
 static p36_vk_kernel p36_vk_ink_attn_combine;
 static p36_vk_kernel p36_vk_ink_attn_combine_batch;
 static p36_vk_kernel p36_vk_ink_attn_prefill;
 static p36_vk_kernel p36_vk_ink_attn_prefill_paged;
+static p36_vk_kernel p36_vk_ink_attn_prefill_sparse;
+static p36_vk_kernel p36_vk_ink_attn_prefill_sparse_paged;
 static p36_gpu_tensor *p36_vk_ink_attn_parts = NULL;
 static p36_gpu_tensor *p36_vk_ink_attn_parts_batch = NULL;
 static p36_gpu_tensor *p36_vk_ink_basin_scores = NULL;
 static uint32_t        p36_vk_ink_basin_scores_cap = 0;
 static p36_gpu_tensor *p36_vk_ink_basin_blktbl = NULL;
+static p36_gpu_tensor *p36_vk_ink_basin_qpool_buf = NULL;
+static uint32_t        p36_vk_ink_basin_qpool_tiles = 0;
+static p36_gpu_tensor *p36_vk_ink_basin_pf_scores = NULL;
+static uint64_t        p36_vk_ink_basin_pf_scores_bytes = 0;
+static p36_gpu_tensor *p36_vk_ink_basin_pf_blktbl = NULL;
+static uint32_t        p36_vk_ink_basin_pf_blktbl_tiles = 0;
 static p36_vk_kernel p36_vk_ink_gu_dec_iq2xxs;
 static p36_vk_kernel p36_vk_ink_gu_dec_iq2xs;
 static p36_vk_kernel p36_vk_ink_gu_dec_iq2s;
@@ -123,11 +133,15 @@ static void p36_vk_inkling2_init_kernels_unlocked(void) {
     p36_vk_ink_basin_seal     = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_basin_seal.spv" : kv_q4 ? "vulkan/inkling2_basin_seal_q4.spv" : "vulkan/inkling2_basin_seal_q8.spv", 2, 16, 1u << 1);
     p36_vk_ink_basin_seal_paged = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_basin_seal_paged.spv" : kv_q4 ? "vulkan/inkling2_basin_seal_q4_paged.spv" : "vulkan/inkling2_basin_seal_q8_paged.spv", 3, 16, 1u << 1);
     p36_vk_ink_basin_score    = P36_VK_KERNEL("vulkan/inkling2_basin_score.spv", 3, 24, 1u << 2);
+    p36_vk_ink_basin_score_pf = P36_VK_KERNEL("vulkan/inkling2_basin_score_pf.spv", 3, 24, 1u << 2);
+    p36_vk_ink_basin_qpool    = P36_VK_KERNEL("vulkan/inkling2_basin_qpool.spv", 2, 16, 1u << 1);
     p36_vk_ink_basin_topk     = P36_VK_KERNEL("vulkan/inkling2_basin_topk.spv", 2, 24, 1u << 1);
     p36_vk_ink_attn_combine   = P36_VK_KERNEL("vulkan/inkling2_attn_combine.spv", 3, 4, 1u << 2);
     p36_vk_ink_attn_combine_batch = P36_VK_KERNEL("vulkan/inkling2_attn_combine_batch.spv", 3, 32, 1u << 2);
     p36_vk_ink_attn_prefill   = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_attn_prefill.spv" : kv_q4 ? "vulkan/inkling2_attn_prefill_q4.spv" : "vulkan/inkling2_attn_prefill_q8.spv", 10, 32, 1u << 7);
     p36_vk_ink_attn_prefill_paged = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_attn_prefill_paged.spv" : kv_q4 ? "vulkan/inkling2_attn_prefill_q4_paged.spv" : "vulkan/inkling2_attn_prefill_q8_paged.spv", 11, 32, 1u << 7);
+    p36_vk_ink_attn_prefill_sparse = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_attn_prefill_sparse.spv" : kv_q4 ? "vulkan/inkling2_attn_prefill_q4_sparse.spv" : "vulkan/inkling2_attn_prefill_q8_sparse.spv", 10, 48, 1u << 7);
+    p36_vk_ink_attn_prefill_sparse_paged = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_attn_prefill_sparse_paged.spv" : kv_q4 ? "vulkan/inkling2_attn_prefill_q4_sparse_paged.spv" : "vulkan/inkling2_attn_prefill_q8_sparse_paged.spv", 11, 48, 1u << 7);
     p36_vk_ink_gu_dec_iq2xxs  = P36_VK_KERNEL("vulkan/inkling2_moe_gate_up_decode_iq2xxs.spv", 6, 32, 1u << 3);
     p36_vk_ink_gu_dec_iq2xs   = P36_VK_KERNEL("vulkan/inkling2_moe_gate_up_decode_iq2xs.spv", 6, 32, 1u << 3);
     p36_vk_ink_gu_dec_iq2s    = P36_VK_KERNEL("vulkan/inkling2_moe_gate_up_decode_iq2s.spv", 6, 32, 1u << 3);
@@ -195,11 +209,15 @@ static void p36_vk_inkling2_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_ink_basin_seal);
     p36_vk_kernel_destroy(&p36_vk_ink_basin_seal_paged);
     p36_vk_kernel_destroy(&p36_vk_ink_basin_score);
+    p36_vk_kernel_destroy(&p36_vk_ink_basin_score_pf);
+    p36_vk_kernel_destroy(&p36_vk_ink_basin_qpool);
     p36_vk_kernel_destroy(&p36_vk_ink_basin_topk);
     p36_vk_kernel_destroy(&p36_vk_ink_attn_combine);
     p36_vk_kernel_destroy(&p36_vk_ink_attn_combine_batch);
     p36_vk_kernel_destroy(&p36_vk_ink_attn_prefill);
     p36_vk_kernel_destroy(&p36_vk_ink_attn_prefill_paged);
+    p36_vk_kernel_destroy(&p36_vk_ink_attn_prefill_sparse);
+    p36_vk_kernel_destroy(&p36_vk_ink_attn_prefill_sparse_paged);
     if (p36_vk_ink_attn_parts) {
         p36_vk_tensor_free_unlocked(p36_vk_ink_attn_parts);
         p36_vk_ink_attn_parts = NULL;
@@ -216,6 +234,21 @@ static void p36_vk_inkling2_cleanup_unlocked(void) {
     if (p36_vk_ink_basin_blktbl) {
         p36_vk_tensor_free_unlocked(p36_vk_ink_basin_blktbl);
         p36_vk_ink_basin_blktbl = NULL;
+    }
+    if (p36_vk_ink_basin_qpool_buf) {
+        p36_vk_tensor_free_unlocked(p36_vk_ink_basin_qpool_buf);
+        p36_vk_ink_basin_qpool_buf = NULL;
+        p36_vk_ink_basin_qpool_tiles = 0;
+    }
+    if (p36_vk_ink_basin_pf_scores) {
+        p36_vk_tensor_free_unlocked(p36_vk_ink_basin_pf_scores);
+        p36_vk_ink_basin_pf_scores = NULL;
+        p36_vk_ink_basin_pf_scores_bytes = 0;
+    }
+    if (p36_vk_ink_basin_pf_blktbl) {
+        p36_vk_tensor_free_unlocked(p36_vk_ink_basin_pf_blktbl);
+        p36_vk_ink_basin_pf_blktbl = NULL;
+        p36_vk_ink_basin_pf_blktbl_tiles = 0;
     }
     p36_vk_kernel_destroy(&p36_vk_ink_gu_dec_iq2xxs);
     p36_vk_kernel_destroy(&p36_vk_ink_gu_dec_iq2xs);
@@ -1660,6 +1693,150 @@ int p36_gpu_inkling2_attn_prefill_paged_tensor(
     } pc = { n_head, n_head_kv, n_tok, pos0, kv_cap, 0u, rel_extent, scale };
     ok = p36_vk_run_unlocked("inkling2_attn_pf_pg", &p36_vk_ink_attn_prefill_paged, bindings, &pc, sizeof(pc),
                              n_head_kv, (n_tok + 15u) / 16u, 1u);
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_inkling2_basin_select_prefill_tensor(
+        const p36_gpu_tensor *q,
+        const p36_gpu_tensor *idx_buf,
+        p36_gpu_tensor       *sel_out,
+        uint32_t              n_head,
+        uint32_t              n_head_kv,
+        uint32_t              n_tok,
+        uint32_t              n_far_blk,
+        uint32_t              sink_blks,
+        uint32_t              topk,
+        float                 scale,
+        float                 alpha,
+        uint32_t              use_cofetch) {
+    if (!q || !idx_buf || n_tok == 0u || n_far_blk <= sink_blks + topk || sink_blks + topk > 256u) return 0;
+    uint32_t n_tiles = (n_tok + 63u) / 64u;
+    int ok = 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    if (!p36_vk.ready) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+    p36_vk_inkling2_init_kernels_unlocked();
+
+    if (!p36_vk_ink_basin_qpool_buf || p36_vk_ink_basin_qpool_tiles < n_tiles) {
+        uint32_t cap_t = n_tiles < 16u ? 16u : n_tiles;
+        pthread_mutex_unlock(&p36_vk_mu);
+        p36_gpu_tensor *qp = p36_gpu_tensor_alloc_scratch((uint64_t)cap_t * n_head * 2u * 128u * sizeof(float));
+        pthread_mutex_lock(&p36_vk_mu);
+        if (!qp) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+        if (p36_vk_ink_basin_qpool_buf) p36_vk_tensor_free_unlocked(p36_vk_ink_basin_qpool_buf);
+        p36_vk_ink_basin_qpool_buf = qp;
+        p36_vk_ink_basin_qpool_tiles = cap_t;
+    }
+
+    uint32_t score_stride = 2048u;
+    while (score_stride < n_far_blk) score_stride <<= 1u;
+    uint64_t need_score_bytes = (uint64_t)n_tiles * n_head_kv * score_stride * 2u * sizeof(float);
+    if (!p36_vk_ink_basin_pf_scores || p36_vk_ink_basin_pf_scores_bytes < need_score_bytes) {
+        pthread_mutex_unlock(&p36_vk_mu);
+        p36_gpu_tensor *ps = p36_gpu_tensor_alloc_scratch(need_score_bytes);
+        pthread_mutex_lock(&p36_vk_mu);
+        if (!ps) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+        if (p36_vk_ink_basin_pf_scores) p36_vk_tensor_free_unlocked(p36_vk_ink_basin_pf_scores);
+        p36_vk_ink_basin_pf_scores = ps;
+        p36_vk_ink_basin_pf_scores_bytes = need_score_bytes;
+    }
+
+    p36_gpu_tensor *dst_sel = sel_out;
+    if (!dst_sel) {
+        if (!p36_vk_ink_basin_pf_blktbl || p36_vk_ink_basin_pf_blktbl_tiles < n_tiles) {
+            uint32_t cap_t = n_tiles < 16u ? 16u : n_tiles;
+            pthread_mutex_unlock(&p36_vk_mu);
+            p36_gpu_tensor *bt = p36_gpu_tensor_alloc_scratch((uint64_t)cap_t * n_head_kv * 256u * sizeof(uint32_t));
+            pthread_mutex_lock(&p36_vk_mu);
+            if (!bt) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+            if (p36_vk_ink_basin_pf_blktbl) p36_vk_tensor_free_unlocked(p36_vk_ink_basin_pf_blktbl);
+            p36_vk_ink_basin_pf_blktbl = bt;
+            p36_vk_ink_basin_pf_blktbl_tiles = cap_t;
+        }
+        dst_sel = p36_vk_ink_basin_pf_blktbl;
+    }
+
+    {
+        const p36_gpu_tensor *qb[2] = { q, p36_vk_ink_basin_qpool_buf };
+        struct {
+            uint32_t n_head, n_tok, tile_toks;
+            float scale;
+        } pc = { n_head, n_tok, 64u, scale };
+        ok = p36_vk_run_unlocked("inkling2_basin_qpool", &p36_vk_ink_basin_qpool, qb, &pc, sizeof(pc),
+                                 n_head, n_tiles, 1u);
+    }
+    if (ok) {
+        const p36_gpu_tensor *sb[3] = { p36_vk_ink_basin_qpool_buf, idx_buf, p36_vk_ink_basin_pf_scores };
+        struct {
+            uint32_t n_head_kv, n_far_blk, score_stride, pad0;
+            float scale, alpha;
+        } pc = { n_head_kv, n_far_blk, score_stride, 0u, scale, alpha };
+        ok = p36_vk_run_unlocked("inkling2_basin_score_pf", &p36_vk_ink_basin_score_pf, sb, &pc, sizeof(pc),
+                                 n_head_kv, (n_far_blk + 7u) / 8u, n_tiles);
+    }
+    if (ok) {
+        const p36_gpu_tensor *tb[2] = { p36_vk_ink_basin_pf_scores, dst_sel };
+        struct {
+            uint32_t n_far_blk, sink_blks, topk, score_stride, sel_stride, use_cofetch;
+        } pc = { n_far_blk, sink_blks, topk, score_stride, 256u, use_cofetch };
+        ok = p36_vk_run_unlocked("inkling2_basin_topk_pf", &p36_vk_ink_basin_topk, tb, &pc, sizeof(pc),
+                                 n_head_kv, n_tiles, 1u);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_inkling2_attn_prefill_sparse_tensor(
+        p36_gpu_tensor       *out,
+        const p36_gpu_tensor *q,
+        const p36_gpu_tensor *r,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              rel_bias_offset,
+        uint64_t              rel_bias_bytes,
+        const p36_gpu_tensor *sinks,
+        const p36_gpu_tensor *gate,
+        const p36_gpu_tensor *cache_k,
+        const p36_gpu_tensor *cache_v,
+        const p36_gpu_tensor *pf_blktbl,
+        const p36_gpu_tensor *l2p_buf,
+        uint32_t              n_head,
+        uint32_t              n_head_kv,
+        uint32_t              n_tok,
+        uint32_t              pos0,
+        uint32_t              kv_cap,
+        uint32_t              rel_extent,
+        float                 scale,
+        uint32_t              n_sel_far,
+        uint32_t              near_begin) {
+    int ok = 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    if (!p36_vk.ready) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+    p36_vk_inkling2_init_kernels_unlocked();
+    const p36_gpu_tensor *bt = pf_blktbl ? pf_blktbl : p36_vk_ink_basin_pf_blktbl;
+    if (!bt) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+    const unsigned char *rb_src = p36_gpu_weight_bytes(model_map, model_size, rel_bias_offset, rel_bias_bytes);
+    if (!rb_src) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+    p36_gpu_tensor *rb_t = p36_vk_weight_get_unlocked(rb_src, rel_bias_bytes);
+    if (!rb_t) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+    struct {
+        uint32_t n_head, n_head_kv, n_tok, pos0, kv_cap, is_swa, rel_extent;
+        float scale;
+        uint32_t n_sel_far, near_begin, sel_stride, qtile_shift;
+    } pc = { n_head, n_head_kv, n_tok, pos0, kv_cap, 0u, rel_extent, scale, n_sel_far, near_begin, 256u, 6u };
+    if (l2p_buf) {
+        const p36_gpu_tensor *bindings[11] = {
+            q, r, rb_t, sinks, gate, cache_k, cache_v, out, bt, cache_v, l2p_buf
+        };
+        ok = p36_vk_run_unlocked("inkling2_attn_pf_sp_pg", &p36_vk_ink_attn_prefill_sparse_paged, bindings, &pc, sizeof(pc),
+                                 n_head_kv, (n_tok + 15u) / 16u, 1u);
+    } else {
+        const p36_gpu_tensor *bindings[10] = {
+            q, r, rb_t, sinks, gate, cache_k, cache_v, out, bt, cache_v
+        };
+        ok = p36_vk_run_unlocked("inkling2_attn_pf_sp", &p36_vk_ink_attn_prefill_sparse, bindings, &pc, sizeof(pc),
+                                 n_head_kv, (n_tok + 15u) / 16u, 1u);
+    }
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;
 }

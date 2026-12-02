@@ -294,6 +294,8 @@ VULKAN_SHADERS := \
 	vulkan/inkling2_basin_seal_q8_paged.spv \
 	vulkan/inkling2_basin_seal_q4_paged.spv \
 	vulkan/inkling2_basin_score.spv \
+	vulkan/inkling2_basin_score_pf.spv \
+	vulkan/inkling2_basin_qpool.spv \
 	vulkan/inkling2_basin_topk.spv \
 	vulkan/inkling2_attn_combine.spv \
 	vulkan/inkling2_attn_combine_batch.spv \
@@ -303,6 +305,12 @@ VULKAN_SHADERS := \
 	vulkan/inkling2_attn_prefill_paged.spv \
 	vulkan/inkling2_attn_prefill_q8_paged.spv \
 	vulkan/inkling2_attn_prefill_q4_paged.spv \
+	vulkan/inkling2_attn_prefill_sparse.spv \
+	vulkan/inkling2_attn_prefill_q8_sparse.spv \
+	vulkan/inkling2_attn_prefill_q4_sparse.spv \
+	vulkan/inkling2_attn_prefill_sparse_paged.spv \
+	vulkan/inkling2_attn_prefill_q8_sparse_paged.spv \
+	vulkan/inkling2_attn_prefill_q4_sparse_paged.spv \
 	vulkan/inkling2_moe_down_decode_iq4nl.spv \
 	vulkan/inkling2_moe_down_decode_iq4nl_split.spv \
 	vulkan/inkling2_moe_down_decode_q5_0.spv \
@@ -505,6 +513,12 @@ vulkan/inkling2_basin_seal_q4_paged.spv: vulkan/inkling2_basin_seal.comp
 vulkan/inkling2_basin_score.spv: vulkan/inkling2_basin_score.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
+vulkan/inkling2_basin_score_pf.spv: vulkan/inkling2_basin_score.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DBASINKV_QPOOL -o $@ $<
+
+vulkan/inkling2_basin_qpool.spv: vulkan/inkling2_basin_qpool.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
+
 vulkan/inkling2_basin_topk.spv: vulkan/inkling2_basin_topk.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
@@ -532,6 +546,24 @@ vulkan/inkling2_attn_prefill_q8_paged.spv: vulkan/inkling2_attn_prefill.comp
 
 vulkan/inkling2_attn_prefill_q4_paged.spv: vulkan/inkling2_attn_prefill.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q4 -DBASINKV_PAGED -o $@ $<
+
+vulkan/inkling2_attn_prefill_sparse.spv: vulkan/inkling2_attn_prefill.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DBASINKV_SPARSE_PF -o $@ $<
+
+vulkan/inkling2_attn_prefill_q8_sparse.spv: vulkan/inkling2_attn_prefill.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q8 -DBASINKV_SPARSE_PF -o $@ $<
+
+vulkan/inkling2_attn_prefill_q4_sparse.spv: vulkan/inkling2_attn_prefill.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q4 -DBASINKV_SPARSE_PF -o $@ $<
+
+vulkan/inkling2_attn_prefill_sparse_paged.spv: vulkan/inkling2_attn_prefill.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DBASINKV_SPARSE_PF -DBASINKV_PAGED -o $@ $<
+
+vulkan/inkling2_attn_prefill_q8_sparse_paged.spv: vulkan/inkling2_attn_prefill.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q8 -DBASINKV_SPARSE_PF -DBASINKV_PAGED -o $@ $<
+
+vulkan/inkling2_attn_prefill_q4_sparse_paged.spv: vulkan/inkling2_attn_prefill.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q4 -DBASINKV_SPARSE_PF -DBASINKV_PAGED -o $@ $<
 
 vulkan/inkling2_moe_down_decode_q2_0.spv: vulkan/inkling2_moe_down_decode.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_MOE_Q2_0 -o $@ $<

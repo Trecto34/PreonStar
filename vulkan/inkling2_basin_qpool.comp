@@ -1,0 +1,49 @@
+#version 460
+
+/* BasinKV Phase 3 — 64-token query super-tile summarizer for block-sparse prefill.
+ * Reduces q_buf[n_tok, n_head, 128] into S = ceil(n_tok / 64) super-tiles of
+ * (q_mid, q_rad) scaled by pc.scale, so symmetric Shrunk-Box Quest scoring preserves
+ * peak query matches across every 64-token slice without averaging out rare needles.
+ *
+ * Output layout q_pool[qt, h, 2, 32] (vec4):
+ *   slot 0: q_mid = 0.5 * (q_max + q_min) * scale
+ *   slot 1: q_rad = 0.5 * (q_max - q_min) * scale
+ *
+ * Dispatch: (n_head = 24, ceil(n_tok / 64), 1), local_size_x = 32 (forced wave32). */
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer QBuf { vec4 q_buf[]; };
+layout(set = 0, binding = 1) writeonly buffer QPool { vec4 q_pool[]; };
+
+layout(push_constant) uniform Push {
+    uint n_head;
+    uint n_tok;
+    uint tile_toks; /* 64 */
+    float scale;
+} pc;
+
+void main(void) {
+    uint h = gl_WorkGroupID.x;
+    uint qt = gl_WorkGroupID.y;
+    uint lane = gl_LocalInvocationID.x;
+
+    uint t_begin = qt * pc.tile_toks;
+    uint t_end = min(t_begin + pc.tile_toks, pc.n_tok);
+    if (t_begin >= t_end) return;
+
+    vec4 qmin = vec4(1.0e30);
+    vec4 qmax = vec4(-1.0e30);
+    for (uint t = t_begin; t < t_end; t++) {
+        vec4 qv = q_buf[(t * pc.n_head + h) * 32u + lane];
+        qmin = min(qmin, qv);
+        qmax = max(qmax, qv);
+    }
+
+    vec4 qmid = 0.5 * (qmax + qmin) * pc.scale;
+    vec4 qrad = 0.5 * (qmax - qmin) * pc.scale;
+
+    uint dst = (qt * pc.n_head + h) * 64u;
+    q_pool[dst + lane] = qmid;
+    q_pool[dst + 32u + lane] = qrad;
+}

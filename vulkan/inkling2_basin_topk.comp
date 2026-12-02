@@ -52,12 +52,12 @@ uint block_key16(uint off, uint b) {
 }
 
 void main(void) {
-    uint kvh = gl_WorkGroupID.x;
+    uint head_slot = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint tid = gl_LocalInvocationID.x;
     uint hw = tid >> 5u;
     uint lane = tid & 31u;
-    uint off = kvh * pc.score_stride;
-    uint sel_off = kvh * pc.sel_stride;
+    uint off = head_slot * pc.score_stride;
+    uint sel_off = head_slot * pc.sel_stride;
 
     uint n_cand = (pc.n_far_blk > pc.sink_blks) ? (pc.n_far_blk - pc.sink_blks) : 0u;
     uint n_loop = pc.sink_blks + ((n_cand + 255u) & ~255u);

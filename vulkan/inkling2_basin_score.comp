@@ -44,9 +44,24 @@ void main(void) {
     if (b >= pc.n_far_blk) return;
 
     uint h0 = kvh * 3u;
+#ifdef BASINKV_QPOOL
+    uint qt = gl_WorkGroupID.z;
+    uint qbase0 = (qt * (pc.n_head_kv * 3u) + h0 + 0u) * 64u;
+    uint qbase1 = (qt * (pc.n_head_kv * 3u) + h0 + 1u) * 64u;
+    uint qbase2 = (qt * (pc.n_head_kv * 3u) + h0 + 2u) * 64u;
+    vec4 q0  = q_buf[qbase0 + lane];
+    vec4 q1  = q_buf[qbase1 + lane];
+    vec4 q2  = q_buf[qbase2 + lane];
+    vec4 qr0 = q_buf[qbase0 + 32u + lane] * pc.alpha;
+    vec4 qr1 = q_buf[qbase1 + 32u + lane] * pc.alpha;
+    vec4 qr2 = q_buf[qbase2 + 32u + lane] * pc.alpha;
+    uint out_row = qt * pc.n_head_kv + kvh;
+#else
     vec4 q0 = q_buf[(h0 + 0u) * 32u + lane] * pc.scale;
     vec4 q1 = q_buf[(h0 + 1u) * 32u + lane] * pc.scale;
     vec4 q2 = q_buf[(h0 + 2u) * 32u + lane] * pc.scale;
+    uint out_row = kvh;
+#endif
     vec4 aq0 = abs(q0) * pc.alpha;
     vec4 aq1 = abs(q1) * pc.alpha;
     vec4 aq2 = abs(q2) * pc.alpha;
@@ -68,14 +83,21 @@ void main(void) {
                        float((wr >> 16u) & 255u),
                        float((wr >> 24u) & 255u)) * sc.y;
 
+#ifdef BASINKV_QPOOL
+        vec4 amv = abs(mv);
+        float d0 = dot(q0, mv) + dot(aq0, rv) + dot(qr0, amv);
+        float d1 = dot(q1, mv) + dot(aq1, rv) + dot(qr1, amv);
+        float d2 = dot(q2, mv) + dot(aq2, rv) + dot(qr2, amv);
+#else
         float d0 = dot(q0, mv) + dot(aq0, rv);
         float d1 = dot(q1, mv) + dot(aq1, rv);
         float d2 = dot(q2, mv) + dot(aq2, rv);
+#endif
         sum32_3(d0, d1, d2);
         s_sub[sub] = max(d0, max(d1, d2));
     }
 
     if (lane == 0u) {
-        score_buf[kvh * pc.score_stride + b] = vec2(max(s_sub[0], s_sub[1]), s_sub[1]);
+        score_buf[out_row * pc.score_stride + b] = vec2(max(s_sub[0], s_sub[1]), s_sub[1]);
     }
 }

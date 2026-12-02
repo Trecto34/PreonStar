@@ -51,6 +51,8 @@ typedef struct {
     p36_gpu_tensor *sel_gpu[P36_BASIN_MAX_FULL_LAYERS]; /* [8, 256] u32 host-visible last decode sel */
     uint32_t       *sel_ptr[P36_BASIN_MAX_FULL_LAYERS];
     uint32_t        sel_n_far[P36_BASIN_MAX_FULL_LAYERS];
+    p36_gpu_tensor *pf_sel_gpu; /* [64, 8, 256] u32 host-visible prefill super-tile sel (512 KiB) */
+    uint32_t       *pf_sel_ptr;
 
     int32_t  *p2l[P36_BASIN_MAX_FULL_LAYERS];
     uint64_t *last_use[P36_BASIN_MAX_FULL_LAYERS];
@@ -203,6 +205,7 @@ static void p36_basin_nvme_free(p36_basin_nvme_pager *pg) {
         free(pg->on_disk[f]);
         free(pg->inflight_r[f]);
     }
+    p36_gpu_tensor_free(pg->pf_sel_gpu);
     free(pg->bounce_r);
     free(pg->bounce_w);
     free(pg->sync_buf);
@@ -293,6 +296,10 @@ static p36_basin_nvme_pager *p36_basin_nvme_create(const char *dir,
         pg->on_disk[f] = xcalloc(bs_bytes, 1);
         pg->inflight_r[f] = xcalloc(bs_bytes, 1);
     }
+    pg->pf_sel_gpu = p36_gpu_tensor_alloc(64ull * 8ull * 256ull * sizeof(uint32_t));
+    if (!pg->pf_sel_gpu) goto fail;
+    pg->pf_sel_ptr = (uint32_t *)p36_gpu_tensor_contents(pg->pf_sel_gpu);
+    if (!pg->pf_sel_ptr) goto fail;
 
     p36_basin_nvme_reset(pg);
     fprintf(stderr,
@@ -598,4 +605,82 @@ static void p36_basin_nvme_submit_reads(p36_basin_nvme_pager *pg) {
 #else
     (void)pg;
 #endif
+}
+
+/* Pull union of cold misses across all S prefill 64-token super-tiles (prioritizing
+ * the final tile first so end-of-prompt needle queries are always resident for decode). */
+static uint32_t p36_basin_nvme_prefetch_prefill(p36_basin_nvme_pager *pg,
+                                                uint32_t              f,
+                                                uint32_t              n_tiles,
+                                                uint32_t              n_head_kv,
+                                                uint32_t              n_sel_far,
+                                                uint32_t              max_fetch,
+                                                uint32_t              sink_blks,
+                                                uint32_t              pin_from_blk,
+                                                p36_gpu_tensor       *kv_k,
+                                                p36_gpu_tensor       *kv_v) {
+    if (!pg || !pg->pf_sel_ptr || n_tiles == 0u || n_sel_far == 0u || !pg->any_evicted[f]) return 0u;
+    if (n_tiles > 64u) n_tiles = 64u;
+    if (pg->w_inflight_n > 0u) p36_basin_nvme_drain_writes(pg);
+
+    uint32_t queued = 0u;
+    for (uint32_t ti = 0u; ti < n_tiles && queued < max_fetch; ti++) {
+        uint32_t qt = n_tiles - 1u - ti; /* Last tile first */
+        const uint32_t *tile_sel = pg->pf_sel_ptr + (uint64_t)qt * n_head_kv * 256u;
+        for (uint32_t i = 0u; i < n_sel_far && queued < max_fetch; i++) {
+            for (uint32_t h = 0u; h < n_head_kv && queued < max_fetch; h++) {
+                uint32_t b = tile_sel[h * 256u + i];
+                if (b >= pg->max_blks) continue;
+                int32_t s = pg->l2p_ptr[f][b];
+                if (s >= 0) {
+                    pg->last_use[f][s] = ++pg->tick;
+                    pg->stat_hits++;
+                    continue;
+                }
+                pg->stat_misses++;
+                if (!p36_basin_bs_get(pg->on_disk[f], b)) continue;
+                if (p36_basin_bs_get(pg->inflight_r[f], b)) continue;
+
+#ifdef P36_HAVE_IO_URING
+                if (pg->use_uring) {
+                    int slot_idx = -1;
+                    for (uint32_t k = 0u; k < P36_BASIN_MAX_INFLIGHT_R; k++) {
+                        if (!pg->r_busy[k]) { slot_idx = (int)k; break; }
+                    }
+                    if (slot_idx >= 0) {
+                        struct io_uring_sqe *sqe = io_uring_get_sqe(&pg->ring_r);
+                        if (sqe) {
+                            pg->r_busy[slot_idx] = 1u;
+                            pg->r_f[slot_idx] = f;
+                            pg->r_b[slot_idx] = b;
+                            p36_basin_bs_set(pg->inflight_r[f], b);
+                            uint8_t *dst = pg->bounce_r + (uint64_t)slot_idx * pg->disk_blk_bytes;
+                            io_uring_prep_read(sqe, pg->fd, dst, (unsigned)pg->disk_blk_bytes,
+                                               p36_basin_disk_off(pg, f, b));
+                            io_uring_sqe_set_data64(sqe, (uint64_t)slot_idx);
+                            pg->r_inflight_n++;
+                            queued++;
+                            continue;
+                        }
+                    }
+                }
+#endif
+                off_t off = (off_t)p36_basin_disk_off(pg, f, b);
+                if (pread(pg->fd, pg->sync_buf, (size_t)pg->disk_blk_bytes, off) == (ssize_t)pg->disk_blk_bytes) {
+                    int32_t ns = p36_basin_nvme_alloc_slot(pg, f, b, sink_blks, pin_from_blk, kv_k, kv_v);
+                    if (ns >= 0) {
+                        uint8_t *kp = (uint8_t *)p36_gpu_tensor_contents(kv_k);
+                        uint8_t *vp = (uint8_t *)p36_gpu_tensor_contents(kv_v);
+                        if (kp && vp) {
+                            memcpy(kp + (uint64_t)ns * pg->blk_k_bytes, pg->sync_buf, (size_t)pg->blk_k_bytes);
+                            memcpy(vp + (uint64_t)ns * pg->blk_k_bytes, pg->sync_buf + pg->disk_half_bytes, (size_t)pg->blk_k_bytes);
+                        }
+                        pg->stat_reads++;
+                        queued++;
+                    }
+                }
+            }
+        }
+    }
+    return queued;
 }

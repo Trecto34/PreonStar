@@ -399,11 +399,13 @@ typedef struct {
 
 typedef struct {
     bool     enabled;
+    bool     prefill;
     bool     nvme;
     char     nvme_dir[512];
     uint32_t ram_mb;
     uint32_t prefetch_cap;
     uint32_t prefill_topk;
+    uint32_t pf_min_ctx;
     bool     stats;
     uint32_t sink_blks;
     uint32_t topk;
@@ -418,23 +420,29 @@ static p36_ink_basinkv_cfg p36_ink_basinkv_get_cfg(void) {
     if (!inited) {
         memset(&cfg, 0, sizeof(cfg));
         const char *en = getenv("P36_BASINKV");
+        const char *pf = getenv("P36_BASINKV_PREFILL");
         const char *nd = getenv("P36_BASINKV_NVME_DIR");
         const char *ne = getenv("P36_BASINKV_NVME");
         cfg.enabled = (en && en[0] && en[0] != '0');
+        cfg.prefill = (pf && pf[0] && pf[0] != '0');
+        if (cfg.prefill) cfg.enabled = true;
         if (nd && nd[0]) {
             snprintf(cfg.nvme_dir, sizeof(cfg.nvme_dir), "%s", nd);
             cfg.nvme = true;
             cfg.enabled = true;
+            if (!pf) cfg.prefill = true; /* NVMe mode enables sparse prefill past pf_min_ctx unless explicitly 0 */
         } else if (ne && ne[0] && ne[0] != '0') {
             const char *home = getenv("HOME");
             snprintf(cfg.nvme_dir, sizeof(cfg.nvme_dir), "%s/.p36/basinkv-swap",
                      (home && home[0]) ? home : ".");
             cfg.nvme = true;
             cfg.enabled = true;
+            if (!pf) cfg.prefill = true;
         }
         cfg.ram_mb = 320u;
         cfg.prefetch_cap = 4u;
-        cfg.prefill_topk = 64u;
+        cfg.prefill_topk = 96u;
+        cfg.pf_min_ctx = 16384u;
         const char *rm = getenv("P36_BASINKV_RAM_MB");
         if (rm && rm[0]) {
             long v = strtol(rm, NULL, 10);
@@ -448,7 +456,12 @@ static p36_ink_basinkv_cfg p36_ink_basinkv_get_cfg(void) {
         const char *pt = getenv("P36_BASINKV_PREFILL_TOPK");
         if (pt && pt[0]) {
             long v = strtol(pt, NULL, 10);
-            if (v >= 16 && v <= 200) cfg.prefill_topk = (uint32_t)v;
+            if (v >= 16 && v <= 240) cfg.prefill_topk = (uint32_t)v;
+        }
+        const char *pm = getenv("P36_BASINKV_PF_MIN_CTX");
+        if (pm && pm[0]) {
+            long v = strtol(pm, NULL, 10);
+            if (v >= 0 && v <= 1048576) cfg.pf_min_ctx = (uint32_t)v;
         }
         const char *st = getenv("P36_BASINKV_STATS");
         cfg.stats = (st && st[0] && st[0] != '0');
@@ -461,6 +474,15 @@ static p36_ink_basinkv_cfg p36_ink_basinkv_get_cfg(void) {
         if (es && es[0]) {
             long v = strtol(es, NULL, 10);
             if (v >= 0 && v <= 16) cfg.sink_blks = (uint32_t)v;
+        }
+        const char *er = getenv("P36_BASINKV_RESIDENT");
+        if (er && er[0]) {
+            long v = strtol(er, NULL, 10);
+            /* resident = 1024 (local) + (sink_blks + topk) * 32 */
+            if (v >= 1536 && v <= 9216) {
+                uint32_t far_blks = (uint32_t)((v - 1024) / 32);
+                if (far_blks > cfg.sink_blks) cfg.topk = far_blks - cfg.sink_blks;
+            }
         }
         const char *ek = getenv("P36_BASINKV_TOPK");
         if (ek && ek[0]) {
@@ -1486,47 +1508,65 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                                                     hp->log_scale_floor, hp->log_scale_alpha), "clip_qr");
         }
 
-        /* FlashAttention + fused sigmoid gate (BasinKV Phase 1 in-RAM / Phase 2 NVMe-paged) */
+        /* FlashAttention + fused sigmoid gate (BasinKV Phase 1/2/3: in-RAM sparse, NVMe-paged, sparse prefill) */
         if (!batch_clip) {
-            if (pg && rn > 1u) {
-                /* Phase 2 paged prefill: if any prior blocks were evicted to NVMe, score with
-                 * the chunk's last query and pull cold selected blocks from NVMe before prefill. */
-                if (pg->any_evicted[pg_f] && pos0 >= hp->n_relative_extent && ink->basin_idx[il]) {
-                    uint32_t near_blk = (pos0 - hp->n_relative_extent) >> 5u;
-                    uint32_t pf_topk = pg->prefill_topk;
-                    if (bcfg.sink_blks + pf_topk > 256u) pf_topk = 256u - bcfg.sink_blks;
-                    if (near_blk > bcfg.sink_blks + pf_topk && ink->basin_sealed_blks[il] >= near_blk) {
-                        uint64_t q_row_bytes = (uint64_t)hp->n_head * hp->n_head_dim * sizeof(float);
-                        p36_gpu_tensor *q_last = p36_gpu_tensor_view(q_r, (uint64_t)(rn - 1u) * q_row_bytes, q_row_bytes);
-                        if (q_last) {
-                            INK_CHK(p36_gpu_inkling2_basin_select_tensor(q_last, ink->basin_idx[il],
-                                                                         pg->sel_gpu[pg_f], hp->n_head_kv,
-                                                                         near_blk, bcfg.sink_blks, pf_topk,
-                                                                         attn_scale, bcfg.alpha, bcfg.use_cofetch),
-                                    "basin_pf_sel");
-                            p36_gpu_synchronize();
-                            p36_gpu_tensor_free(q_last);
-                            uint32_t pin_from = (pos0 >= hp->n_relative_extent + 32u)
-                                              ? ((pos0 - hp->n_relative_extent - 32u) >> 5u) : 0u;
-                            uint32_t max_pf_fetch = (pg->pool_slots > 160u) ? 64u : 32u;
-                            if (p36_basin_nvme_prefetch_layer(pg, pg_f, hp->n_head_kv,
-                                                              bcfg.sink_blks + pf_topk, max_pf_fetch,
-                                                              true, bcfg.sink_blks, pin_from,
-                                                              ink->kv_k[il], ink->kv_v[il]) > 0u) {
-                                p36_basin_nvme_submit_reads(pg);
-                                p36_basin_nvme_promote_reads(pg, true, bcfg.sink_blks, pin_from,
-                                                             ink->kv_k, ink->kv_v);
-                            }
+            if (!is_swa && rn > 1u && (pg || bcfg.prefill)) {
+                /* Per-64-token-tile block-sparse prefill when enabled and past pf_min_ctx (or NVMe evicted). */
+                uint32_t near_blk = (pos0 >= hp->n_relative_extent) ? ((pos0 - hp->n_relative_extent) >> 5u) : 0u;
+                uint32_t pf_topk = bcfg.prefill_topk;
+                if (bcfg.sink_blks + pf_topk > 256u) pf_topk = 256u - bcfg.sink_blks;
+                bool use_sparse_pf = bcfg.prefill && ink->basin_idx[il] &&
+                                     (pos0 >= bcfg.pf_min_ctx || (pg && pg->any_evicted[pg_f])) &&
+                                     near_blk > bcfg.sink_blks + pf_topk &&
+                                     ink->basin_sealed_blks[il] >= near_blk;
+                if (use_sparse_pf) {
+                    p36_gpu_tensor *pf_sel_dst = pg ? pg->pf_sel_gpu : NULL;
+                    INK_CHK(p36_gpu_inkling2_basin_select_prefill_tensor(
+                                q_r, ink->basin_idx[il], pf_sel_dst,
+                                hp->n_head, hp->n_head_kv, rn, near_blk,
+                                bcfg.sink_blks, pf_topk, attn_scale, bcfg.alpha, bcfg.use_cofetch),
+                            "basin_pf_sel");
+                    if (pg && pg->any_evicted[pg_f]) {
+                        p36_gpu_synchronize();
+                        uint32_t n_tiles = (rn + 63u) / 64u;
+                        uint32_t pin_from = (pos0 >= hp->n_relative_extent + 32u)
+                                          ? ((pos0 - hp->n_relative_extent - 32u) >> 5u) : 0u;
+                        uint32_t max_pf_fetch = (pg->pool_slots > 160u) ? 64u : 32u;
+                        if (p36_basin_nvme_prefetch_prefill(pg, pg_f, n_tiles, hp->n_head_kv,
+                                                            bcfg.sink_blks + pf_topk, max_pf_fetch,
+                                                            bcfg.sink_blks, pin_from,
+                                                            ink->kv_k[il], ink->kv_v[il]) > 0u) {
+                            p36_basin_nvme_submit_reads(pg);
+                            p36_basin_nvme_promote_reads(pg, true, bcfg.sink_blks, pin_from,
+                                                         ink->kv_k, ink->kv_v);
                         }
                     }
+                    INK_CHK(p36_gpu_inkling2_attn_prefill_sparse_tensor(
+                                ao_r, q_r, r_r, m->map, m->size,
+                                l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
+                                sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
+                                pf_sel_dst, pg ? pg->l2p_gpu[pg_f] : NULL,
+                                hp->n_head, hp->n_head_kv, rn, pos0, phys_kv_cap,
+                                hp->n_relative_extent, attn_scale,
+                                bcfg.sink_blks + pf_topk, near_blk << 5u),
+                            "attn_pf_sp");
+                } else if (pg) {
+                    INK_CHK(p36_gpu_inkling2_attn_prefill_paged_tensor(ao_r, q_r, r_r,
+                                                                       m->map, m->size,
+                                                                       l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
+                                                                       sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
+                                                                       pg->l2p_gpu[pg_f],
+                                                                       hp->n_head, hp->n_head_kv, rn, pos0, phys_kv_cap,
+                                                                       hp->n_relative_extent, attn_scale), "attn_pf_pg");
+                } else {
+                    INK_CHK(p36_gpu_inkling2_attn_tensor(ao_r, q_r, r_r,
+                                                         m->map, m->size,
+                                                         l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
+                                                         sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
+                                                         NULL, NULL,
+                                                         hp->n_head, hp->n_head_kv, rn, pos0, kv_cap,
+                                                         0u, hp->n_relative_extent, attn_scale), "attn");
                 }
-                INK_CHK(p36_gpu_inkling2_attn_prefill_paged_tensor(ao_r, q_r, r_r,
-                                                                   m->map, m->size,
-                                                                   l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
-                                                                   sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
-                                                                   pg->l2p_gpu[pg_f],
-                                                                   hp->n_head, hp->n_head_kv, rn, pos0, phys_kv_cap,
-                                                                   hp->n_relative_extent, attn_scale), "attn_pf_pg");
             } else {
                 bool use_sparse = false;
                 uint32_t min_ctx_eff = bcfg.min_ctx;
