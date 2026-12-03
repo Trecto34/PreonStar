@@ -1515,7 +1515,11 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                 uint32_t near_blk = (pos0 >= hp->n_relative_extent) ? ((pos0 - hp->n_relative_extent) >> 5u) : 0u;
                 uint32_t pf_topk = bcfg.prefill_topk;
                 if (bcfg.sink_blks + pf_topk > 256u) pf_topk = 256u - bcfg.sink_blks;
-                bool use_sparse_pf = bcfg.prefill && ink->basin_idx[il] &&
+                /* Upstream parity (dense_first_n_layers=1): the first full-attention layer stays
+                 * dense during sparse prefill; all later full layers run sparse. */
+                bool earlier_full = false;
+                for (uint32_t j = 0u; j < il && !earlier_full; j++) earlier_full = !ink->is_swa_logical[j];
+                bool use_sparse_pf = bcfg.prefill && ink->basin_idx[il] && earlier_full &&
                                      (pos0 >= bcfg.pf_min_ctx || (pg && pg->any_evicted[pg_f])) &&
                                      near_blk > bcfg.sink_blks + pf_topk &&
                                      ink->basin_sealed_blks[il] >= near_blk;

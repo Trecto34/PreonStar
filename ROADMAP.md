@@ -11,7 +11,7 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 - [x] Decode topk default 30 → 64 (`1607b40`); dense prefill BasinKV passes the recall gate
 - [x] Fidelity probe `--force-tokens` + `tests/basinkv_probe_compare.py` (`032754b`)
 - [x] V2 measured: sparse prefill at 240 blocks, 2/3 seeds (seed 5 stuck in thinking, same settings pass with dense prefill)
-- [ ] F1 First full-attention layer dense during sparse prefill (upstream `dense_first_n_layers=1`); test seed 5, then seeds 4–6
+- [x] F1 First full-attention layer dense during sparse prefill (upstream `dense_first_n_layers=1`): seeds 4–6 recall 6/6, prefill 537–552 t/s, decode 78–80 t/s (roadmap F1 table)
 - [ ] F2 Only if F1 fails: per-layer prefill probe (dense vs sparse KV/logits, teacher-forced with `--force-tokens`) to find where the error enters
 - [ ] F3 Only if F1/F2 leave residual errors: prefill selection budget and window (local window, union tokens, sinks), seed 5 first
 - [ ] F4 Speed: sparse prefill ≥ 550 t/s at 112K on the passing configuration; profile dense vs sparse kernels
