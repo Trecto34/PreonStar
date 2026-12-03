@@ -18,13 +18,13 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 - [ ] F5 Decode: stay ≥ dense (60–62 t/s) on the passing configuration
 - [ ] F6 Default switch, last: `--basinkv-nvme` stops enabling sparse prefill until F1–F5 pass (Q1), then sparse becomes default only on a passing gate
 
-- [x] Q2 exact paged prefill (D2), uncommitted: evicted blocks read from NVMe in logical order; step 0 bit-identical to dense with 10,904 evictions (roadmap Q2 status). 228K needle run delayed until P2/P3 speed up long prefill
+- [x] Q2 exact paged prefill (D2, `538f17f`): evicted blocks read from NVMe in logical order; step 0 bit-identical to dense with 10,904 evictions (roadmap Q2 status). 228K needle run delayed until P2/P3 speed up long prefill
 - [>] P1 Delayed (needs a floor decision): pool sized to the context by default, capped by MemAvailable minus a floor (proposed 1.5 GiB)
 - [x] P2 Prefill chunk 2048 under eviction: 441 → 494 t/s at 0→56K, Δ = 0 at step 0; fixed an io_uring write-drain hang that hit every `--basinkv-nvme` run with chunk > 1024
 - [ ] P3 Cross-layer NVMe read-ahead for Q2 tiles (hides the read-back; matters at ≥400K)
 - [ ] P4 Optional: Q2 tile 128 → 512 blocks
 - [-] Rejected: per-block write durability for Q2 reads (no writes in flight during the tile loop)
-- [x] Deterministic BasinKV top-k (`inkling2_basin_topk.comp`, no atomics): sparse prefill and decode bit-identical run to run
+- [x] Deterministic BasinKV top-k (`c09ab6c`, no atomics): sparse prefill and decode bit-identical run to run
 - [ ] K SealKV-style KV compression, after S2 (roadmap Phase K: capacity ~2×, no prefill speedup; K0 measurement first)
 
 Parked until the gate passes (reference in the roadmap file): Q3 strict decode, Q5 sticky working set, C2 two-level index, C3 prefix cache, S1–S4 context ladder 256K → 512K → 1M, V1 attention precision.
