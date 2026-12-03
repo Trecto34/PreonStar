@@ -12,8 +12,8 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 - [x] Fidelity probe `--force-tokens` + `tests/basinkv_probe_compare.py` (`032754b`)
 - [x] V2 measured: sparse prefill at 240 blocks, 2/3 seeds (seed 5 stuck in thinking, same settings pass with dense prefill)
 - [x] F1 First full-attention layer dense during sparse prefill (upstream `dense_first_n_layers=1`): seeds 4–6 recall 6/6, prefill 537–552 t/s, decode 78–80 t/s (roadmap F1 table)
-- [ ] F2 Only if F1 fails: per-layer prefill probe (dense vs sparse KV/logits, teacher-forced with `--force-tokens`) to find where the error enters
-- [ ] F3 Only if F1/F2 leave residual errors: prefill selection budget and window (local window, union tokens, sinks), seed 5 first
+- [-] F2 Not needed (F1 passed):  per-layer prefill probe (dense vs sparse KV/logits, teacher-forced with `--force-tokens`) to find where the error enters
+- [-] F3 Not needed (F1 passed, no residual errors):  prefill selection budget and window (local window, union tokens, sinks), seed 5 first
 - [ ] F4 Speed: sparse prefill ≥ 550 t/s at 112K on the passing configuration; profile dense vs sparse kernels
 - [ ] F5 Decode: stay ≥ dense (60–62 t/s) on the passing configuration
 - [ ] F6 Default switch, last: `--basinkv-nvme` stops enabling sparse prefill until F1–F5 pass (Q1), then sparse becomes default only on a passing gate
