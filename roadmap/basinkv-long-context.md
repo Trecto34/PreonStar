@@ -42,6 +42,39 @@ Recall 6/6, no WRONG_ANSWER, no NO_ANSWER, all thinking closed. Prefill ≥ 500 
 Evidence: `~/q36-runs/f1-s{4,5,6}/` (not in repo). Dense-prefill thinking length was not
 re-compared in this run.
 
+**F1 re-run with deterministic top-k (2026-12-03): fails seed 5.**
+`vulkan/inkling2_basin_topk.comp` claimed its output slots with per-wave `atomicAdd`, so
+both the order of the selected blocks (the sparse attention's summation order) and,
+on BF16 ties, which blocks were kept varied from run to run. Two identical
+sparse-prefill runs differed by 2.85 logits at step 0, with or without a barrier on
+every dispatch. Fixed with a fixed-order prefix over the 8 waves: blocks come out in
+ascending order, ties keep the lowest index, and sparse prefill and decode are now
+bit-identical run to run. Same gate, same flags:
+
+| seed | recall | prefill t/s | decode t/s | note |
+|---|---|---|---|---|
+| 4 | 2/2 | 532 | 78.8 | |
+| 5 | **NO_ANSWER** | 530 | 78.3 | both needles found in thinking, then a doubt loop until the 2,048-token limit |
+| 6 | 2/2 | 521 | 78.8 | |
+| 5, dense prefill (control) | 2/2 | 373 | 77.2 | same deterministic decode |
+
+So F1's 6/6 depended on a lucky selection. Seed 5 is now a deterministic failing case
+for sparse prefill, which makes it cheap to test fixes (one run ≈ 4 min). F2/F3 are
+reopened.
+
+**F3a: two dense full-attention layers (2026-12-03).** `P36_INK_PF_DENSE_FIRST=N`
+(default 1, `core_inkling2.inc`; the harness strips `P36_BASINKV*` variables, hence the
+`P36_INK_` prefix). Same gate and flags, deterministic top-k:
+
+| config | seed 4 | seed 5 | seed 6 | prefill t/s | decode t/s |
+|---|---|---|---|---|---|
+| N=2, chunk 1024 | 2/2 | 2/2 | 2/2 | 491 / 497 / 491 | 78.7 / 77.9 / 77.6 |
+| N=2, chunk 2048 (`P36_VK_PREFILL_CHUNK_UNSAFE=1 --prefill-chunk 2048`) | 2/2 | 2/2 | 2/2 | 517 / 520 / 506 | 77.4 / 77.1 / 76.6 |
+
+N=2 fixes seed 5 (recall 6/6). At chunk 1024 prefill is about 2% under the 500 t/s gate;
+chunk 2048 brings it back over. **N=2 + chunk 2048 passes the gate** (6/6, ≥500 t/s, decode ≥60);
+next is F6 (make it the default). Evidence: `~/q36-runs/df2-s*`, `~/q36-runs/df2c2-s*`.
+
 **Order:** F1 → F2 (only if F1 fails) → F3 (only if F1/F2 leave residual errors) → F4 and
 F5 (speed, measured on the passing configuration) → F6 (default switch, last).
 
@@ -251,6 +284,63 @@ The fix that makes quality independent of RAM pool size.
   (pool 2.9 GiB → 320 MiB). Compute is unchanged from dense: ~1 h at 512K, ~3.6 h at 1M (extrapolated
   from 32K and 117K; measure at 256K first).
 
+**Status 2026-12-03: implemented, bit-exact.** Evicted blocks are read from NVMe
+into staging tiles (`P36_BASIN_PF_TILE`=128) and merged with a carry kernel
+(`inkling2_attn_prefill_carry_paged`). Every block below the last evicted one goes
+through the tiles **in logical order**: evicted blocks come from NVMe, resident
+ones (the sinks) are copied from the pool. The final pool pass masks those blocks
+through `res_l2p`. The first version tiled only the evicted blocks, so they were
+summed before the sinks. That reorder alone produced step-0 max |Δlogit| 2.41 (on
+logprob −27 tail tokens). It was deterministic, not a race (2 runs identical,
+barriers on every dispatch changed nothing, 10,904 eviction-time pool-vs-disk
+compares all equal), and a no-eviction run with the same block order reproduced it
+exactly. Gate (`~/q36-runs/q2run.sh`, NanoPlus-V2.1, 56,675-token prompt, ctx 64K,
+`--basinkv-no-prefill`, `--basinkv-ram-mb 128` vs `4096`): step 0 **identical**
+(20/20 top tokens, Δ 0), 10,904 evictions, 244,480 tile reads, `pf_unserved=0`.
+Step 1 still differs, but two dense runs differ there too (0.32): that is decode
+nondeterminism, separate from Q2. The accept line above is tightened to
+**Δ = 0 at step 0**. The 228K needle run is delayed until P2/P3 make long prefill faster
+(owner decision 2026-12-03: no 228K runs on today's slow prefill/decode).
+
+### Q2b. Read-back cost (measured 2026-12-03)
+
+Prefill 0→56K, per-chunk timestamps, 1 run each: plain dense **490 t/s**, pager
+with everything in RAM **486 t/s**, pager with eviction (128 MiB pool) **441 t/s**
+(−10%; −18% at 48–56K: 334 vs 405 t/s per chunk). About 28 s of each run is model
+load plus the first chunk. The cost is the NVMe reads: every chunk re-reads every
+evicted block for all 8 full-attention layers (22× amplification, 9.3 GiB at about
+0.74 GB/s). The tile loop is serialized (sync → read → copy → dispatch), so the GPU
+idles during the IO.
+
+- [>] **P1 (delayed): size the pool to the context.** When `--basinkv-ram-mb` is
+  not given, the default is 320 MiB (`core_inkling2.inc:442`), so a 56K run evicts
+  although its 553 MiB KV fits. Plan: pool = full-context KV, capped by
+  MemAvailable minus a floor (proposed 1.5 GiB; the box has OOM-killed user
+  services before). 56K and 228K would then never evict (228K ≈ 13.2 GiB total
+  vs a ~14.7 GiB ceiling). Delayed: this changes the default memory policy, so
+  the floor needs an owner decision first.
+- [x] **P2: prefill chunk 2048** (`P36_VK_PREFILL_CHUNK_UNSAFE=1 --prefill-chunk 2048`).
+  Measured 2026-12-03, 0→56K, 1 run each: with eviction **494 t/s** (chunk 1024: 441,
+  +12%); everything in RAM 523 t/s (chunk 1024: 486). Eviction overhead −16% → −6%.
+  NVMe re-reads 244,480 → 124,976. Gate: step 0 identical to dense-a (Δ 0, 20/20).
+  It first hung: `p36_basin_nvme_drain_writes` waited on io_uring writes that were
+  queued but not yet submitted. A chunk of 2048 queues 512 writes, more than the
+  256-slot bounce ring, so `queue_write` drained mid-loop. Fixed by submitting in
+  the drain. This affected any `--basinkv-nvme` run with chunk > 1024, including
+  the README's `--prefill-chunk 2048` server command.
+- [ ] **P3: cross-layer read-ahead.** While the layers between two full-attention
+  layers compute (~0.29 s per chunk), read the next full-attention layer's evicted
+  blocks into a second staging set. At 56K a layer's reads take 65–90 ms per chunk,
+  so they hide almost completely. Double-buffering inside one layer's tile loop
+  hides only the carry kernels (~1–2 s total). Matters at ≥400K, where eviction
+  cannot be avoided. Staging grows with context (one layer's evicted set: ~54 MB
+  at 56K, ~280 MB at 228K with a 320 MiB pool), so bound it by tiles.
+- [ ] **P4 (optional): tile 128 → 512 blocks.** About 4× fewer syncs and dispatches
+  (about 2K tiles at 56K today); staging grows to about 20 MiB.
+- [-] **Rejected: per-block write durability.** Writes are drained once in the
+  pre-chunk step (`core_inkling2.inc:2083`) and queued only after the forward pass,
+  so none are in flight during the tile loop; there is nothing to save.
+
 ### Q3. Decode: wait for misses instead of dropping them (D3)
 
 - Mode `--basinkv-strict` (diagnostic switch validating the release path, per
@@ -359,6 +449,62 @@ and the failure is written into the README next to any long-context number.
 
 ---
 
+## Phase K — SealKV-style KV compression (later stage: after Q2 lands and S2 passes)
+
+Source: SealKV, arXiv 2612.02036 (Yang, Dao, Netravali, Saha, Balın, 2026-12-01).
+Trellis-coded KV (CPTC, L=10, 1,024-entry codebook, tail-biting) on a randomized
+Hadamard basis (RHT) with per-block mean subtraction (BMS) and per-token scales.
+It keeps a BF16 sink (128 tokens) and recent window (256 tokens) and seals each
+completed 16-token block once. Bits per value, scales and means included:
+K4V4 4.41, K4V2/K3V3 3.41, K2V2 2.41. No calibration. No code has been released.
+Results are on Qwen3 and GPT-OSS with vLLM on H100/H200.
+
+**Claims checked 2026-12-03** (paper text, README, shaders):
+
+| Claim (from the GLM assessment) | Verdict |
+|---|---|
+| Paper: 2.81× / 3.44× decode at 64K, 4-bit / 2-bit | True, but against a **BF16** baseline on H100. Our baseline is Q4_1 (5 bits/value: 80 B per 128-value row), so the byte cut here is 1.1× at K4V4 and 2.1× at K2V2, not 3.6–6.6×. |
+| Lossless at ≥3 bits, state of the art at 2 | True as the paper states it. K2V2 loses 3.81 / 2.35 / 0.37 points on Qwen3-4B / 8B / 14B. Inkling-2-Mini (NoPE hybrid) is untested; K4V2 (3.41) is the safe target. |
+| BMS lifts existing quantizers by up to 32 points | True as stated: GPT-OSS-120B NIAH 32K with NVFP4, at about 0.25 extra bits/value. That it helps our Q4_1 is unproven. Q4_1's per-group min runs along the head dimension of one token; BMS removes a per-channel mean across tokens, so they do not overlap. Plausible, but it needs our own A/B. |
+| "Seal cadence is exactly ours" | Partly. We seal 32-token blocks (`basin_seal`); the paper seals 16-token blocks. Both work, but the paper's numbers assume B=16. |
+| Fused dequant inside attention already exists | True: `KV_Q4`/`KV_Q8` decode inline in `inkling2_attn_prefill.comp` and the decode shaders. |
+| "RADV wave32 forced, local_size_x=32" | **False for the hot kernels.** The engine logs "subgroup 64", and prefill attention is `local_size_x=512` with 32-lane clusters. |
+| "LDS ~32 KB; full Viterbi history ~96 KB, needs truncated Viterbi" | **False.** gfx10 allows 64 KiB per workgroup (the 32 KiB in our prefill shader is an occupancy choice). Traceback stores one branch index per state per step: 128 × 2^(L−b) × b bits = 8 KiB at b=2 and 4 KiB at b=4. Exact Viterbi fits, so a truncated variant is not needed. |
+| Capacity: about 2× dense context in RAM at K2V2 (Q4_1 ~320K → ~660K, NanoPlus) | Arithmetic holds: 10 → 4.8 KiB/token for the 8 full-attention layers. The real budget is C1, so take the index and runtime rows from there, not "3.1 GiB of KV". |
+| Decode +9 / 15 / 21 % at 128K / 256K / 512K (dense) | Upper bound only. The slope fit is right (47 ns/token of context from 78.9 → 64.1 t/s), and 10 KiB at 437.5 GB/s is 23 ns of it. The model assumes trellis decode adds no ALU cost, which the "24 ns other" term does not support. Sparse decode: ~0 %, agreed. |
+| **Prefill +21 / 42 / 51 % at 64K / 256K / 512K** | **False.** Prefill reads KV once per 16-query workgroup (`BQ=16`), so the KV bytes per query token per context token are 10 KiB / 16 = 640 B ≈ 1.5 ns, not 22.8 ns. Prefill attention is ALU- and occupancy-bound (the LDS/VGPR rework alone cut it 15 %, #716149). The paper itself reports TTFT **1.24–1.27× slower** than BF16, because sealing costs time. Expect prefill to be flat to slightly slower. |
+| D1 "dense prefill 2× cheaper, 436 t/s at 117K" | **False**, same flawed prefill model. |
+| D2 "pool holds 2× more blocks, so fewer evictions" | True: pool blocks and NVMe tile reads both shrink by the bits ratio. Q2 is still needed for correctness at any size the pool cannot hold. |
+| D3 "topk 64 → 128 at the same bandwidth" | Weak: sparse decode is weights-bound (topk 250 already runs at 74 t/s). This is not a reason to do K. |
+
+**What K is for:** capacity (about 2× dense context in RAM, about 2× pager density)
+and possibly quality versus Q4_1. It is not a prefill speedup, and decode gains
+appear only past roughly 256K in dense mode.
+
+**Stages** (each gated; stop if a gate fails):
+
+- **K0 (cheap, measurement only):** prefill at 64K with `P36_INK_KV_Q8=1` vs the
+  default Q4_1, 3 reps. Q8 moves 1.7× the bytes. If prefill t/s barely moves,
+  that confirms prefill does not depend on KV bytes. Do the same for decode at 64K
+  to measure the real KV-bytes share of the 47 ns/token.
+- **K1 BMS on Q4_1:** per-block channel mean, stored with the block (the pager
+  disk format changes, so version it). Fold it into the attention helpers.
+  Gate: needles + `p36-perplexity` not worse than Q4_1, better than Q4_1 vs F16
+  on the 64K needle suite.
+- **K2 RHT:** D=128 Walsh-Hadamard with fixed signs on K/V/q, one inverse on o.
+  The Quest index boxes have to be rebuilt in the rotated basis (seal shader).
+  Gate: K1 gates plus no loss in decode selection recall (V3 harness).
+- **K3 CPTC seal kernel, K4V2 first:** exact Viterbi (fits LDS, see above),
+  dequant by windowed read plus a codebook lookup in the attention kernels.
+  Gate: perplexity within noise of F16; decode t/s at 64K not below Q4_1;
+  prefill slowdown ≤ 5 %.
+- **K4 K2V2, pager format, ladder:** re-run S2/S3 with the compressed pool.
+
+The paper's L=10 window, 16-token blocks and sink/window sizes are starting
+values to re-tune on Inkling-2-Mini, not settled choices.
+
+---
+
 ## Decision tree
 
 ```
@@ -370,6 +516,7 @@ V2: prefill-topk 240 passes? ──yes──► keep sparse prefill as an opt-in
 Q1 ► (V1 diagnostic) ► Q2 ► Q3 ► Q4 ► S1 ► S2 ──misses at 256K?──► Q5
                           │ok
                           C2 ► C3 ► S3 ► S4
+                          (after S2) K0 ► K1 ► K2 ► K3 ► K4
 ```
 
 ## Not doing / closed
