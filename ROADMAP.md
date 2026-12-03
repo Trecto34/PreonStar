@@ -3,6 +3,24 @@
 To-dos at a glance. Details, measurements and acceptance criteria live in
 `roadmap/`. Performance verdicts still go to `karpathy/AlreadyTried.md`.
 
+## BasinKV long context (512K → 1M via SSD) — [roadmap/basinkv-long-context.md](roadmap/basinkv-long-context.md)
+
+- [ ] Root cause at 117K: sparse prefill suspected (0/6 → 5/6 with `--basinkv-no-prefill`, 3 seeds from two dirs, 1 confabulation) — confirmed only when V0 passes
+- [ ] V0 repeat dense-prefill control on new seeds — gate 6/6, zero confabulations
+- [ ] V1 attention-precision diagnostic (GSQ-RCO, MiniPlus-R2), after Q1; never a substitute for a fix
+- [ ] V2 sparse prefill at max budget (`--basinkv-prefill-topk 240`)
+- [ ] V3 decode topk curve 30/64/96/160 with dense prefill
+- [ ] V4 harness: UMA residency column, `--temp`, outcome classes, disk output
+- [ ] Q1 `--basinkv-nvme` no longer enables sparse prefill (+ commit `--basinkv-no-prefill`)
+- [ ] Q2 exact paged prefill: fetch evicted blocks from NVMe, never skip
+- [ ] Q3 strict decode (wait for misses, `drops` = 0) and its speed cost
+- [ ] Q4 decode topk default from V3
+- [ ] Q5 sticky working set (only if misses at 256K+)
+- [ ] Q6 upstream-parity sparse prefill (only if V2 fails)
+- [ ] C2 two-level index (1.06 GiB → ≤150 MiB at 1M)
+- [ ] C3 prefix cache for paged KV (refuse the save until then)
+- [ ] S1–S4 ladder 128K → 256K → 512K → 1M — gates: needles (0 confabulations), aggregation probe, beat dense-truncated-to-128K
+
 ## f16 attention — [roadmap/attention-f16.md](roadmap/attention-f16.md)
 
 - [x] Step A: f16 K/V staging in prefill FA LDS (`670febe`, default on)
