@@ -3,17 +3,32 @@
 Branch `feat/basinkv` (worktree `.worktrees/basinkv`). Opt-in only (`--basinkv*`);
 default behaviour stays dense and bit-identical.
 
-**Goal:** 512K, then 1M tokens on one BC-250 with Inkling-2-Mini, with **no
-recall regression** against dense attention wherever dense fits, and a
-documented, counted error budget where it does not.
+**Sole goal (set 2026-12-03): fix sparse prefill, and make prefill and decode faster.**
 
-**Claim scope.** "Long context works" means *both* single-fact retrieval and an
-aggregation probe pass their gates (Phase S). If only retrieval passes, the only
-claim allowed is "single-fact retrieval at N tokens"; never the unscoped one.
+Success gate, on the fixed needle prompts (seeds 4–6, 112K tokens, two needles each):
+- sparse prefill recalls 6/6 with zero wrong answers and zero NO_ANSWER, and the
+  thinking closes in every run, matching dense in length and repetition;
+- sparse prefill runs at ≥ 550 t/s at 112K (dense is about 390 t/s, sparse was 586–606);
+- decode is at least dense's speed (dense 60–62 t/s; BasinKV topk 64 72–78 t/s).
 
-**Order matters:** verify (Phase V) → fix quality (Phase Q) → add capacity
-(Phase C) → climb the context ladder (Phase S). Do not start a rung of Phase S
-on a configuration that has not passed the rung below it.
+Only after this gate passes do longer contexts (256K, 512K, 1M) become the next goal.
+Until then Phase C, Phase S and Q2 (paged prefill, needed above RAM) are parked.
+
+**Claim scope (unchanged).** "Long context works" needs both single-fact retrieval and an
+aggregation probe at that length (Phase S). Retrieval alone allows only "single-fact
+retrieval at N tokens".
+
+Parked phases below (V, Q, C, S) are reference for the work above, not the current plan.
+Their items are scheduled only as the goal's order requires.
+
+**Status at 2026-12-03:** dense prefill with BasinKV decode topk 64 passes the recall gate
+(commit `1607b40`). Sparse prefill at 240 blocks passes 2/3 seeds (seed 4 and seed 6
+recalled, seed 5 stuck in thinking, prefill 586–606 t/s, decode 73–78 t/s). The seed-5
+failure is caused by sparse prefill, not decode: the same prompt and decode settings pass
+with dense prefill.
+
+**Order:** F1 → F2 (only if F1 fails) → F3 (only if F1/F2 leave residual errors) → F4 and
+F5 (speed, measured on the passing configuration) → F6 (default switch, last).
 
 ---
 

@@ -5,23 +5,20 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 
 ## BasinKV long context (512K → 1M via SSD) — [roadmap/basinkv-long-context.md](roadmap/basinkv-long-context.md)
 
-- [x] Root cause at 117K: the 0/6 was the harness's mid-word needle splice (dense looped too), fixed in `9914ade`; with fixed prompts dense 6/6 and BasinKV topk 64 6/6 (see roadmap/basinkv-long-context.md, decision 2026-12-03)
-  - V0 run 2026-12-03 on old prompts: FAIL (BasinKV 0/6, dense 2/6). Rerun on fixed prompts: dense 6/6, BasinKV topk 250 6/6, topk 30 4/6 (seed 5 stuck), topk 64 6/6, topk 96 seed 5 pass.
-- [x] V0 repeat dense-prefill control on new seeds — gate 6/6, zero confabulations (fixed prompts, 2026-12-03)
-- [x] Q4 decode topk default: 30 → 64 (smallest passing budget on seeds 4–6 and the 5-needle depth prompt; V3 curve partial: 30 / 64 / 96 / 250 measured)
-- [ ] V1 attention-precision diagnostic (GSQ-RCO, MiniPlus-R2), after Q1; never a substitute for a fix
-- [ ] V2 sparse prefill at max budget (`--basinkv-prefill-topk 240`)
-- [ ] V3 decode topk curve 30/64/96/160 with dense prefill
-- [ ] V4 harness: UMA residency column, `--temp`, outcome classes, disk output
-- [ ] Q1 `--basinkv-nvme` no longer enables sparse prefill (+ commit `--basinkv-no-prefill`)
-- [ ] Q2 exact paged prefill: fetch evicted blocks from NVMe, never skip
-- [ ] Q3 strict decode (wait for misses, `drops` = 0) and its speed cost
-- [ ] Q4 decode topk default from V3
-- [ ] Q5 sticky working set (only if misses at 256K+)
-- [ ] Q6 upstream-parity sparse prefill (only if V2 fails)
-- [ ] C2 two-level index (1.06 GiB → ≤150 MiB at 1M)
-- [ ] C3 prefix cache for paged KV (refuse the save until then)
-- [ ] S1–S4 ladder 128K → 256K → 512K → 1M — gates: needles (0 confabulations), aggregation probe, beat dense-truncated-to-128K
+**Sole goal: fix sparse prefill, and make prefill and decode faster.** Gate and plan in [roadmap/basinkv-long-context.md](roadmap/basinkv-long-context.md) (top section).
+
+- [x] Harness root cause: mid-word needle splice made both arms loop (`9914ade`); fixed prompts give dense 6/6
+- [x] Decode topk default 30 → 64 (`1607b40`); dense prefill BasinKV passes the recall gate
+- [x] Fidelity probe `--force-tokens` + `tests/basinkv_probe_compare.py` (`032754b`)
+- [x] V2 measured: sparse prefill at 240 blocks, 2/3 seeds (seed 5 stuck in thinking, same settings pass with dense prefill)
+- [ ] F1 First full-attention layer dense during sparse prefill (upstream `dense_first_n_layers=1`); test seed 5, then seeds 4–6
+- [ ] F2 Only if F1 fails: per-layer prefill probe (dense vs sparse KV/logits, teacher-forced with `--force-tokens`) to find where the error enters
+- [ ] F3 Only if F1/F2 leave residual errors: prefill selection budget and window (local window, union tokens, sinks), seed 5 first
+- [ ] F4 Speed: sparse prefill ≥ 550 t/s at 112K on the passing configuration; profile dense vs sparse kernels
+- [ ] F5 Decode: stay ≥ dense (60–62 t/s) on the passing configuration
+- [ ] F6 Default switch, last: `--basinkv-nvme` stops enabling sparse prefill until F1–F5 pass (Q1), then sparse becomes default only on a passing gate
+
+Parked until the gate passes (reference in the roadmap file): Q2 exact paged prefill (D2, needed above RAM), Q3 strict decode, Q5 sticky working set, C2 two-level index, C3 prefix cache, S1–S4 context ladder 256K → 512K → 1M, V1 attention precision.
 
 ## f16 attention — [roadmap/attention-f16.md](roadmap/attention-f16.md)
 
