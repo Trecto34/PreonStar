@@ -350,3 +350,30 @@ Q1 ► (V1 diagnostic) ► Q2 ► Q3 ► Q4 ► S1 ► S2 ──misses at 256K?�
 - Long benchmark sweeps: max 3 seeds per arm (user rule); stop an arm on a
   first-pair catastrophic result.
 - LFM2 models in any run (owner request).
+
+## Decision 2026-12-03: decode topk default 30 → 64
+
+Evidence, all NanoPlus-V2.1, `--basinkv-no-prefill` (dense prefill), `-n 2048` unless noted,
+fixed prompts (`9914ade`):
+
+| arm | seed 4 | seed 5 | seed 6 | 5-needle depth prompt (s4, `-n 4096`) | decode t/s |
+|---|---|---|---|---|---|
+| dense | 2/2 | 2/2 | 2/2 | 5/5 (1,084 chars thinking) | 60–62 |
+| topk 30 | 2/2 | **NO_ANSWER** (stuck) | 2/2 | 5/5 (999 chars) | ~75 |
+| topk 64 | 2/2 | 2/2 | 2/2 | 5/5 (1,072 chars) | 72–77 |
+| topk 96 | — | 2/2 | — | — | 73.3 |
+| topk 250 | 2/2 | 2/2 | 2/2 | — | 74 |
+
+Fidelity probe (teacher-forced dense trajectory, seed 4): top-1 agreement 97.8 / 98.2 / 98.7 %
+and KL 0.016 / 0.013 / 0.008 nats at topk 30 / 96 / 250 (topk 64 not probed).
+
+Reasoning-quality check: topk 64 seed 4 (two-needle) thinking was 2,810 chars with a detour
+over a distractor sentence in the filler. The same prompt family at five needles showed no
+detour and dense-matching length, so this is one prompt, not a pattern. Watch for it.
+
+Limits: three seeds, two needles, plus one five-needle prompt. Only depth 0.1 and 0.9 in the
+two-needle runs; the five-needle run covers 0.1–0.9. No pager activity (evicts=0) at 112K.
+Decision reverts to 30 if the detour appears on more prompts.
+
+Next: V2 (sparse prefill, `--basinkv-prefill-topk 240`) on the fixed seeds 4–6, then Q1 if V2 loops.
+

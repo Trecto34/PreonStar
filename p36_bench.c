@@ -100,7 +100,7 @@ static void usage(FILE *fp) {
         "  --basinkv-pf-min-ctx N Sparse-prefill threshold. Default: 16384.\n"
         "  --basinkv-prefill-topk N  Attended blocks per 64-token tile. Default: 96.\n"
         "  --basinkv-nvme [DIR via --basinkv-nvme-dir]  NVMe KV pager. --basinkv-ram-mb N  RAM budget MiB (320).\n"
-        "  --basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N  Decode sparse-KV knobs (30/2/8192).\n"
+        "  --basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N  Decode sparse-KV knobs (64/2/8192).\n"
         "  --basinkv-stats        Print BasinKV counters at exit.\n"
         "  --quality              Prefer exact kernels where applicable.\n"
         "  -ctk, --cache-type-k TYPE\n"

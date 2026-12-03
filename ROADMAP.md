@@ -5,9 +5,10 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 
 ## BasinKV long context (512K → 1M via SSD) — [roadmap/basinkv-long-context.md](roadmap/basinkv-long-context.md)
 
-- [ ] Root cause at 117K: sparse prefill suspected (0/6 → 5/6 with `--basinkv-no-prefill`, 3 seeds from two dirs, 1 confabulation) — confirmed only when V0 passes
-  - V0 run 2026-12-03: FAIL (BasinKV 0/6, dense 2/6, all stuck thinking). Needle-splice artefact fixed in the harness; seed 4 shows a BasinKV-only loop (dense clean). Rerun V0 on the fixed prompts; see roadmap/basinkv-long-context.md V0.
-- [ ] V0 repeat dense-prefill control on new seeds — gate 6/6, zero confabulations
+- [x] Root cause at 117K: the 0/6 was the harness's mid-word needle splice (dense looped too), fixed in `9914ade`; with fixed prompts dense 6/6 and BasinKV topk 64 6/6 (see roadmap/basinkv-long-context.md, decision 2026-12-03)
+  - V0 run 2026-12-03 on old prompts: FAIL (BasinKV 0/6, dense 2/6). Rerun on fixed prompts: dense 6/6, BasinKV topk 250 6/6, topk 30 4/6 (seed 5 stuck), topk 64 6/6, topk 96 seed 5 pass.
+- [x] V0 repeat dense-prefill control on new seeds — gate 6/6, zero confabulations (fixed prompts, 2026-12-03)
+- [x] Q4 decode topk default: 30 → 64 (smallest passing budget on seeds 4–6 and the 5-needle depth prompt; V3 curve partial: 30 / 64 / 96 / 250 measured)
 - [ ] V1 attention-precision diagnostic (GSQ-RCO, MiniPlus-R2), after Q1; never a substitute for a fix
 - [ ] V2 sparse prefill at max budget (`--basinkv-prefill-topk 240`)
 - [ ] V3 decode topk curve 30/64/96/160 with dense prefill

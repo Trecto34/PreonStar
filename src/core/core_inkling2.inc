@@ -466,7 +466,7 @@ static p36_ink_basinkv_cfg p36_ink_basinkv_get_cfg(void) {
         const char *st = getenv("P36_BASINKV_STATS");
         cfg.stats = (st && st[0] && st[0] != '0');
         cfg.sink_blks = 2u;
-        cfg.topk = 30u;
+        cfg.topk = 64u;
         cfg.min_ctx = 8192u;
         cfg.alpha = 0.25f;
         cfg.use_cofetch = 1u;

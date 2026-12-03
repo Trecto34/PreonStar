@@ -163,7 +163,7 @@ static void usage(FILE *fp) {
         "  --basinkv-ram-mb N\n"
         "      RAM budget in MiB for resident KV blocks in NVMe mode. Default: 320.\n"
         "  --basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N\n"
-        "      Decode-side sparse-KV knobs. Defaults: 30 / 2 / 8192.\n"
+        "      Decode-side sparse-KV knobs. Defaults: 64 / 2 / 8192.\n"
         "  --basinkv-stats\n"
         "      Log BasinKV counters (evictions, NVMe I/O, hit rate).\n"
         "\n"
