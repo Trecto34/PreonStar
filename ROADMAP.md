@@ -6,6 +6,7 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 ## BasinKV long context (512K → 1M via SSD) — [roadmap/basinkv-long-context.md](roadmap/basinkv-long-context.md)
 
 - [ ] Root cause at 117K: sparse prefill suspected (0/6 → 5/6 with `--basinkv-no-prefill`, 3 seeds from two dirs, 1 confabulation) — confirmed only when V0 passes
+  - V0 run 2026-12-03: FAIL (BasinKV 0/6, dense 2/6, all stuck thinking). Needle-splice artefact fixed in the harness; seed 4 shows a BasinKV-only loop (dense clean). Rerun V0 on the fixed prompts; see roadmap/basinkv-long-context.md V0.
 - [ ] V0 repeat dense-prefill control on new seeds — gate 6/6, zero confabulations
 - [ ] V1 attention-precision diagnostic (GSQ-RCO, MiniPlus-R2), after Q1; never a substitute for a fix
 - [ ] V2 sparse prefill at max budget (`--basinkv-prefill-topk 240`)

@@ -113,6 +113,27 @@ A 5/6 is a **fail** of the "no regression" goal; it may only be reported as
 "≈ dense", explicitly downgrading the goal, with the confabulation listed.
 Only a pass here lets `ROADMAP.md` tick the root-cause item.
 
+**V0 run 2026-12-03 (NanoPlus-V2.1, seeds 4 5 6, `-n 2048`, temp 0): FAIL, and the
+dense control also failed.** BasinKV 0/6 (0 wrong answers, 3/3 prompts never left
+thinking); dense 2/6 (only seed 4 answered). Prefill 391-399 t/s = dense prefill,
+0 drops, `reads=0` (the pager was never exercised). Evidence: `~/q36-runs/v0`.
+Diagnosis from the generated text:
+
+- The needle was spliced at a raw character offset, mid-word. 4 of 6 runs (dense
+  included) quoted the needle, then kept copying the dangling fragment that
+  followed it into the filler and never closed thinking. The 0.1 needle was
+  quoted in 6/6 runs, the 0.9 needle in 2/6, identical for both arms: retrieval
+  did not separate the arms. **Fixed in the harness (needles now snap to a
+  sentence boundary); V0 must be rerun on the new prompts.**
+- Seed 4 is a prompt where dense is clean. BasinKV still looped there, on
+  NanoPlus and on GSQ-RCO-IQ3_S (`~/q36-runs/v1-gsq-s4`: dense 2/2 in 712 chars;
+  BasinKV found both codes and then doubted them for 2048 tokens: "SPOONBILL-10112?
+  Let's inspect carefully"). Dense and BasinKV generations diverge at about the
+  3rd-15th token. So a BasinKV-specific commit/verify loop exists on top of the
+  prompt artefact. BasinKV loops are also tighter (8-gram repeat 19-92% vs 1-17%).
+- Not supported: sparse prefill (dense here), decode budget, pager, or
+  retrieval. Attention precision (GSQ) did not remove the loop on seed 4 (n=1).
+
 ### V1. Is attention precision a robustness factor? (diagnostic only; run after Q1, ≈12 min per model)
 
 Arm: the failing default (sparse prefill, topk 30) on **GSQ-RCO-IQ3_S**

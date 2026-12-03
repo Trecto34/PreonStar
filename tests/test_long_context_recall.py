@@ -162,13 +162,23 @@ def strip_basinkv(extra: str) -> list[str]:
     return out
 
 
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
 def build_prompt(filler: str, plants: list[Planted]) -> str:
     """One plain-text turn. Records sit in running prose, not a shouty template."""
     ordered = sorted(plants, key=lambda p: p.depth)
     pieces = ["You will read a survey-fleet archive, then answer a short question about it.\n\n"]
     cursor = 0
     for plant in ordered:
-        stop = max(int(len(filler) * plant.depth), cursor)
+        # Snap to the next sentence boundary. A raw character offset landed
+        # mid-word, leaving a dangling fragment right after the needle that the
+        # model copied on into the filler (V0: 4 of 6 runs looped that way, dense
+        # included). Moves a needle by under one sentence (~200 of ~400K chars).
+        gap = _SENTENCE_END.search(filler, int(len(filler) * plant.depth))
+        if not gap:
+            raise SystemExit("no sentence boundary left to plant a needle at")
+        stop = max(gap.end(), cursor)
         pieces.append(filler[cursor:stop])
         pieces.append(
             f"\nThe registry entry for the survey vessel {plant.vessel} lists hull code "
