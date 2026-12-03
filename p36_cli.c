@@ -40,6 +40,7 @@ typedef struct {
     bool dump_tokens;
     const char *dump_logprobs_path;
     int dump_logprobs_top_k;
+    const char *force_tokens_path;   /* --force-tokens: teacher-force these ids in --dump-logprobs */
     p36_think_mode think_mode;
     bool temperature_set;
     bool top_k_set;
@@ -217,6 +218,9 @@ static void usage(FILE *fp) {
         "      Write greedy continuation top-logprobs as JSON without printing text.\n"
         "  --logprobs-top-k N\n"
         "      Number of local alternatives stored by --dump-logprobs. Default: 20\n"
+        "  --force-tokens FILE\n"
+        "      With --dump-logprobs, decode these whitespace-separated token ids instead of\n"
+        "      the greedy token, so two configs can be compared on identical context.\n"
         "  --head-test\n"
         "      Run the output HC/logits head after the CPU slice.\n"
         "  --first-token-test\n"
@@ -818,9 +822,29 @@ static int run_logprob_dump(p36_engine *engine, const cli_config *cfg, const p36
     int room = p36_session_ctx(session) - p36_session_pos(session);
     if (room <= 1) max_tokens = 0;
     else if (max_tokens > room - 1) max_tokens = room - 1;
+    /* Teacher forcing: the token fed back comes from the file, the distribution
+     * dumped is still this config's own. Ends when the forced list runs out. */
+    int *forced = NULL, n_forced = 0;
+    if (cfg->gen.force_tokens_path) {
+        FILE *ff = fopen(cfg->gen.force_tokens_path, "r");
+        int id;
+        if (!ff) {
+            fprintf(stderr, "p36: failed to open --force-tokens file: %s\n", cfg->gen.force_tokens_path);
+            free(scores); fclose(fp); p36_session_free(session);
+            return 1;
+        }
+        while (fscanf(ff, "%d", &id) == 1) {
+            int *grown = realloc(forced, sizeof(int) * (size_t)(n_forced + 1));
+            if (!grown) break;
+            forced = grown;
+            forced[n_forced++] = id;
+        }
+        fclose(ff);
+        if (n_forced < max_tokens) max_tokens = n_forced;
+    }
     for (; generated < max_tokens; generated++) {
         int n = p36_session_top_logprobs(session, scores, k);
-        int token = p36_session_argmax(session);
+        int token = forced ? forced[generated] : p36_session_argmax(session);
         if (generated) fputs(",\n", fp);
         fprintf(fp, "    {\"step\":%d,\"selected\":", generated);
         json_write_token(fp, engine, token);
@@ -836,6 +860,7 @@ static int run_logprob_dump(p36_engine *engine, const cli_config *cfg, const p36
         if (token == p36_token_eos(engine)) break;
         if (p36_session_eval(session, token, err, sizeof(err)) != 0) {
             fprintf(stderr, "p36: decode failed while dumping logprobs: %s\n", err);
+            free(forced);
             free(scores);
             fclose(fp);
             p36_session_free(session);
@@ -843,6 +868,7 @@ static int run_logprob_dump(p36_engine *engine, const cli_config *cfg, const p36
         }
     }
     fputs("\n  ]\n}\n", fp);
+    free(forced);
     if (fclose(fp) != 0) {
         fprintf(stderr, "p36: failed to close --dump-logprobs file: %s\n", cfg->gen.dump_logprobs_path);
         free(scores);
@@ -1758,6 +1784,8 @@ static cli_config parse_options(int argc, char **argv) {
             c.gen.dump_tokens = true;
         } else if (!strcmp(arg, "--dump-logprobs")) {
             c.gen.dump_logprobs_path = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--force-tokens")) {
+            c.gen.force_tokens_path = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--logprobs-top-k")) {
             c.gen.dump_logprobs_top_k = parse_int(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--think") || !strcmp(arg, "--think-high")) {
