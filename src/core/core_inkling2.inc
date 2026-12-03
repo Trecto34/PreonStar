@@ -1517,8 +1517,15 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                 if (bcfg.sink_blks + pf_topk > 256u) pf_topk = 256u - bcfg.sink_blks;
                 /* Upstream parity (dense_first_n_layers=1): the first full-attention layer stays
                  * dense during sparse prefill; all later full layers run sparse. */
-                bool earlier_full = false;
-                for (uint32_t j = 0u; j < il && !earlier_full; j++) earlier_full = !ink->is_swa_logical[j];
+                /* P36_INK_PF_DENSE_FIRST=N keeps the first N full layers dense (default 1). */
+                static int pf_dense_first = -1;
+                if (pf_dense_first < 0) {
+                    const char *e = getenv("P36_INK_PF_DENSE_FIRST");
+                    pf_dense_first = (e && atoi(e) >= 0) ? atoi(e) : 1;
+                }
+                uint32_t n_earlier_full = 0u;
+                for (uint32_t j = 0u; j < il; j++) n_earlier_full += !ink->is_swa_logical[j];
+                bool earlier_full = n_earlier_full >= (uint32_t)pf_dense_first;
                 bool use_sparse_pf = bcfg.prefill && ink->basin_idx[il] && earlier_full &&
                                      (pos0 >= bcfg.pf_min_ctx || (pg && pg->any_evicted[pg_f])) &&
                                      near_blk > bcfg.sink_blks + pf_topk &&
@@ -1558,16 +1565,93 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                                 bcfg.sink_blks + pf_topk, near_blk << 5u),
                             "attn_pf_sp");
                 } else if (pg) {
-                    /* Dense paged prefill cannot read evicted blocks (D2): count what it skips. */
+                    /* Dense paged prefill: the kernel skips evicted blocks (l2p<0), so attend them
+                     * exactly first.  Every block below `front` (one past the last evicted block under
+                     * the near window) goes through staging tiles of P36_BASIN_PF_TILE in logical
+                     * order: evicted ones from NVMe, resident ones copied from the pool.  Each tile is
+                     * one carry pass; a final resident pass over the pool, with blocks < front masked
+                     * in `res_l2p`, merges the carry, normalizes and gates.  Blocks are visited in the
+                     * same order as one dense pass, so the result is bit-identical to it.  LRU evicts
+                     * the oldest blocks, so below `front` the resident ones are only the sinks. */
+                    uint32_t ev_blk[P36_BASIN_PF_TILE];
+                    uint8_t  ev_ok[P36_BASIN_PF_TILE];
+                    bool     carry_started = false;
+                    uint32_t lim = near_blk < pg->max_blks ? near_blk : pg->max_blks;
+                    uint32_t front = 0u;
                     if (pg->any_evicted[pg_f])
-                        pg->stat_pf_unserved += p36_basin_nvme_count_unserved(pg, pg_f, near_blk, hp->n_head_kv);
-                    INK_CHK(p36_gpu_inkling2_attn_prefill_paged_tensor(ao_r, q_r, r_r,
-                                                                       m->map, m->size,
-                                                                       l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
-                                                                       sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
-                                                                       pg->l2p_gpu[pg_f],
-                                                                       hp->n_head, hp->n_head_kv, rn, pos0, phys_kv_cap,
-                                                                       hp->n_relative_extent, attn_scale), "attn_pf_pg");
+                        for (uint32_t i = lim; i > 0u; i--)
+                            if (pg->l2p_ptr[pg_f][i - 1u] < 0) { front = i; break; }
+                    for (uint32_t b = 0u; b < front; ) {
+                        uint32_t n = 0u;
+                        while (b < front && n < P36_BASIN_PF_TILE) ev_blk[n++] = b++;
+                        /* Staging, tile l2p, res_l2p and carry are written by the host: GPU must be idle. */
+                        p36_gpu_synchronize();
+                        const uint64_t carry_need = (uint64_t)ink->prefill_cap * hp->n_head * 33u * 16u;
+                        if (!pg->stage_k) {
+                            pg->stage_k = p36_gpu_tensor_alloc((uint64_t)P36_BASIN_PF_TILE * pg->blk_k_bytes);
+                            pg->stage_v = p36_gpu_tensor_alloc((uint64_t)P36_BASIN_PF_TILE * pg->blk_k_bytes);
+                            pg->tile_l2p = p36_gpu_tensor_alloc((uint64_t)pg->max_blks * sizeof(int32_t));
+                            pg->res_l2p = p36_gpu_tensor_alloc((uint64_t)pg->max_blks * sizeof(int32_t));
+                        }
+                        if (pg->carry_bytes < carry_need) {
+                            p36_gpu_tensor_free(pg->carry);
+                            pg->carry = p36_gpu_tensor_alloc_uninitialized(carry_need);
+                            pg->carry_bytes = pg->carry ? carry_need : 0u;
+                        }
+                        uint8_t *skp = pg->stage_k ? (uint8_t *)p36_gpu_tensor_contents(pg->stage_k) : NULL;
+                        uint8_t *svp = pg->stage_v ? (uint8_t *)p36_gpu_tensor_contents(pg->stage_v) : NULL;
+                        int32_t *tl2p = pg->tile_l2p ? (int32_t *)p36_gpu_tensor_contents(pg->tile_l2p) : NULL;
+                        int32_t *rl2p = pg->res_l2p ? (int32_t *)p36_gpu_tensor_contents(pg->res_l2p) : NULL;
+                        const uint8_t *kpool = (const uint8_t *)p36_gpu_tensor_contents(ink->kv_k[il]);
+                        const uint8_t *vpool = (const uint8_t *)p36_gpu_tensor_contents(ink->kv_v[il]);
+                        if (!skp || !svp || !tl2p || !rl2p || !kpool || !vpool || !pg->carry) {
+                            fprintf(stderr, "p36: inkling2 prefill tile alloc failed\n");
+                            return false;
+                        }
+                        if (!carry_started)
+                            for (uint32_t i = 0u; i < pg->max_blks; i++)
+                                rl2p[i] = i < front ? -1 : pg->l2p_ptr[pg_f][i];
+                        p36_basin_nvme_read_tile(pg, pg_f, ev_blk, n, skp, svp, ev_ok);
+                        for (uint32_t i = 0u; i < pg->max_blks; i++) tl2p[i] = -1;
+                        for (uint32_t i = 0u; i < n; i++) {
+                            int32_t sl = pg->l2p_ptr[pg_f][ev_blk[i]];
+                            if (sl >= 0) {
+                                memcpy(skp + (uint64_t)i * pg->blk_k_bytes, kpool + (uint64_t)sl * pg->blk_k_bytes, (size_t)pg->blk_k_bytes);
+                                memcpy(svp + (uint64_t)i * pg->blk_k_bytes, vpool + (uint64_t)sl * pg->blk_k_bytes, (size_t)pg->blk_k_bytes);
+                                tl2p[ev_blk[i]] = (int32_t)i;
+                            } else if (ev_ok[i]) {
+                                tl2p[ev_blk[i]] = (int32_t)i;
+                                pg->stat_pf_tile_reads++;
+                            } else {
+                                pg->stat_pf_unserved += hp->n_head_kv;
+                            }
+                        }
+                        INK_CHK(p36_gpu_inkling2_attn_prefill_carry_tensor(
+                                    ao_r, q_r, r_r, m->map, m->size,
+                                    l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
+                                    sinks_r, gate_r, pg->stage_k, pg->stage_v, pg->tile_l2p,
+                                    hp->n_head, hp->n_head_kv, rn, pos0, phys_kv_cap,
+                                    hp->n_relative_extent, attn_scale,
+                                    pg->carry, carry_started ? 1u : 0u, 1u), "attn_pf_tile");
+                        carry_started = true;
+                    }
+                    if (carry_started) {
+                        INK_CHK(p36_gpu_inkling2_attn_prefill_carry_tensor(
+                                    ao_r, q_r, r_r, m->map, m->size,
+                                    l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
+                                    sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il], pg->res_l2p,
+                                    hp->n_head, hp->n_head_kv, rn, pos0, phys_kv_cap,
+                                    hp->n_relative_extent, attn_scale,
+                                    pg->carry, 1u, 0u), "attn_pf_res");
+                    } else {
+                        INK_CHK(p36_gpu_inkling2_attn_prefill_paged_tensor(ao_r, q_r, r_r,
+                                                                           m->map, m->size,
+                                                                           l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
+                                                                           sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
+                                                                           pg->l2p_gpu[pg_f],
+                                                                           hp->n_head, hp->n_head_kv, rn, pos0, phys_kv_cap,
+                                                                           hp->n_relative_extent, attn_scale), "attn_pf_pg");
+                    }
                 } else {
                     INK_CHK(p36_gpu_inkling2_attn_tensor(ao_r, q_r, r_r,
                                                          m->map, m->size,

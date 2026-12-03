@@ -80,6 +80,10 @@ uint next_resident_kb(uint kb, uint k_end_tile) {
     return kb;
 }
 #endif
+#ifdef BASINKV_CARRY
+/* Online-softmax state per (token, head): 33 vec4 = (m_log2, l, 0, 0) + 32 lane o (same as decode parts). */
+layout(set = 0, binding = 11) buffer CarryBuf { vec4 carry[]; };
+#endif
 
 layout(push_constant) uniform Push {
     uint n_head;
@@ -95,6 +99,10 @@ layout(push_constant) uniform Push {
     uint near_begin;
     uint sel_stride;
     uint qtile_shift;
+#endif
+#ifdef BASINKV_CARRY
+    uint carry_in;
+    uint carry_out;
 #endif
 } pc;
 
@@ -149,6 +157,16 @@ void main(void) {
     vec4 o0 = vec4(0.0);
     vec4 o1 = vec4(0.0);
     vec4 o2 = vec4(0.0);
+#ifdef BASINKV_CARRY
+    if (pc.carry_in != 0u && active_t) {
+        uint cb0 = (t * pc.n_head + h0) * 33u;
+        vec4 s0 = carry[cb0], s1 = carry[cb0 + 33u], s2 = carry[cb0 + 66u];
+        m0 = s0.x; l0 = s0.y; m1 = s1.x; l1 = s1.y; m2 = s2.x; l2 = s2.y;
+        o0 = carry[cb0 + 1u + lane];
+        o1 = carry[cb0 + 34u + lane];
+        o2 = carry[cb0 + 67u + lane];
+    }
+#endif
 
     uint t_last = min(t0 + BQ - 1u, pc.n_tok - 1u);
     uint k_end_tile = pc.pos0 + t_last + 1u;
@@ -460,6 +478,22 @@ void main(void) {
 #endif
     }
 
+#ifdef BASINKV_CARRY
+    if (pc.carry_out != 0u) {
+        if (active_t) {
+            uint cb0 = (t * pc.n_head + h0) * 33u;
+            if (lane == 0u) {
+                carry[cb0] = vec4(m0, l0, 0.0, 0.0);
+                carry[cb0 + 33u] = vec4(m1, l1, 0.0, 0.0);
+                carry[cb0 + 66u] = vec4(m2, l2, 0.0, 0.0);
+            }
+            carry[cb0 + 1u + lane] = o0;
+            carry[cb0 + 34u + lane] = o1;
+            carry[cb0 + 67u + lane] = o2;
+        }
+        return;
+    }
+#endif
     if (active_t) {
         uint ob0 = (t * pc.n_head + h0 + 0u) * 32u + lane;
         uint ob1 = (t * pc.n_head + h0 + 1u) * 32u + lane;

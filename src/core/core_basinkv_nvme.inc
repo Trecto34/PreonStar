@@ -93,7 +93,19 @@ typedef struct {
      * evicted block below the near window is context the prompt pass never saw (D2).
      * Counted per layer, per chunk, per KV head. Must be 0 for any valid long-context run. */
     uint64_t  stat_pf_unserved;
+    uint64_t  stat_pf_tile_reads; /* evicted blocks streamed through the staging tiles by dense prefill */
+
+    /* Exact dense paged prefill (Q2): evicted blocks are streamed from NVMe in tiles of
+     * P36_BASIN_PF_TILE blocks into these staging buffers (never into the pool, so
+     * residency/eviction are untouched).  Allocated lazily on first evicted prefill and
+     * freed with the pager.  stage_*[s] holds one block at s * blk_k_bytes, exactly like a
+     * pool slot, so the paged kernel reads it through `tile_l2p` (block -> staging index).
+     * `carry` holds the online-softmax state across the tile passes of one chunk. */
+    p36_gpu_tensor *stage_k, *stage_v, *tile_l2p, *res_l2p, *carry;
+    uint64_t        carry_bytes;
 } p36_basin_nvme_pager;
+
+#define P36_BASIN_PF_TILE 128u
 
 static inline bool p36_basin_bs_get(const uint8_t *bs, uint32_t b) {
     return (bs[b >> 3u] & (uint8_t)(1u << (b & 7u))) != 0u;
@@ -134,6 +146,9 @@ static void p36_basin_nvme_drain_writes(p36_basin_nvme_pager *pg) {
     if (!pg || pg->w_inflight_n == 0u) return;
 #ifdef P36_HAVE_IO_URING
     if (pg->use_uring) {
+        /* Queued SQEs may not be submitted yet (queue_write drains when the bounce ring is
+         * full, before the caller's submit_writes): waiting on them unsubmitted hangs. */
+        io_uring_submit(&pg->ring_w);
         while (pg->w_inflight_n > 0u) {
             struct io_uring_cqe *cqe = NULL;
             int rc = io_uring_wait_cqe(&pg->ring_w, &cqe);
@@ -190,7 +205,7 @@ static void p36_basin_nvme_free(p36_basin_nvme_pager *pg) {
     if (!pg) return;
     if (pg->print_stats) {
         fprintf(stderr,
-                "p36: basinkv-nvme stats: pool=%u blks/layer (%.1f MiB) evicts=%llu writes=%llu reads=%llu hits=%llu misses=%llu drops=%llu pf_drops=%llu pf_unserved=%llu\n",
+                "p36: basinkv-nvme stats: pool=%u blks/layer (%.1f MiB) evicts=%llu writes=%llu reads=%llu hits=%llu misses=%llu drops=%llu pf_drops=%llu pf_unserved=%llu pf_tile_reads=%llu\n",
                 pg->pool_slots,
                 (double)(2ull * pg->n_full * pg->pool_slots * pg->blk_k_bytes) / (1024.0 * 1024.0),
                 (unsigned long long)pg->stat_evicts,
@@ -200,7 +215,8 @@ static void p36_basin_nvme_free(p36_basin_nvme_pager *pg) {
                 (unsigned long long)pg->stat_misses,
                 (unsigned long long)pg->stat_drops,
                 (unsigned long long)pg->stat_pf_drops,
-                (unsigned long long)pg->stat_pf_unserved);
+                (unsigned long long)pg->stat_pf_unserved,
+                (unsigned long long)pg->stat_pf_tile_reads);
     }
     p36_basin_nvme_drain_reads_sync(pg);
     p36_basin_nvme_drain_writes(pg);
@@ -211,6 +227,11 @@ static void p36_basin_nvme_free(p36_basin_nvme_pager *pg) {
     }
 #endif
     if (pg->fd >= 0) close(pg->fd);
+    p36_gpu_tensor_free(pg->stage_k);
+    p36_gpu_tensor_free(pg->stage_v);
+    p36_gpu_tensor_free(pg->tile_l2p);
+    p36_gpu_tensor_free(pg->res_l2p);
+    p36_gpu_tensor_free(pg->carry);
     for (uint32_t f = 0u; f < pg->n_full; f++) {
         p36_gpu_tensor_free(pg->l2p_gpu[f]);
         p36_gpu_tensor_free(pg->sel_gpu[f]);
@@ -558,17 +579,59 @@ static uint64_t p36_basin_nvme_count_prefill_drops(p36_basin_nvme_pager *pg, uin
     return drops;
 }
 
-/* Dense paged prefill: evicted blocks in [0, near_blk) are never read by the kernel.
- * Returns the count per KV head times heads, i.e. skipped block-heads for this chunk. */
-static uint64_t p36_basin_nvme_count_unserved(p36_basin_nvme_pager *pg, uint32_t f,
-                                              uint32_t near_blk, uint32_t n_head_kv) {
-    if (!pg || f >= pg->n_full || !pg->any_evicted[f]) return 0u;
-    uint64_t n = 0u;
-    uint32_t lim = near_blk < pg->max_blks ? near_blk : pg->max_blks;
-    for (uint32_t b = 0u; b < lim; b++) {
-        if (pg->l2p_ptr[f][b] < 0) n++;
+/* Read evicted blocks `blks[0..n)` of layer `f` from NVMe straight into the staging
+ * buffers (kp/vp, one pool-slot-sized entry per index).  Synchronous: returns when every
+ * read finished.  ok[i] = 1 if block i was read; a block that is not on disk or fails
+ * to read stays 0 and the caller must not attend it.  Caller guarantees no async reads are
+ * in flight on ring_r (all paths wait_all before returning) and that the GPU is idle. */
+static void p36_basin_nvme_read_tile(p36_basin_nvme_pager *pg, uint32_t f,
+                                     const uint32_t *blks, uint32_t n,
+                                     uint8_t *kp, uint8_t *vp, uint8_t *ok) {
+    p36_basin_nvme_drain_reads_sync(pg);
+    if (pg->w_inflight_n > 0u) p36_basin_nvme_drain_writes(pg); /* reads must see durable data */
+    for (uint32_t i = 0u; i < n; i++) ok[i] = 0u;
+    for (uint32_t base = 0u; base < n; base += P36_BASIN_MAX_INFLIGHT_R) {
+        uint32_t cnt = n - base < P36_BASIN_MAX_INFLIGHT_R ? n - base : P36_BASIN_MAX_INFLIGHT_R;
+        uint32_t queued = 0u;
+        for (uint32_t j = 0u; j < cnt; j++) {
+            uint32_t i = base + j, b = blks[i];
+            if (b >= pg->max_blks || pg->l2p_ptr[f][b] >= 0 || !p36_basin_bs_get(pg->on_disk[f], b)) continue;
+            uint8_t *dst = pg->bounce_r + (uint64_t)j * pg->disk_blk_bytes;
+#ifdef P36_HAVE_IO_URING
+            if (pg->use_uring) {
+                struct io_uring_sqe *sqe = io_uring_get_sqe(&pg->ring_r);
+                if (sqe) {
+                    io_uring_prep_read(sqe, pg->fd, dst, (unsigned)pg->disk_blk_bytes,
+                                       p36_basin_disk_off(pg, f, b));
+                    io_uring_sqe_set_data64(sqe, (uint64_t)j);
+                    queued++;
+                    continue;
+                }
+            }
+#endif
+            if (pread(pg->fd, dst, (size_t)pg->disk_blk_bytes,
+                      (off_t)p36_basin_disk_off(pg, f, b)) == (ssize_t)pg->disk_blk_bytes)
+                ok[i] = 1u;
+        }
+#ifdef P36_HAVE_IO_URING
+        if (queued > 0u) {
+            io_uring_submit(&pg->ring_r);
+            for (uint32_t q = 0u; q < queued; q++) {
+                struct io_uring_cqe *cqe = NULL;
+                if (io_uring_wait_cqe(&pg->ring_r, &cqe) != 0 || !cqe) break;
+                uint32_t j = (uint32_t)io_uring_cqe_get_data64(cqe);
+                if (cqe->res == (int)pg->disk_blk_bytes && j < cnt) ok[base + j] = 1u;
+                io_uring_cqe_seen(&pg->ring_r, cqe);
+            }
+        }
+#endif
+        for (uint32_t j = 0u; j < cnt; j++) {
+            if (!ok[base + j]) continue;
+            const uint8_t *src = pg->bounce_r + (uint64_t)j * pg->disk_blk_bytes;
+            memcpy(kp + (uint64_t)(base + j) * pg->blk_k_bytes, src, (size_t)pg->blk_k_bytes);
+            memcpy(vp + (uint64_t)(base + j) * pg->blk_k_bytes, src + pg->disk_half_bytes, (size_t)pg->blk_k_bytes);
+        }
     }
-    return n * (uint64_t)n_head_kv;
 }
 
 /* Queue async (or sync when !use_uring) NVMe reads for cold blocks in `sel_ptr[f]`. */

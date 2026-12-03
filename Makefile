@@ -305,6 +305,9 @@ VULKAN_SHADERS := \
 	vulkan/inkling2_attn_prefill_paged.spv \
 	vulkan/inkling2_attn_prefill_q8_paged.spv \
 	vulkan/inkling2_attn_prefill_q4_paged.spv \
+	vulkan/inkling2_attn_prefill_carry_paged.spv \
+	vulkan/inkling2_attn_prefill_q8_carry_paged.spv \
+	vulkan/inkling2_attn_prefill_q4_carry_paged.spv \
 	vulkan/inkling2_attn_prefill_sparse.spv \
 	vulkan/inkling2_attn_prefill_q8_sparse.spv \
 	vulkan/inkling2_attn_prefill_q4_sparse.spv \
@@ -546,6 +549,15 @@ vulkan/inkling2_attn_prefill_q8_paged.spv: vulkan/inkling2_attn_prefill.comp
 
 vulkan/inkling2_attn_prefill_q4_paged.spv: vulkan/inkling2_attn_prefill.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q4 -DBASINKV_PAGED -o $@ $<
+
+vulkan/inkling2_attn_prefill_carry_paged.spv: vulkan/inkling2_attn_prefill.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DBASINKV_PAGED -DBASINKV_CARRY -o $@ $<
+
+vulkan/inkling2_attn_prefill_q8_carry_paged.spv: vulkan/inkling2_attn_prefill.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q8 -DBASINKV_PAGED -DBASINKV_CARRY -o $@ $<
+
+vulkan/inkling2_attn_prefill_q4_carry_paged.spv: vulkan/inkling2_attn_prefill.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q4 -DBASINKV_PAGED -DBASINKV_CARRY -o $@ $<
 
 vulkan/inkling2_attn_prefill_sparse.spv: vulkan/inkling2_attn_prefill.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DBASINKV_SPARSE_PF -o $@ $<
