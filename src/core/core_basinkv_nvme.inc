@@ -89,6 +89,10 @@ typedef struct {
      * counted apart: a prefill drop corrupts the prompt representation itself. */
     uint64_t  stat_drops;
     uint64_t  stat_pf_drops;
+    /* Dense paged prefill (no sparse selection) attends resident blocks only, so every
+     * evicted block below the near window is context the prompt pass never saw (D2).
+     * Counted per layer, per chunk, per KV head. Must be 0 for any valid long-context run. */
+    uint64_t  stat_pf_unserved;
 } p36_basin_nvme_pager;
 
 static inline bool p36_basin_bs_get(const uint8_t *bs, uint32_t b) {
@@ -186,7 +190,7 @@ static void p36_basin_nvme_free(p36_basin_nvme_pager *pg) {
     if (!pg) return;
     if (pg->print_stats) {
         fprintf(stderr,
-                "p36: basinkv-nvme stats: pool=%u blks/layer (%.1f MiB) evicts=%llu writes=%llu reads=%llu hits=%llu misses=%llu drops=%llu pf_drops=%llu\n",
+                "p36: basinkv-nvme stats: pool=%u blks/layer (%.1f MiB) evicts=%llu writes=%llu reads=%llu hits=%llu misses=%llu drops=%llu pf_drops=%llu pf_unserved=%llu\n",
                 pg->pool_slots,
                 (double)(2ull * pg->n_full * pg->pool_slots * pg->blk_k_bytes) / (1024.0 * 1024.0),
                 (unsigned long long)pg->stat_evicts,
@@ -195,7 +199,8 @@ static void p36_basin_nvme_free(p36_basin_nvme_pager *pg) {
                 (unsigned long long)pg->stat_hits,
                 (unsigned long long)pg->stat_misses,
                 (unsigned long long)pg->stat_drops,
-                (unsigned long long)pg->stat_pf_drops);
+                (unsigned long long)pg->stat_pf_drops,
+                (unsigned long long)pg->stat_pf_unserved);
     }
     p36_basin_nvme_drain_reads_sync(pg);
     p36_basin_nvme_drain_writes(pg);
@@ -551,6 +556,19 @@ static uint64_t p36_basin_nvme_count_prefill_drops(p36_basin_nvme_pager *pg, uin
         }
     }
     return drops;
+}
+
+/* Dense paged prefill: evicted blocks in [0, near_blk) are never read by the kernel.
+ * Returns the count per KV head times heads, i.e. skipped block-heads for this chunk. */
+static uint64_t p36_basin_nvme_count_unserved(p36_basin_nvme_pager *pg, uint32_t f,
+                                              uint32_t near_blk, uint32_t n_head_kv) {
+    if (!pg || f >= pg->n_full || !pg->any_evicted[f]) return 0u;
+    uint64_t n = 0u;
+    uint32_t lim = near_blk < pg->max_blks ? near_blk : pg->max_blks;
+    for (uint32_t b = 0u; b < lim; b++) {
+        if (pg->l2p_ptr[f][b] < 0) n++;
+    }
+    return n * (uint64_t)n_head_kv;
 }
 
 /* Queue async (or sync when !use_uring) NVMe reads for cold blocks in `sel_ptr[f]`. */

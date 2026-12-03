@@ -1558,6 +1558,9 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                                 bcfg.sink_blks + pf_topk, near_blk << 5u),
                             "attn_pf_sp");
                 } else if (pg) {
+                    /* Dense paged prefill cannot read evicted blocks (D2): count what it skips. */
+                    if (pg->any_evicted[pg_f])
+                        pg->stat_pf_unserved += p36_basin_nvme_count_unserved(pg, pg_f, near_blk, hp->n_head_kv);
                     INK_CHK(p36_gpu_inkling2_attn_prefill_paged_tensor(ao_r, q_r, r_r,
                                                                        m->map, m->size,
                                                                        l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
