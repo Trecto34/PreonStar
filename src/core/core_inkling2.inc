@@ -1540,6 +1540,9 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                             p36_basin_nvme_promote_reads(pg, true, bcfg.sink_blks, pin_from,
                                                          ink->kv_k, ink->kv_v);
                         }
+                        /* Residency is final now: count what this tile set will not see. */
+                        pg->stat_pf_drops += p36_basin_nvme_count_prefill_drops(
+                            pg, pg_f, n_tiles, hp->n_head_kv, bcfg.sink_blks + pf_topk);
                     }
                     INK_CHK(p36_gpu_inkling2_attn_prefill_sparse_tensor(
                                 ao_r, q_r, r_r, m->map, m->size,
@@ -1962,6 +1965,12 @@ static bool p36_forward_tokens_inkling2_vulkan(p36_session *s,
         uint32_t pin_from = (pos0 >= hp->n_relative_extent + 32u)
                           ? ((pos0 - hp->n_relative_extent - 32u) >> 5u) : 0u;
         if (n_tok == 1u) {
+            /* 0. Attribute the far blocks the finished step's attention had to skip.
+             * sel_ptr still holds that step's block table (the next topk rewrites it
+             * inside the forward), so this is exact and needs no extra sync. */
+            for (uint32_t fl = 0u; fl < pg->n_full; fl++)
+                pg->stat_drops += p36_basin_nvme_count_drops(pg, fl, hp->n_head_kv);
+
             /* 1. Flush any blk32 completed on the previous decode token (async O_DIRECT write). */
             bool queued_w = false;
             for (uint32_t fl = 0u; fl < pg->n_full; fl++) {

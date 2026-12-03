@@ -82,6 +82,13 @@ typedef struct {
     uint64_t  stat_reads;
     uint64_t  stat_hits;
     uint64_t  stat_misses;
+    /* Selected far blocks the attention shader skipped because their slot was
+     * not resident (l2p < 0).  A cold miss is a cache statistic; a drop is a
+     * token that silently attended less context than the selector chose, so it
+     * must be reported next to any quality number.  Decode and prefill are
+     * counted apart: a prefill drop corrupts the prompt representation itself. */
+    uint64_t  stat_drops;
+    uint64_t  stat_pf_drops;
 } p36_basin_nvme_pager;
 
 static inline bool p36_basin_bs_get(const uint8_t *bs, uint32_t b) {
@@ -179,14 +186,16 @@ static void p36_basin_nvme_free(p36_basin_nvme_pager *pg) {
     if (!pg) return;
     if (pg->print_stats) {
         fprintf(stderr,
-                "p36: basinkv-nvme stats: pool=%u blks/layer (%.1f MiB) evicts=%llu writes=%llu reads=%llu hits=%llu misses=%llu\n",
+                "p36: basinkv-nvme stats: pool=%u blks/layer (%.1f MiB) evicts=%llu writes=%llu reads=%llu hits=%llu misses=%llu drops=%llu pf_drops=%llu\n",
                 pg->pool_slots,
                 (double)(2ull * pg->n_full * pg->pool_slots * pg->blk_k_bytes) / (1024.0 * 1024.0),
                 (unsigned long long)pg->stat_evicts,
                 (unsigned long long)pg->stat_writes,
                 (unsigned long long)pg->stat_reads,
                 (unsigned long long)pg->stat_hits,
-                (unsigned long long)pg->stat_misses);
+                (unsigned long long)pg->stat_misses,
+                (unsigned long long)pg->stat_drops,
+                (unsigned long long)pg->stat_pf_drops);
     }
     p36_basin_nvme_drain_reads_sync(pg);
     p36_basin_nvme_drain_writes(pg);
@@ -496,6 +505,52 @@ static void p36_basin_nvme_promote_reads(p36_basin_nvme_pager *pg,
 #else
     (void)wait_all; (void)sink_blks; (void)pin_from_blk; (void)kv_k_all; (void)kv_v_all;
 #endif
+}
+
+/* Count the (head, block) slots the sparse attention shader had to skip for
+ * layer `f`.  The shader's block table is `sel_ptr` and it does `continue` when
+ * `l2p[blk] < 0`, so this is exactly the set of context the selector chose and
+ * the token did not see.  Call after the GPU sync to attribute the step that
+ * just finished. */
+static uint64_t p36_basin_nvme_count_drops(p36_basin_nvme_pager *pg, uint32_t f,
+                                           uint32_t n_head_kv) {
+    if (!pg || f >= pg->n_full) return 0u;
+    uint32_t n_sel = pg->sel_n_far[f];
+    if (n_sel == 0u) return 0u;
+    if (n_sel > 256u) n_sel = 256u;
+    uint64_t drops = 0u;
+    for (uint32_t h = 0u; h < n_head_kv; h++) {
+        const uint32_t *row = pg->sel_ptr[f] + (uint64_t)h * 256u;
+        for (uint32_t i = 0u; i < n_sel; i++) {
+            uint32_t b = row[i];
+            if (b < pg->max_blks && pg->l2p_ptr[f][b] < 0) drops++;
+        }
+    }
+    return drops;
+}
+
+/* Same accounting for the block-sparse prefill: `pf_sel_ptr` holds the per-tile
+ * selection the prefill attention reads, so a cold entry there means 64 prompt
+ * tokens lost that block during the forward pass itself. */
+static uint64_t p36_basin_nvme_count_prefill_drops(p36_basin_nvme_pager *pg, uint32_t f,
+                                                   uint32_t n_tiles, uint32_t n_head_kv,
+                                                   uint32_t n_sel_far) {
+    if (!pg || f >= pg->n_full || !pg->pf_sel_ptr) return 0u;
+    if (n_tiles == 0u || n_sel_far == 0u) return 0u;
+    if (n_tiles > 64u) n_tiles = 64u;
+    if (n_sel_far > 256u) n_sel_far = 256u;
+    uint64_t drops = 0u;
+    for (uint32_t ti = 0u; ti < n_tiles; ti++) {
+        const uint32_t *tile = pg->pf_sel_ptr + (uint64_t)ti * n_head_kv * 256u;
+        for (uint32_t h = 0u; h < n_head_kv; h++) {
+            const uint32_t *row = tile + (uint64_t)h * 256u;
+            for (uint32_t i = 0u; i < n_sel_far; i++) {
+                uint32_t b = row[i];
+                if (b < pg->max_blks && pg->l2p_ptr[f][b] < 0) drops++;
+            }
+        }
+    }
+    return drops;
 }
 
 /* Queue async (or sync when !use_uring) NVMe reads for cold blocks in `sel_ptr[f]`. */
