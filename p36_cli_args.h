@@ -124,6 +124,7 @@ static inline int p36_cli_parse_basinkv_arg(const char *arg, int *i, int argc,
     else if (!strcmp(arg, "--basinkv-nvme"))    { env = "P36_BASINKV_NVME";        kind = BK_NONE; fixed = "1"; }
     else if (!strcmp(arg, "--basinkv-stats"))   { env = "P36_BASINKV_STATS";       kind = BK_NONE; fixed = "1"; }
     else if (!strcmp(arg, "--basinkv-no-cofetch")) { env = "P36_BASINKV_COFETCH";  kind = BK_NONE; fixed = "0"; }
+    else if (!strcmp(arg, "--basinkv-no-prefill")) { env = "P36_BASINKV_PREFILL"; kind = BK_NONE; fixed = "0"; }
     else if (!strcmp(arg, "--basinkv-nvme-dir"))       { env = "P36_BASINKV_NVME_DIR";       kind = BK_STR; }
     else if (!strcmp(arg, "--basinkv-ram-mb"))         { env = "P36_BASINKV_RAM_MB";         kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-prefetch-cap"))   { env = "P36_BASINKV_PREFETCH_CAP";   kind = BK_INT; }

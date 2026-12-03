@@ -198,7 +198,7 @@ static void print_model_runtime(FILE *fp, const help_colors *c,
     opt(fp, c, "--basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N",
         "Decode-side sparse-KV knobs: far blocks kept per layer, sink blocks, and min context. "
         "Defaults: 30 / 2 / 8192.");
-    opt(fp, c, "--basinkv-alpha F / --basinkv-resident N / --basinkv-prefetch-cap N / --basinkv-no-cofetch",
+    opt(fp, c, "--basinkv-alpha F / --basinkv-resident N / --basinkv-prefetch-cap N / --basinkv-no-cofetch / --basinkv-no-prefill",
         "Further BasinKV tuning; see P36_BASINKV_* env vars. --basinkv-stats prints counters.");
     if (full) {
         if (tool != P36_HELP_BENCH) {
