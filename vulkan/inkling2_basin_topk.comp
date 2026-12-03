@@ -34,6 +34,7 @@ shared uint sh_chosen_nib;
 shared uint sh_rem_next;
 shared uint sh_cnt_gt;
 shared uint sh_cnt_eq;
+shared uint sh_wcnt[8];
 
 uint float_to_ord(float x) {
     if (isnan(x)) return 0u;
@@ -121,39 +122,44 @@ void main(void) {
     }
     barrier();
 
-    /* Collect strictly greater-than-threshold blocks with wave-coalesced atomics. */
-    for (uint b = pc.sink_blks + tid; b < n_loop; b += 256u) {
+    /* Collect in ascending block order with a fixed-order prefix over the 8 waves (no atomics):
+     * the table order is the summation order of the sparse attention, and on BF16 ties it picks
+     * which tied blocks are kept, so it must not depend on wave scheduling. */
+    uint run = 0u;
+    for (uint b0 = pc.sink_blks; b0 < n_loop; b0 += 256u) {
+        uint b = b0 + tid;
         bool hit = (b < pc.n_far_blk) && (block_key16(off, b) > thresh);
         uvec4 bal = subgroupBallot(hit);
-        uint wcnt = bitCount(bal.x);
-        uint wbase = 0u;
-        if (wcnt > 0u) {
-            if (lane == 0u) wbase = atomicAdd(sh_cnt_gt, wcnt);
-            wbase = subgroupBroadcastFirst(wbase);
-            if (hit) {
-                uint idx = wbase + subgroupBallotExclusiveBitCount(bal);
-                if (idx < pc.topk) block_table[sel_off + pc.sink_blks + idx] = b;
-            }
+        if (lane == 0u) sh_wcnt[hw] = bitCount(bal.x);
+        barrier();
+        uint wbase = run, tot = 0u;
+        for (uint w = 0u; w < 8u; w++) { if (w < hw) wbase += sh_wcnt[w]; tot += sh_wcnt[w]; }
+        if (hit) {
+            uint idx = wbase + subgroupBallotExclusiveBitCount(bal);
+            if (idx < pc.topk) block_table[sel_off + pc.sink_blks + idx] = b;
         }
+        run += tot;
+        barrier();
     }
-    barrier();
 
-    uint gt_cnt = min(sh_cnt_gt, pc.topk);
+    uint gt_cnt = min(run, pc.topk);
     uint need_eq = pc.topk - gt_cnt;
     if (need_eq > 0u) {
-        for (uint b = pc.sink_blks + tid; b < n_loop; b += 256u) {
+        uint run_eq = 0u;
+        for (uint b0 = pc.sink_blks; b0 < n_loop; b0 += 256u) {
+            uint b = b0 + tid;
             bool hit = (b < pc.n_far_blk) && (block_key16(off, b) == thresh);
             uvec4 bal = subgroupBallot(hit);
-            uint wcnt = bitCount(bal.x);
-            uint wbase = 0u;
-            if (wcnt > 0u) {
-                if (lane == 0u) wbase = atomicAdd(sh_cnt_eq, wcnt);
-                wbase = subgroupBroadcastFirst(wbase);
-                if (hit) {
-                    uint idx = wbase + subgroupBallotExclusiveBitCount(bal);
-                    if (idx < need_eq) block_table[sel_off + pc.sink_blks + gt_cnt + idx] = b;
-                }
+            if (lane == 0u) sh_wcnt[hw] = bitCount(bal.x);
+            barrier();
+            uint wbase = run_eq, tot = 0u;
+            for (uint w = 0u; w < 8u; w++) { if (w < hw) wbase += sh_wcnt[w]; tot += sh_wcnt[w]; }
+            if (hit) {
+                uint idx = wbase + subgroupBallotExclusiveBitCount(bal);
+                if (idx < need_eq) block_table[sel_off + pc.sink_blks + gt_cnt + idx] = b;
             }
+            run_eq += tot;
+            barrier();
         }
     }
 }
