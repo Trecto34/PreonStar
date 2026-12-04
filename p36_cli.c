@@ -165,6 +165,8 @@ static void usage(FILE *fp) {
         "      Use DIR as the NVMe swap directory instead of the default.\n"
         "  --basinkv-head-fetch\n"
         "      NVMe mode: decode reads only the selected KV heads of an evicted block.\n"
+        "  --basinkv-sticky C\n"
+        "      With --basinkv-head-fetch: at most C evicted blocks enter each head's working set per decode step (approximate).\n"
         "  --basinkv-ram-mb N\n"
         "      RAM budget in MiB for resident KV blocks in NVMe mode. Default: auto (whole context, capped at free RAM minus 1.5 GiB).\n"
         "  --basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N\n"

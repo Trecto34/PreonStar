@@ -135,6 +135,7 @@ static inline int p36_cli_parse_basinkv_arg(const char *arg, int *i, int argc,
     else if (!strcmp(arg, "--basinkv-sinks"))          { env = "P36_BASINKV_SINKS";          kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-resident"))       { env = "P36_BASINKV_RESIDENT";       kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-topk"))           { env = "P36_BASINKV_TOPK";           kind = BK_INT; }
+    else if (!strcmp(arg, "--basinkv-sticky"))         { env = "P36_BASINKV_STICKY";         kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-min-ctx"))        { env = "P36_BASINKV_MIN_CTX";        kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-alpha"))          { env = "P36_BASINKV_ALPHA";          kind = BK_FLOAT; }
     else return 0;

@@ -1573,6 +1573,30 @@ int p36_gpu_inkling2_basin_select_tensor(
     return ok;
 }
 
+/* Re-run only the top-k pass on the scores the last basin_select left (same layer, same token)
+ * with a different topk, e.g. the top-C priority row for --basinkv-sticky. */
+int p36_gpu_inkling2_basin_topk_tensor(
+        p36_gpu_tensor *sel_out,
+        uint32_t        n_head_kv,
+        uint32_t        n_far_blk,
+        uint32_t        sink_blks,
+        uint32_t        topk,
+        uint32_t        use_cofetch) {
+    if (!sel_out || n_far_blk <= sink_blks + topk || sink_blks + topk > 256u) return 0;
+    int ok = 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    if (p36_vk.ready && p36_vk_ink_basin_scores && p36_vk_ink_basin_scores_cap >= n_far_blk) {
+        const p36_gpu_tensor *tb[2] = { p36_vk_ink_basin_scores, sel_out };
+        struct {
+            uint32_t n_far_blk, sink_blks, topk, score_stride, sel_stride, use_cofetch;
+        } pc = { n_far_blk, sink_blks, topk, p36_vk_ink_basin_scores_cap, 256u, use_cofetch };
+        ok = p36_vk_run_unlocked("inkling2_basin_topk", &p36_vk_ink_basin_topk, tb, &pc, sizeof(pc),
+                                 n_head_kv, 1u, 1u);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
 int p36_gpu_inkling2_attn_sparse_paged_tensor(
         p36_gpu_tensor       *out,
         const p36_gpu_tensor *q,

@@ -198,6 +198,8 @@ static void print_model_runtime(FILE *fp, const help_colors *c,
         "Page evicted KV blocks to NVMe (default dir ~/.p36/basinkv-swap) instead of RAM only.");
     opt(fp, c, "--basinkv-head-fetch",
         "NVMe mode: decode reads only the selected KV heads of an evicted block (2.5 KiB reads) instead of the whole block.");
+    opt(fp, c, "--basinkv-sticky C",
+        "With --basinkv-head-fetch: keep a per-head working set and let at most C evicted blocks enter it per decode step (bounds SSD reads; approximate, not exact).");
     opt(fp, c, "--basinkv-ram-mb N",
         "RAM budget in MiB for resident (non-evicted) KV blocks in NVMe mode. Default: auto (whole context, capped at free RAM minus 1.5 GiB).");
     opt(fp, c, "--basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N",

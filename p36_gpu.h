@@ -1503,6 +1503,14 @@ int p36_gpu_inkling2_basin_select_tensor(
         float                 alpha,
         uint32_t              use_cofetch);
 
+int p36_gpu_inkling2_basin_topk_tensor(
+        p36_gpu_tensor *sel_out,
+        uint32_t        n_head_kv,
+        uint32_t        n_far_blk,
+        uint32_t        sink_blks,
+        uint32_t        topk,
+        uint32_t        use_cofetch);
+
 int p36_gpu_inkling2_attn_sparse_paged_tensor(
         p36_gpu_tensor       *out,
         const p36_gpu_tensor *q,

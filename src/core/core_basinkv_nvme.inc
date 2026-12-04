@@ -85,6 +85,15 @@ typedef struct {
     uint8_t   spec_st[P36_BASIN_MAX_FULL_LAYERS][256];   /* 1 in flight, 2 ok, 3 failed */
     uint32_t  spec_n[P36_BASIN_MAX_FULL_LAYERS], spec_inflight, spec_nsel;
     uint64_t  stat_spec_reads, stat_spec_installed;
+    /* --basinkv-sticky C (E1, not exact; head-fetch only): per (layer, KV head) working set = the
+     * last decode row.  Resident selected blocks enter freely, at most C evicted ones per step
+     * (only those in the top-C row in sel2), and the most recently selected old entries fill the
+     * rest, so SSD reads per token stay <= 8 * C per layer. */
+    uint32_t  sticky_c, sw_step;
+    uint16_t  sw_n[P36_BASIN_MAX_FULL_LAYERS][8];
+    uint32_t  sw_b[P36_BASIN_MAX_FULL_LAYERS][8][256];   /* ascending */
+    uint32_t  sw_t[P36_BASIN_MAX_FULL_LAYERS][8][256];   /* step last selected */
+    uint64_t  stat_sticky_swaps, stat_sticky_over, stat_sticky_dup;
     uint64_t  stat_head_reads, stat_demotes, t_victim_ns;
     uint8_t  *on_disk[P36_BASIN_MAX_FULL_LAYERS];
     uint8_t  *inflight_r[P36_BASIN_MAX_FULL_LAYERS];
@@ -290,6 +299,7 @@ static void p36_basin_nvme_reset(p36_basin_nvme_pager *pg) {
         pg->sel_n_far[f] = 0u;
         pg->pending_flush_blk[f] = UINT32_MAX;
     }
+    memset(pg->sw_n, 0, sizeof pg->sw_n);
     pg->tick = 1u;
 }
 
@@ -442,6 +452,10 @@ static void p36_basin_nvme_print_stats(const p36_basin_nvme_pager *pg) {
             fprintf(stderr, "p36: basinkv-nvme head-fetch: head_reads=%llu demotes=%llu victim=%.2fs spec_reads=%llu spec_installed=%llu\n",
                     (unsigned long long)pg->stat_head_reads, (unsigned long long)pg->stat_demotes, pg->t_victim_ns * 1e-9,
                     (unsigned long long)pg->stat_spec_reads, (unsigned long long)pg->stat_spec_installed);
+        if (pg->sticky_c)
+            fprintf(stderr, "p36: basinkv-nvme sticky: C=%u swaps=%llu over_cap=%llu dup=%llu\n", pg->sticky_c,
+                    (unsigned long long)pg->stat_sticky_swaps, (unsigned long long)pg->stat_sticky_over,
+                    (unsigned long long)pg->stat_sticky_dup);
         fprintf(stderr, "p36: basinkv-nvme read-ahead: served=%llu wait=%.2fs per-layer:",
                 (unsigned long long)pg->stat_ra_hits, pg->t_ra_wait_ns * 1e-9);
         for (uint32_t f = 0u; f < pg->n_full; f++) fprintf(stderr, " %.1f", pg->t_ra_wait_f[f] * 1e-9);
@@ -1273,6 +1287,83 @@ static uint64_t p36_basin_nvme_fetch_heads(p36_basin_nvme_pager *pg, uint32_t f,
     pg->t_fetch_ns += p36_basin_now_ns() - t0;
     p36_basin_spec_queue(pg, f, n_head_kv);
     return still;
+}
+
+static int p36_basin_u32_cmp(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+static int p36_basin_u64_cmp(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+/* Sorted copy of a top-k row: sinks, then blocks above the threshold, then ties, each run
+ * ascending but not the whole row, so insertion sort is near-linear. */
+static void p36_basin_sorted_copy(uint32_t *dst, const uint32_t *src, uint32_t n) {
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t v = src[i], j = i;
+        while (j > 0u && dst[j - 1u] > v) { dst[j] = dst[j - 1u]; j--; }
+        dst[j] = v;
+    }
+}
+static bool p36_basin_in_sorted(const uint32_t *v, uint32_t n, uint32_t b) {
+    return n && bsearch(&b, v, n, sizeof *v, p36_basin_u32_cmp) != NULL;
+}
+
+/* E1 sticky capped selection: rewrite sel_ptr[f] rows (n_sel distinct far blocks) after the
+ * GPU select and before the head fetch.  pri = sel2 rows (top-C), n_far =
+ * first block of the near window.  A selected block is free if mapped (whole or this head) or
+ * not on disk; an evicted one enters only if in pri and fewer than C entered this step; the
+ * rest are replaced by the most recently selected old entries that are still mapped and far.
+ * Too few of those (first steps): the cut blocks are read after all (stat_sticky_over). */
+static void p36_basin_nvme_sticky(p36_basin_nvme_pager *pg, uint32_t f, uint32_t n_head_kv,
+                                  uint32_t n_sel, uint32_t n_pri, uint32_t n_far) {
+    if (!pg || f >= pg->n_full || n_sel > 256u || n_head_kv > 8u || !pg->sel2_ptr[f]) return;
+    const uint32_t step = ++pg->sw_step;
+    for (uint32_t h = 0u; h < n_head_kv; h++) {
+        uint32_t *row = pg->sel_ptr[f] + (uint64_t)h * 256u;
+        uint32_t rs[256], ps[256];   /* sorted copies for membership tests */
+        p36_basin_sorted_copy(rs, row, n_sel);
+        p36_basin_sorted_copy(ps, pg->sel2_ptr[f] + (uint64_t)h * 256u, n_pri);
+        const int32_t *hl = pg->l2p_ptr[f] + (uint64_t)pg->max_blks * (1u + h);
+        uint32_t *wb = pg->sw_b[f][h], *wt = pg->sw_t[f][h];   /* row order (fill scans it linearly) */
+        const uint32_t wn = pg->sw_n[f][h];
+        uint64_t nw[256];   /* (b << 32) | step selected */
+        uint32_t cut[256];
+        uint32_t on = 0u, ncut = 0u, admitted = 0u;
+        for (uint32_t i = 0u; i < n_sel; i++) {
+            uint32_t b = row[i];
+            bool keep = wn == 0u || b >= pg->max_blks || pg->l2p_ptr[f][b] >= 0 || hl[b] >= 0 ||
+                        !p36_basin_bs_get(pg->on_disk[f], b);
+            if (!keep && admitted < pg->sticky_c && p36_basin_in_sorted(ps, n_pri, b)) { keep = true; admitted++; }
+            if (keep) nw[on++] = ((uint64_t)b << 32) | step;
+            else cut[ncut++] = b;
+        }
+        if (ncut) {
+            uint64_t fill[256];   /* (~t << 32) | b: ascending = most recent first, then lower block */
+            uint32_t fn = 0u;
+            for (uint32_t j = 0u; j < wn; j++) {
+                uint32_t b = wb[j];
+                if (b >= n_far || (pg->l2p_ptr[f][b] < 0 && hl[b] < 0) || p36_basin_in_sorted(rs, n_sel, b)) continue;
+                fill[fn++] = ((uint64_t)(UINT32_MAX - wt[j]) << 32) | b;
+            }
+            qsort(fill, fn, sizeof fill[0], p36_basin_u64_cmp);
+            uint32_t take = fn < ncut ? fn : ncut;
+            for (uint32_t j = 0u; j < take; j++)
+                nw[on++] = ((uint64_t)(uint32_t)fill[j] << 32) | (UINT32_MAX - (uint32_t)(fill[j] >> 32));
+            for (uint32_t j = take; j < ncut; j++) nw[on++] = ((uint64_t)cut[j] << 32) | step;
+            pg->stat_sticky_swaps += take;
+            pg->stat_sticky_over += ncut - take;
+            qsort(nw, on, sizeof nw[0], p36_basin_u64_cmp);
+            for (uint32_t i = 1u; i < on; i++) pg->stat_sticky_dup += (nw[i] >> 32) == (nw[i - 1u] >> 32); /* must stay 0 */
+        }
+        for (uint32_t i = 0u; i < on; i++) {
+            wb[i] = (uint32_t)(nw[i] >> 32);
+            wt[i] = (uint32_t)nw[i];
+            row[i] = wb[i];
+        }
+        pg->sw_n[f][h] = (uint16_t)on;
+    }
 }
 
 static uint64_t p36_basin_nvme_fetch_selected(p36_basin_nvme_pager *pg, uint32_t f,

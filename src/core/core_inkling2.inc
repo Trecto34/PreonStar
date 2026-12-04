@@ -411,6 +411,7 @@ typedef struct {
     uint32_t pf_min_ctx;
     uint32_t pf_dense_first;
     bool     head_fetch;
+    uint32_t sticky;      /* --basinkv-sticky C (E1): 0 = off */
     bool     stats;
     uint32_t sink_blks;
     uint32_t topk;
@@ -506,6 +507,11 @@ static p36_ink_basinkv_cfg p36_ink_basinkv_get_cfg(void) {
             if (v >= 1 && v <= 250) cfg.topk = (uint32_t)v;
         }
         if (cfg.sink_blks + cfg.topk > 256u) cfg.topk = 256u - cfg.sink_blks;
+        const char *est = getenv("P36_BASINKV_STICKY");
+        if (est && est[0]) {
+            long v = strtol(est, NULL, 10);
+            if (v >= 1 && v < (long)cfg.topk) cfg.sticky = (uint32_t)v;
+        }
         const char *em = getenv("P36_BASINKV_MIN_CTX");
         if (em && em[0]) {
             long v = strtol(em, NULL, 10);
@@ -1012,6 +1018,7 @@ static p36_vulkan_runtime *p36_inkling2_vulkan_runtime_create(int ctx_size, uint
                                                     p36_ink_kv_row_bytes());
             if (!ink->basin_nvme) goto fail;
             ink->basin_nvme->head_fetch = bcfg.head_fetch;
+            ink->basin_nvme->sticky_c = bcfg.head_fetch ? bcfg.sticky : 0u;
             /* Head-fetch stores each head's K and V adjacently on disk (needs 512-aligned head
              * rows and an unpadded disk block): one read per head miss instead of two. */
             if (bcfg.head_fetch && ink->basin_nvme->blk_k_bytes % 4096u == 0u &&
@@ -1702,15 +1709,23 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                         if (ph == 2u) {
                             uint32_t pin_from = (pos0 >= hp->n_relative_extent + 32u)
                                               ? ((pos0 - hp->n_relative_extent - 32u) >> 5u) : 0u;
-                            if (pg->il_heads) {
+                            uint32_t nb2 = (pos0 + 1u - hp->n_relative_extent) >> 5u;
+                            uint32_t n_pri = 0u;
+                            if ((pg->il_heads || pg->sticky_c) && !pg->sel2_gpu[pg_f]) {
+                                pg->sel2_gpu[pg_f] = p36_gpu_tensor_alloc(8ull * 256ull * sizeof(uint32_t));
+                                pg->sel2_ptr[pg_f] = pg->sel2_gpu[pg_f] ? (uint32_t *)p36_gpu_tensor_contents(pg->sel2_gpu[pg_f]) : NULL;
+                            }
+                            if (pg->sticky_c) {
+                                /* E1 priority row: top-C of the scores the ph 1 select just left. */
+                                pg->spec_nsel = 0u;
+                                n_pri = (pg->sel2_ptr[pg_f] &&
+                                         p36_gpu_inkling2_basin_topk_tensor(pg->sel2_gpu[pg_f], hp->n_head_kv, nb2,
+                                                                            bcfg.sink_blks, pg->sticky_c, bcfg.use_cofetch))
+                                      ? bcfg.sink_blks + pg->sticky_c : 0u;
+                            } else if (pg->il_heads) {
                                 /* Speculative prefetch source: a wider top-k (+32 per head). */
                                 uint32_t topk2 = bcfg.topk + 32u;
                                 if (bcfg.sink_blks + topk2 > 256u) topk2 = 256u - bcfg.sink_blks;
-                                uint32_t nb2 = (pos0 + 1u - hp->n_relative_extent) >> 5u;
-                                if (!pg->sel2_gpu[pg_f]) {
-                                    pg->sel2_gpu[pg_f] = p36_gpu_tensor_alloc(8ull * 256ull * sizeof(uint32_t));
-                                    pg->sel2_ptr[pg_f] = pg->sel2_gpu[pg_f] ? (uint32_t *)p36_gpu_tensor_contents(pg->sel2_gpu[pg_f]) : NULL;
-                                }
                                 pg->spec_nsel = (pg->sel2_ptr[pg_f] && nb2 > bcfg.sink_blks + topk2 &&
                                                  p36_gpu_inkling2_basin_select_tensor(q_r, ink->basin_idx[il], pg->sel2_gpu[pg_f],
                                                                                       hp->n_head_kv, nb2, bcfg.sink_blks, topk2,
@@ -1739,6 +1754,8 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                                     fflush(df);
                                 }
                             }
+                            if (n_pri)
+                                p36_basin_nvme_sticky(pg, pg_f, hp->n_head_kv, bcfg.sink_blks + bcfg.topk, n_pri, nb2);
                             (void)p36_basin_nvme_fetch_selected(pg, pg_f, hp->n_head_kv,
                                                                 bcfg.sink_blks + bcfg.topk,
                                                                 bcfg.sink_blks, pin_from,
