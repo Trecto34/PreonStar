@@ -70,7 +70,7 @@ layout(set = 0, binding = 9) readonly buffer BlockTable { uint block_table[]; };
 layout(set = 0, binding = 10) readonly buffer L2PBuf { int l2p[]; };
 #define KV_HEAD_BLK_NEAR(slot) (((uint(l2p[(slot) >> 5u]) * pc.n_head_kv + kvh) * 32u + ((slot) & 31u)) * KV_WORDS)
 #define BASINKV_IS_PAGED true
-#define BASINKV_L2P(b) l2p[(b)]
+#define BASINKV_L2P(b) far_l2p((b), kvh)
 #else
 #define KV_HEAD_BLK_NEAR(slot) KV_HEAD_BLK(slot)
 #define BASINKV_IS_PAGED false
@@ -89,7 +89,19 @@ layout(push_constant) uniform Push {
     uint near_begin;
     uint sel_stride;
     uint n_splits_far;
+#ifdef BASINKV_PAGED
+    uint hl2p_stride; /* != 0: per-head block table at l2p[hl2p_stride * (1 + kvh) + b] (head cache) */
+#endif
 } pc;
+#ifdef BASINKV_PAGED
+/* Far block -> pool slot: the whole-block mapping, else this KV head's head-cache entry
+ * (slot s holds head kvh of the block at position s * n_head_kv + kvh, like a whole block). */
+int far_l2p(uint b, uint kvh_) {
+    int p = l2p[b];
+    if (p < 0 && pc.hl2p_stride != 0u) p = l2p[pc.hl2p_stride * (1u + kvh_) + b];
+    return p;
+}
+#endif
 #elif defined(P36_BATCH)
 layout(set = 0, binding = 9) readonly buffer CacheK1 { KV_ELEM cache_k1[]; };
 layout(set = 0, binding = 10) readonly buffer CacheV1 { KV_ELEM cache_v1[]; };

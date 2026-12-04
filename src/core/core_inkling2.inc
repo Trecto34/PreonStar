@@ -384,6 +384,9 @@ typedef struct {
     uint32_t        basin_idx_cap[P36_INK_MAX_LOGICAL];
     uint32_t        basin_sealed_blks[P36_INK_MAX_LOGICAL];
     p36_basin_nvme_pager *basin_nvme;
+    uint64_t        dec_watch_t0;  /* P36_INK_MIN_GEN_TPS test watchdog */
+    uint32_t        dec_watch_n;
+    uint64_t        dec_watch_snap[4];
     p36_gpu_tensor *conv_k[P36_INK_MAX_LOGICAL];
     p36_gpu_tensor *conv_v[P36_INK_MAX_LOGICAL];
     p36_gpu_tensor *conv_attn_post[P36_INK_MAX_LOGICAL];
@@ -406,6 +409,8 @@ typedef struct {
     uint32_t prefetch_cap;
     uint32_t prefill_topk;
     uint32_t pf_min_ctx;
+    uint32_t pf_dense_first;
+    bool     head_fetch;
     bool     stats;
     uint32_t sink_blks;
     uint32_t topk;
@@ -439,10 +444,16 @@ static p36_ink_basinkv_cfg p36_ink_basinkv_get_cfg(void) {
             cfg.enabled = true;
             if (!pf) cfg.prefill = true;
         }
-        cfg.ram_mb = 320u;
+        /* F6 (2026-12-03): sparse prefill is on by default under --basinkv; --basinkv-no-prefill
+         * (P36_BASINKV_PREFILL=0) turns it off. */
+        if (cfg.enabled && !pf) cfg.prefill = true;
+        cfg.ram_mb = 0u; /* 0 = auto: whole-context pool capped by MemAvailable - 1.5 GiB (P1) */
         cfg.prefetch_cap = 4u;
-        cfg.prefill_topk = 96u;
+        cfg.prefill_topk = 240u;
         cfg.pf_min_ctx = 16384u;
+        cfg.pf_dense_first = 2u;
+        const char *hf = getenv("P36_BASINKV_HEAD_FETCH");
+        cfg.head_fetch = hf && hf[0] == '1';
         const char *rm = getenv("P36_BASINKV_RAM_MB");
         if (rm && rm[0]) {
             long v = strtol(rm, NULL, 10);
@@ -462,6 +473,11 @@ static p36_ink_basinkv_cfg p36_ink_basinkv_get_cfg(void) {
         if (pm && pm[0]) {
             long v = strtol(pm, NULL, 10);
             if (v >= 0 && v <= 1048576) cfg.pf_min_ctx = (uint32_t)v;
+        }
+        const char *pd = getenv("P36_BASINKV_PF_DENSE_FIRST");
+        if (pd && pd[0]) {
+            long v = strtol(pd, NULL, 10);
+            if (v >= 0 && v <= 64) cfg.pf_dense_first = (uint32_t)v;
         }
         const char *st = getenv("P36_BASINKV_STATS");
         cfg.stats = (st && st[0] && st[0] != '0');
@@ -995,6 +1011,12 @@ static p36_vulkan_runtime *p36_inkling2_vulkan_runtime_create(int ctx_size, uint
                                                     ink->is_swa_logical, ink->n_logical,
                                                     p36_ink_kv_row_bytes());
             if (!ink->basin_nvme) goto fail;
+            ink->basin_nvme->head_fetch = bcfg.head_fetch;
+            /* Head-fetch stores each head's K and V adjacently on disk (needs 512-aligned head
+             * rows and an unpadded disk block): one read per head miss instead of two. */
+            if (bcfg.head_fetch && ink->basin_nvme->blk_k_bytes % 4096u == 0u &&
+                (ink->basin_nvme->blk_k_bytes / 8u) % 512u == 0u)
+                ink->basin_nvme->il_heads = 8u;
             ink->full_kv_init_cap = ink->basin_nvme->pool_slots * 32u;
             /* Logical capacity is full_kv_limit; physical buffer size is fixed at full_kv_init_cap. */
             ink->full_kv_cap = ink->full_kv_limit;
@@ -1517,49 +1539,46 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                 if (bcfg.sink_blks + pf_topk > 256u) pf_topk = 256u - bcfg.sink_blks;
                 /* Upstream parity (dense_first_n_layers=1): the first full-attention layer stays
                  * dense during sparse prefill; all later full layers run sparse. */
-                /* P36_INK_PF_DENSE_FIRST=N keeps the first N full layers dense (default 1). */
-                static int pf_dense_first = -1;
-                if (pf_dense_first < 0) {
-                    const char *e = getenv("P36_INK_PF_DENSE_FIRST");
-                    pf_dense_first = (e && atoi(e) >= 0) ? atoi(e) : 1;
-                }
+                /* The first pf_dense_first full layers stay dense (--basinkv-pf-dense-first, default 2). */
                 uint32_t n_earlier_full = 0u;
                 for (uint32_t j = 0u; j < il; j++) n_earlier_full += !ink->is_swa_logical[j];
-                bool earlier_full = n_earlier_full >= (uint32_t)pf_dense_first;
+                bool earlier_full = n_earlier_full >= bcfg.pf_dense_first;
                 bool use_sparse_pf = bcfg.prefill && ink->basin_idx[il] && earlier_full &&
-                                     (pos0 >= bcfg.pf_min_ctx || (pg && pg->any_evicted[pg_f])) &&
+                                     pos0 >= bcfg.pf_min_ctx &&
                                      near_blk > bcfg.sink_blks + pf_topk &&
                                      ink->basin_sealed_blks[il] >= near_blk;
-                if (use_sparse_pf) {
-                    p36_gpu_tensor *pf_sel_dst = pg ? pg->pf_sel_gpu : NULL;
+                const p36_gpu_tensor *sp_k = ink->kv_k[il], *sp_v = ink->kv_v[il];
+                const p36_gpu_tensor *sp_l2p = pg ? pg->l2p_gpu[pg_f] : NULL;
+                bool sp_selected = false;
+                if (use_sparse_pf && pg && pg->any_evicted[pg_f]) {
+                    /* Evicted blocks: select first, then gather exactly the selected blocks and
+                     * the near window (NVMe for evicted ones) into staging; too many -> dense Q2. */
                     INK_CHK(p36_gpu_inkling2_basin_select_prefill_tensor(
-                                q_r, ink->basin_idx[il], pf_sel_dst,
+                                q_r, ink->basin_idx[il], pg->pf_sel_gpu,
                                 hp->n_head, hp->n_head_kv, rn, near_blk,
                                 bcfg.sink_blks, pf_topk, attn_scale, bcfg.alpha, bcfg.use_cofetch),
                             "basin_pf_sel");
-                    if (pg && pg->any_evicted[pg_f]) {
-                        p36_gpu_synchronize();
-                        uint32_t n_tiles = (rn + 63u) / 64u;
-                        uint32_t pin_from = (pos0 >= hp->n_relative_extent + 32u)
-                                          ? ((pos0 - hp->n_relative_extent - 32u) >> 5u) : 0u;
-                        uint32_t max_pf_fetch = (pg->pool_slots > 160u) ? 64u : 32u;
-                        if (p36_basin_nvme_prefetch_prefill(pg, pg_f, n_tiles, hp->n_head_kv,
-                                                            bcfg.sink_blks + pf_topk, max_pf_fetch,
-                                                            bcfg.sink_blks, pin_from,
-                                                            ink->kv_k[il], ink->kv_v[il]) > 0u) {
-                            p36_basin_nvme_submit_reads(pg);
-                            p36_basin_nvme_promote_reads(pg, true, bcfg.sink_blks, pin_from,
-                                                         ink->kv_k, ink->kv_v);
-                        }
-                        /* Residency is final now: count what this tile set will not see. */
-                        pg->stat_pf_drops += p36_basin_nvme_count_prefill_drops(
-                            pg, pg_f, n_tiles, hp->n_head_kv, bcfg.sink_blks + pf_topk);
-                    }
+                    p36_gpu_synchronize();
+                    sp_selected = true;
+                    use_sparse_pf = p36_basin_nvme_stage_sparse(pg, pg_f, (rn + 63u) / 64u, hp->n_head_kv,
+                                                                bcfg.sink_blks + pf_topk, near_blk,
+                                                                (pos0 + rn + 31u) >> 5u,
+                                                                ink->kv_k[il], ink->kv_v[il]);
+                    if (use_sparse_pf) { sp_k = pg->sp_k; sp_v = pg->sp_v; sp_l2p = pg->sp_l2p; }
+                }
+                if (use_sparse_pf) {
+                    p36_gpu_tensor *pf_sel_dst = pg ? pg->pf_sel_gpu : NULL;
+                    if (!sp_selected)
+                        INK_CHK(p36_gpu_inkling2_basin_select_prefill_tensor(
+                                    q_r, ink->basin_idx[il], pf_sel_dst,
+                                    hp->n_head, hp->n_head_kv, rn, near_blk,
+                                    bcfg.sink_blks, pf_topk, attn_scale, bcfg.alpha, bcfg.use_cofetch),
+                                "basin_pf_sel");
                     INK_CHK(p36_gpu_inkling2_attn_prefill_sparse_tensor(
                                 ao_r, q_r, r_r, m->map, m->size,
                                 l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
-                                sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
-                                pf_sel_dst, pg ? pg->l2p_gpu[pg_f] : NULL,
+                                sinks_r, gate_r, sp_k, sp_v,
+                                pf_sel_dst, sp_l2p,
                                 hp->n_head, hp->n_head_kv, rn, pos0, phys_kv_cap,
                                 hp->n_relative_extent, attn_scale,
                                 bcfg.sink_blks + pf_topk, near_blk << 5u),
@@ -1676,16 +1695,67 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                     }
                 }
                 if (use_sparse && pg) {
-                    INK_CHK(p36_gpu_inkling2_attn_sparse_paged_tensor(ao_r, q_r, r_r,
-                                                                      m->map, m->size,
-                                                                      l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
-                                                                      sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
-                                                                      ink->basin_idx[il], pg->sel_gpu[pg_f],
-                                                                      pg->l2p_gpu[pg_f],
-                                                                      hp->n_head, hp->n_head_kv, pos0, phys_kv_cap,
-                                                                      hp->n_relative_extent, attn_scale,
-                                                                      bcfg.sink_blks, bcfg.topk, bcfg.alpha, bcfg.use_cofetch),
-                            "attn_sp_pg");
+                    /* Strict decode (Q3): with evicted blocks, select first, fetch every selected
+                     * evicted block from NVMe, then attend, so nothing selected is dropped. */
+                    const bool strict = pg->any_evicted[pg_f];
+                    for (uint32_t ph = strict ? 1u : 0u; ph <= (strict ? 2u : 0u); ph++) {
+                        if (ph == 2u) {
+                            uint32_t pin_from = (pos0 >= hp->n_relative_extent + 32u)
+                                              ? ((pos0 - hp->n_relative_extent - 32u) >> 5u) : 0u;
+                            if (pg->il_heads) {
+                                /* Speculative prefetch source: a wider top-k (+32 per head). */
+                                uint32_t topk2 = bcfg.topk + 32u;
+                                if (bcfg.sink_blks + topk2 > 256u) topk2 = 256u - bcfg.sink_blks;
+                                uint32_t nb2 = (pos0 + 1u - hp->n_relative_extent) >> 5u;
+                                if (!pg->sel2_gpu[pg_f]) {
+                                    pg->sel2_gpu[pg_f] = p36_gpu_tensor_alloc(8ull * 256ull * sizeof(uint32_t));
+                                    pg->sel2_ptr[pg_f] = pg->sel2_gpu[pg_f] ? (uint32_t *)p36_gpu_tensor_contents(pg->sel2_gpu[pg_f]) : NULL;
+                                }
+                                pg->spec_nsel = (pg->sel2_ptr[pg_f] && nb2 > bcfg.sink_blks + topk2 &&
+                                                 p36_gpu_inkling2_basin_select_tensor(q_r, ink->basin_idx[il], pg->sel2_gpu[pg_f],
+                                                                                      hp->n_head_kv, nb2, bcfg.sink_blks, topk2,
+                                                                                      attn_scale, bcfg.alpha, bcfg.use_cofetch))
+                                              ? bcfg.sink_blks + topk2 : 0u;
+                            }
+                            uint64_t ts0 = p36_basin_now_ns();
+                            p36_gpu_synchronize();
+                            pg->t_sync_ns += p36_basin_now_ns() - ts0;
+                            {   /* P36_INK_DUMP_SEL=path: log decode selections (+ resident set on first use) */
+                                static FILE *df = NULL;
+                                static bool dinit = false;
+                                static uint8_t dumped_res[64];
+                                if (!dinit) { const char *dp = getenv("P36_INK_DUMP_SEL"); df = dp ? fopen(dp, "wb") : NULL; dinit = true; }
+                                if (df) {
+                                    uint32_t hdr[5] = { 0x53454c31u, pos0, pg_f, hp->n_head_kv, bcfg.sink_blks + bcfg.topk };
+                                    fwrite(hdr, 4, 5, df);
+                                    for (uint32_t h = 0u; h < hp->n_head_kv; h++)
+                                        fwrite(pg->sel_ptr[pg_f] + (uint64_t)h * 256u, 4, bcfg.sink_blks + bcfg.topk, df);
+                                    if (!dumped_res[pg_f]) {
+                                        dumped_res[pg_f] = 1u;
+                                        uint32_t rh[4] = { 0x52455331u, pg_f, pg->max_blks, pg->pool_slots };
+                                        fwrite(rh, 4, 4, df);
+                                        fwrite(pg->l2p_ptr[pg_f], 4, pg->max_blks, df);
+                                    }
+                                    fflush(df);
+                                }
+                            }
+                            (void)p36_basin_nvme_fetch_selected(pg, pg_f, hp->n_head_kv,
+                                                                bcfg.sink_blks + bcfg.topk,
+                                                                bcfg.sink_blks, pin_from,
+                                                                ink->kv_k[il], ink->kv_v[il]);
+                        }
+                        INK_CHK(p36_gpu_inkling2_attn_sparse_paged_tensor(ao_r, q_r, r_r,
+                                                                          m->map, m->size,
+                                                                          l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
+                                                                          sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
+                                                                          ink->basin_idx[il], pg->sel_gpu[pg_f],
+                                                                          pg->l2p_gpu[pg_f],
+                                                                          hp->n_head, hp->n_head_kv, pos0, phys_kv_cap,
+                                                                          hp->n_relative_extent, attn_scale,
+                                                                          bcfg.sink_blks, bcfg.topk, bcfg.alpha, bcfg.use_cofetch,
+                                                                          ph, pg->head_fetch ? pg->max_blks : 0u),
+                                "attn_sp_pg");
+                    }
                     pg->sel_n_far[pg_f] = bcfg.sink_blks + bcfg.topk;
                 } else if (use_sparse) {
                     INK_CHK(p36_gpu_inkling2_attn_sparse_tensor(ao_r, q_r, r_r,
@@ -1699,6 +1769,7 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                             "attn_sp");
                 } else {
                     if (pg) pg->sel_n_far[pg_f] = 0u;
+                    if (pg && pg->has_partial[pg_f]) { p36_gpu_synchronize(); p36_basin_nvme_demote_partial(pg, pg_f); }
                     INK_CHK(p36_gpu_inkling2_attn_tensor(ao_r, q_r, r_r,
                                                          m->map, m->size,
                                                          l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
@@ -2036,6 +2107,45 @@ static bool p36_forward_tokens_inkling2_vulkan(p36_session *s,
         stage = sc->embed_stage;
     }
 
+    /* Test watchdog: P36_INK_MIN_GEN_TPS=N aborts the process when decode tokens 2..33 of a
+     * generation run below N t/s, so a slow gate run stops minutes early.  Unset: no-op. */
+    {
+        static double min_tps = -1.0;
+        if (min_tps < 0.0) {
+            const char *e = getenv("P36_INK_MIN_GEN_TPS");
+            min_tps = e && e[0] ? strtod(e, NULL) : 0.0;
+        }
+        if (min_tps > 0.0) {
+            if (n_tok != 1u) {
+                ink->dec_watch_n = 0u;
+            } else if (ink->dec_watch_n++ == 1u) {
+                ink->dec_watch_t0 = p36_basin_now_ns();
+                if (ink->basin_nvme) {
+                    const p36_basin_nvme_pager *wp = ink->basin_nvme;
+                    ink->dec_watch_snap[0] = wp->t_fetch_ns; ink->dec_watch_snap[1] = wp->t_sync_ns;
+                    ink->dec_watch_snap[2] = wp->t_victim_ns; ink->dec_watch_snap[3] = wp->n_fetch_miss;
+                }
+            } else if (ink->dec_watch_n == 34u) {
+                double tps = 32.0 / ((double)(p36_basin_now_ns() - ink->dec_watch_t0) * 1e-9);
+                if (tps < min_tps) {
+                    fprintf(stderr, "\np36: ABORT decode %.1f t/s < P36_INK_MIN_GEN_TPS %.1f\n", tps, min_tps);
+                    if (ink->basin_nvme) {
+                        const p36_basin_nvme_pager *wp = ink->basin_nvme;
+                        fprintf(stderr, "p36: window per token: fetch %.2f ms (victim %.2f) sync %.2f ms, misses %.1f/token\n",
+                                (wp->t_fetch_ns - ink->dec_watch_snap[0]) * 1e-6 / 32.0,
+                                (wp->t_victim_ns - ink->dec_watch_snap[2]) * 1e-6 / 32.0,
+                                (wp->t_sync_ns - ink->dec_watch_snap[1]) * 1e-6 / 32.0,
+                                (double)(wp->n_fetch_miss - ink->dec_watch_snap[3]) / 32.0);
+                        p36_basin_nvme_print_stats(wp);
+                    }
+                    fflush(stderr);
+                    _exit(3);
+                }
+                fprintf(stderr, "p36: decode watchdog ok %.1f t/s\n", tps);
+            }
+        }
+    }
+
     /* Phase 2 BasinKV NVMe pager pre-step (runs while GPU is idle, zero GPU/DMA race). */
     p36_basin_nvme_pager *pg = ink->basin_nvme;
     const p36_ink_basinkv_cfg bcfg = p36_ink_basinkv_get_cfg();
@@ -2056,6 +2166,7 @@ static bool p36_forward_tokens_inkling2_vulkan(p36_session *s,
         uint32_t pin_from = (pos0 >= hp->n_relative_extent + 32u)
                           ? ((pos0 - hp->n_relative_extent - 32u) >> 5u) : 0u;
         if (n_tok == 1u) {
+            p36_basin_ra_stop(pg); /* no-op after the first decode step */
             /* 0. Attribute the far blocks the finished step's attention had to skip.
              * sel_ptr still holds that step's block table (the next topk rewrites it
              * inside the forward), so this is exact and needs no extra sync. */
@@ -2100,6 +2211,8 @@ static bool p36_forward_tokens_inkling2_vulkan(p36_session *s,
                 if ((pos0 & 31u) == 31u) pg->pending_flush_blk[fl] = cur_blk;
             }
         } else {
+            /* Prefill reads whole blocks from the pool: drop head-fetch partial slots first. */
+            for (uint32_t fl = 0u; fl < pg->n_full; fl++) p36_basin_nvme_demote_partial(pg, fl);
             /* Prefill chunk: drain prior async I/O and ensure all chunk blk32 slots are resident. */
             p36_basin_nvme_promote_reads(pg, true, bcfg.sink_blks, pin_from, ink->kv_k, ink->kv_v);
             p36_basin_nvme_drain_writes(pg);
@@ -2115,6 +2228,8 @@ static bool p36_forward_tokens_inkling2_vulkan(p36_session *s,
                     }
                 }
             }
+            /* Queue this chunk's evicted-block reads now; they land while the GPU runs. */
+            p36_basin_ra_begin_chunk(pg, pos0 >= hp->n_relative_extent ? (pos0 - hp->n_relative_extent) >> 5u : 0u);
         }
     }
 
@@ -2239,8 +2354,8 @@ static bool p36_inkling2_sessions_batch_supported(p36_decode_item *items, int co
         p36_session *s = items[i].session;
         p36_vulkan_runtime *rt = s ? (p36_vulkan_runtime *)s->runtime : NULL;
         if (!s || s->engine != e || (s->vision_state && !p36_ink_batch_vision_enabled()) ||
-            !s->checkpoint_valid || !rt || !rt->ink)
-            return false;
+            !s->checkpoint_valid || !rt || !rt->ink || ((p36_inkling2_runtime *)rt->ink)->basin_nvme)
+            return false; /* the NVMe pager runs its slot/residency pre-step only in the single-session forward */
     }
     return true;
 }

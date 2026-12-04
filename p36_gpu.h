@@ -1527,7 +1527,9 @@ int p36_gpu_inkling2_attn_sparse_paged_tensor(
         uint32_t              sink_blks,
         uint32_t              topk,
         float                 alpha,
-        uint32_t              use_cofetch);
+        uint32_t              use_cofetch,
+        uint32_t              phase,
+        uint32_t              hl2p_stride);
 
 int p36_gpu_inkling2_attn_prefill_paged_tensor(
         p36_gpu_tensor       *out,

@@ -185,16 +185,21 @@ static void print_model_runtime(FILE *fp, const help_colors *c,
         "error and combine cost both scale with context/span, so it is NOT validated for long context.");
     opt(fp, c, "--basinkv",
         "Opt-in long-context sparse KV (in-RAM BasinKV). Default: off, dense full-KV processing.");
-    opt(fp, c, "--basinkv-prefill",
-        "Opt-in block-sparse prefill; auto-enabled past --basinkv-pf-min-ctx tokens. Default: off.");
+    opt(fp, c, "--basinkv-prefill / --basinkv-no-prefill",
+        "Block-sparse prefill past --basinkv-pf-min-ctx tokens. Default: on with --basinkv; "
+        "--basinkv-no-prefill keeps prefill dense.");
     opt(fp, c, "--basinkv-pf-min-ctx N",
         "Context length from which block-sparse prefill engages. Default: 16384.");
     opt(fp, c, "--basinkv-prefill-topk N",
-        "Per-64-token-tile attended blocks kept during sparse prefill. Default: 96.");
+        "Per-64-token-tile attended blocks kept during sparse prefill. Default: 240.");
+    opt(fp, c, "--basinkv-pf-dense-first N",
+        "First N full-attention layers stay dense during sparse prefill. Default: 2.");
     opt(fp, c, "--basinkv-nvme / --basinkv-nvme-dir DIR",
         "Page evicted KV blocks to NVMe (default dir ~/.p36/basinkv-swap) instead of RAM only.");
+    opt(fp, c, "--basinkv-head-fetch",
+        "NVMe mode: decode reads only the selected KV heads of an evicted block (2.5 KiB reads) instead of the whole block.");
     opt(fp, c, "--basinkv-ram-mb N",
-        "RAM budget in MiB for resident (non-evicted) KV blocks in NVMe mode. Default: 320.");
+        "RAM budget in MiB for resident (non-evicted) KV blocks in NVMe mode. Default: auto (whole context, capped at free RAM minus 1.5 GiB).");
     opt(fp, c, "--basinkv-topk N / --basinkv-sinks N / --basinkv-min-ctx N",
         "Decode-side sparse-KV knobs: far blocks kept per layer, sink blocks, and min context. "
         "Defaults: 64 / 2 / 8192.");

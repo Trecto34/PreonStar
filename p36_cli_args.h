@@ -125,11 +125,13 @@ static inline int p36_cli_parse_basinkv_arg(const char *arg, int *i, int argc,
     else if (!strcmp(arg, "--basinkv-stats"))   { env = "P36_BASINKV_STATS";       kind = BK_NONE; fixed = "1"; }
     else if (!strcmp(arg, "--basinkv-no-cofetch")) { env = "P36_BASINKV_COFETCH";  kind = BK_NONE; fixed = "0"; }
     else if (!strcmp(arg, "--basinkv-no-prefill")) { env = "P36_BASINKV_PREFILL"; kind = BK_NONE; fixed = "0"; }
+    else if (!strcmp(arg, "--basinkv-head-fetch")) { env = "P36_BASINKV_HEAD_FETCH"; kind = BK_NONE; fixed = "1"; }
     else if (!strcmp(arg, "--basinkv-nvme-dir"))       { env = "P36_BASINKV_NVME_DIR";       kind = BK_STR; }
     else if (!strcmp(arg, "--basinkv-ram-mb"))         { env = "P36_BASINKV_RAM_MB";         kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-prefetch-cap"))   { env = "P36_BASINKV_PREFETCH_CAP";   kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-prefill-topk"))   { env = "P36_BASINKV_PREFILL_TOPK";   kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-pf-min-ctx"))     { env = "P36_BASINKV_PF_MIN_CTX";     kind = BK_INT; }
+    else if (!strcmp(arg, "--basinkv-pf-dense-first")) { env = "P36_BASINKV_PF_DENSE_FIRST"; kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-sinks"))          { env = "P36_BASINKV_SINKS";          kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-resident"))       { env = "P36_BASINKV_RESIDENT";       kind = BK_INT; }
     else if (!strcmp(arg, "--basinkv-topk"))           { env = "P36_BASINKV_TOPK";           kind = BK_INT; }

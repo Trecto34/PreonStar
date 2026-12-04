@@ -130,7 +130,7 @@ static void p36_vk_inkling2_init_kernels_unlocked(void) {
     p36_vk_ink_attn_decode    = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_attn_decode.spv" : kv_q4 ? "vulkan/inkling2_attn_decode_q4.spv" : "vulkan/inkling2_attn_decode_q8.spv", 9, 32, (1u << 7) | (1u << 8));
     p36_vk_ink_attn_decode_batch = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_attn_decode_batch.spv" : kv_q4 ? "vulkan/inkling2_attn_decode_q4_batch.spv" : "vulkan/inkling2_attn_decode_q8_batch.spv", 15, 80, (1u << 7) | (1u << 8));
     p36_vk_ink_attn_decode_sparse = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_attn_decode_sparse.spv" : kv_q4 ? "vulkan/inkling2_attn_decode_q4_sparse.spv" : "vulkan/inkling2_attn_decode_q8_sparse.spv", 10, 48, (1u << 7) | (1u << 8));
-    p36_vk_ink_attn_decode_sparse_paged = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_attn_decode_sparse_paged.spv" : kv_q4 ? "vulkan/inkling2_attn_decode_q4_sparse_paged.spv" : "vulkan/inkling2_attn_decode_q8_sparse_paged.spv", 11, 48, (1u << 7) | (1u << 8));
+    p36_vk_ink_attn_decode_sparse_paged = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_attn_decode_sparse_paged.spv" : kv_q4 ? "vulkan/inkling2_attn_decode_q4_sparse_paged.spv" : "vulkan/inkling2_attn_decode_q8_sparse_paged.spv", 11, 52, (1u << 7) | (1u << 8));
     p36_vk_ink_basin_seal     = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_basin_seal.spv" : kv_q4 ? "vulkan/inkling2_basin_seal_q4.spv" : "vulkan/inkling2_basin_seal_q8.spv", 2, 16, 1u << 1);
     p36_vk_ink_basin_seal_paged = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_basin_seal_paged.spv" : kv_q4 ? "vulkan/inkling2_basin_seal_q4_paged.spv" : "vulkan/inkling2_basin_seal_q8_paged.spv", 3, 16, 1u << 1);
     p36_vk_ink_basin_score    = P36_VK_KERNEL("vulkan/inkling2_basin_score.spv", 3, 24, 1u << 2);
@@ -1597,7 +1597,9 @@ int p36_gpu_inkling2_attn_sparse_paged_tensor(
         uint32_t              sink_blks,
         uint32_t              topk,
         float                 alpha,
-        uint32_t              use_cofetch) {
+        uint32_t              use_cofetch,
+        uint32_t              phase,
+        uint32_t              hl2p_stride) {
     if (!idx_buf || !sel_out || !l2p_buf || pos0 < rel_extent) return 0;
     uint32_t first_near_tok = pos0 + 1u - rel_extent;
     uint32_t near_blk = first_near_tok >> 5u;
@@ -1605,10 +1607,13 @@ int p36_gpu_inkling2_attn_sparse_paged_tensor(
     uint32_t n_sel_far = sink_blks + topk;
     if (near_blk <= n_sel_far || n_sel_far == 0u || n_sel_far > 256u) return 0;
 
-    if (!p36_gpu_inkling2_basin_select_tensor(q, idx_buf, sel_out, n_head_kv,
+    /* phase: 0 = select + attend, 1 = select only, 2 = attend only (selection already in sel_out). */
+    if (phase != 2u &&
+        !p36_gpu_inkling2_basin_select_tensor(q, idx_buf, sel_out, n_head_kv,
                                               near_blk, sink_blks, topk, scale, alpha, use_cofetch)) {
         return 0;
     }
+    if (phase == 1u) return 1;
 
     int ok = 0;
     pthread_mutex_lock(&p36_vk_mu);
@@ -1644,9 +1649,10 @@ int p36_gpu_inkling2_attn_sparse_paged_tensor(
         uint32_t n_head, n_head_kv, pos, kv_cap, is_swa, rel_extent, n_splits;
         float scale;
         uint32_t n_sel_far, near_begin, sel_stride, n_splits_far;
+        uint32_t hl2p_stride;
     } pc = {
         n_head, n_head_kv, pos0, kv_cap, 0u, rel_extent, n_splits, scale,
-        n_sel_far, near_begin, 256u, n_splits_far
+        n_sel_far, near_begin, 256u, n_splits_far, hl2p_stride
     };
     ok = p36_vk_run_unlocked("inkling2_attn_dec_pg", &p36_vk_ink_attn_decode_sparse_paged, dec_b, &pc, sizeof(pc),
                              n_head_kv, n_splits, 1u);
