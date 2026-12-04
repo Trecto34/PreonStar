@@ -19,13 +19,24 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 - [ ] F6 Default switch, last: `--basinkv-nvme` stops enabling sparse prefill until F1–F5 pass (Q1), then sparse becomes default only on a passing gate
 
 - [x] Q2 exact paged prefill (D2, `538f17f`): evicted blocks read from NVMe in logical order; step 0 bit-identical to dense with 10,904 evictions (roadmap Q2 status). 228K needle run delayed until P2/P3 speed up long prefill
-- [>] P1 Delayed (needs a floor decision): pool sized to the context by default, capped by MemAvailable minus a floor (proposed 1.5 GiB)
+- [x] P1 Pool sized to the context by default, capped at MemAvailable − 1.5 GiB: 106K never evicts, 535 / 76 t/s on the NVMe arm (uncommitted)
 - [x] P2 Prefill chunk 2048 under eviction: 441 → 494 t/s at 0→56K, Δ = 0 at step 0; fixed an io_uring write-drain hang that hit every `--basinkv-nvme` run with chunk > 1024
-- [ ] P3 Cross-layer NVMe read-ahead for Q2 tiles (hides the read-back; matters at ≥400K)
+- [~] P3 Prefill read-ahead per chunk (uncommitted; 485 t/s evicting at 106K, still 18.5 s of waits: needs a worker thread)
 - [ ] P4 Optional: Q2 tile 128 → 512 blocks
 - [-] Rejected: per-block write durability for Q2 reads (no writes in flight during the tile loop)
 - [x] Deterministic BasinKV top-k (`c09ab6c`, no atomics): sparse prefill and decode bit-identical run to run
 - [ ] K SealKV-style KV compression, after S2 (roadmap Phase K: capacity ~2×, no prefill speedup; K0 measurement first)
+
+Phase E, speed under eviction toward 1M (roadmap Phase E; done so far, uncommitted: staged exact sparse prefill 360 → 485 t/s evicting, `--basinkv-head-fetch` decode 29 → 43 t/s in the worst window, all exact):
+- [ ] E1 Sticky capped selection `--basinkv-sticky C` (upstream delta select, was Q5): bounds SSD reads per token; target ≥ 60 t/s decode under eviction
+- [ ] E2 Dense-first layers kept resident (K2V2 from Phase K makes room at 1M) + P3 read-ahead worker
+- [ ] E3 Prefill chunk 2048 under the pager by default
+
+Phase P, prefill speed at 1M (last):
+- [ ] P-1 Prefix/session reuse from NVMe (= C3): ~15–30 s reload instead of ~1 h prefill, exact
+- [ ] P-2 Packed-fp16 dense-attention kernel: up to ~2× on the dense layers (parity + recall gate)
+- [ ] P-3 Dense layers over the last ~128K only (quality trade)
+- [ ] P-4 One dense layer (failed recall at 112K; only with new evidence)
 
 Parked until the gate passes (reference in the roadmap file): Q3 strict decode, Q5 sticky working set, C2 two-level index, C3 prefix cache, S1–S4 context ladder 256K → 512K → 1M, V1 attention precision.
 

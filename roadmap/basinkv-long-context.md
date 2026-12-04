@@ -312,7 +312,11 @@ evicted block for all 8 full-attention layers (22× amplification, 9.3 GiB at ab
 0.74 GB/s). The tile loop is serialized (sync → read → copy → dispatch), so the GPU
 idles during the IO.
 
-- [>] **P1 (delayed): size the pool to the context.** When `--basinkv-ram-mb` is
+- [x] **P1 done 2026-12-03 (owner: "fix the speed under the eviction"):** with no
+  `--basinkv-ram-mb`, the pool is the whole-context KV capped at MemAvailable − 1.5 GiB
+  (1280 MiB at 131K). Seed 5, 106K, NVMe arm: 0 evictions, prefill 535 t/s, decode
+  76.0 t/s, recall 2/2 (was 352 / 27.2 with the fixed 320 MiB pool). Original note:
+  When `--basinkv-ram-mb` is
   not given, the default is 320 MiB (`core_inkling2.inc:442`), so a 56K run evicts
   although its 553 MiB KV fits. Plan: pool = full-context KV, capped by
   MemAvailable minus a floor (proposed 1.5 GiB; the box has OOM-killed user
@@ -328,7 +332,13 @@ idles during the IO.
   256-slot bounce ring, so `queue_write` drained mid-loop. Fixed by submitting in
   the drain. This affected any `--basinkv-nvme` run with chunk > 1024, including
   the README's `--prefill-chunk 2048` server command.
-- [ ] **P3: cross-layer read-ahead.** While the layers between two full-attention
+- [~] **P3 partly done 2026-12-03:** each prefill chunk queues every evicted block's
+  read at its start (io_uring, 4096-block / 160 MiB window). Served 553,565 blocks,
+  but the CPU still waits 18.5 s (layers 1–5 ≈ 3.5 s each): new reads are queued
+  only when a layer asks, so the drive idles while the CPU waits on the GPU. Fix:
+  a worker thread that keeps the window full, plus releasing each layer's window when
+  its copy-out ends (designed, not built). Original note:
+  While the layers between two full-attention
   layers compute (~0.29 s per chunk), read the next full-attention layer's evicted
   blocks into a second staging set. At 56K a layer's reads take 65–90 ms per chunk,
   so they hide almost completely. Double-buffering inside one layer's tile loop
@@ -357,6 +367,9 @@ idles during the IO.
 Set the default to the smallest topk that gave 6/6 in V3 (expected 96).
 
 ### Q5. Sticky working set (only if Q4 leaves misses at 256K+) (D6)
+
+**Promoted to E1 (2026-12-03):** it is the decode-speed fix under eviction, not only a
+256K quality item.
 
 Port upstream's delta selection: keep a per-(layer, kv-head) resident list with a
 last-selected stamp; each token, hits refresh, at most C=8 misses replace the
@@ -502,6 +515,68 @@ appear only past roughly 256K in dense mode.
 
 The paper's L=10 window, 16-token blocks and sink/window sizes are starting
 values to re-tune on Inkling-2-Mini, not settled choices.
+
+---
+
+## Phase E — speed under eviction and toward 1M (owner goal 2026-12-03)
+
+Gate for every E item: seed 5, 106K, `--basinkv --basinkv-nvme --basinkv-topk 64`,
+forced 320 MiB pool for the eviction arm plus the auto-pool arm, one run each.
+`~/q36-runs/gate_check.py` flags a regression (recall, same text as the 0-eviction run
+where the change is exact, t/s −5% vs `baselines.json`), and
+`P36_INK_MIN_GEN_TPS=60` aborts any run whose decode (tokens 2–33) is below 60 t/s
+(owner: "if it is below 60 don't even let the test finish").
+
+**Done 2026-12-03 (uncommitted), all exact (generated text identical to the 0-eviction run):**
+
+| Change | Prefill (evicting) | Decode (evicting) |
+|---|---|---|
+| Start (320 MiB pool, dense Q2 fallback, strict decode) | 360 t/s | 28.9 t/s (full run) |
+| Staged exact sparse prefill (selected blocks + near window into staging; 0 fallbacks) | 471 | 21.7 (full run, noisy) |
+| Prefill read-ahead (P3 partial) | 485 | — |
+| `--basinkv-head-fetch`: per-KV-head cache in pool slots, per-head GPU table, K/V adjacent on disk (one 5 KiB read per head miss) | — | 43.4 (worst window, tokens 2–33) |
+| + speculative top-96 prefetch | — | 42.7 (worst window; removes ⅓ of misses, extra select eats it) |
+
+Measured limits: SSD link PCIe 2.0 x2; O_DIRECT 764 MB/s at 40 KiB (any QD),
+6.7 µs per 2.5 KiB and 7.8 µs per 5 KiB read at QD64. Exact fresh top-64 changes
+~80 heads per layer per token in tokens 2–33 (~36 at 33–100, ~18 at 100–228, replayed
+from dumped selections); even with zero misses the 8 per-layer syncs cap decode at
+~68 t/s. So exact selection cannot reach 60 t/s in the early window on this SSD.
+
+- [ ] **E1. Sticky capped selection** (upstream `delta_select_and_evict_device`, was
+  Q5), opt-in `--basinkv-sticky C` on top of head-fetch. Per (layer, KV head) working
+  set; re-selected entries refresh; at most C new blocks enter per step, least recently
+  selected leave. Bounds SSD reads per token at ≤ 8·C heads per layer for any context.
+  Not exact: gate on recall 2/2 + the 60 t/s floor instead of same text; then S2-style
+  long needles. Drop the speculative prefetch if E1 passes.
+- [ ] **E2. Keep the dense-first layers resident; compress to make room.** The 2 dense
+  layers re-read every evicted block per chunk (quadratic in context: ~1.9 GB per chunk
+  late in a 1M prompt). Give them a full-context pool share; at 1M that is ~2.5 GiB at
+  Q4_1 (≈ the whole pool) or ~1.25 GiB at K2V2 (Phase K), so this is where K pays.
+  Also needed: the P3 read-ahead worker, because the six sparse layers still read
+  ~1–2 GB per chunk at 1M and must overlap fully with the GPU.
+- [ ] **E3. Prefill chunk 2048 under the pager by default.** Exact (P2, Δ 0), −16% →
+  −6% eviction overhead at 56K; halves dense-layer passes over the context.
+
+Expected with E1–E3 (estimates, not measured past 106K): decode ~60 t/s at any context
+under eviction; prefill ~520 t/s at 106K evicting, ~300–350 at 512K, ~200–250 average
+over a 1M prompt (~70–80 min). Prefill cannot stay at 535 because the two dense layers
+cost grows with position (~0.12 ms/token/layer at a 53K mean → ~1.1 ms at 500K).
+
+## Phase P — prefill speed at 1M (last stage, after E1–E3)
+
+- [ ] **P-1. Prefix / session reuse from NVMe** (= C3, promoted). The swap file
+  already holds the KV; persist it with the block map and summaries. Reload ≈ one
+  sequential read (~10 GiB at ~0.8 GB/s ≈ 15–30 s) instead of ~1 h of prefill for a
+  prompt seen before. Exact. No help for a first-time prompt.
+- [ ] **P-2. Faster dense-attention kernel.** Dense layers run at ~5.4 TFLOP/s, near
+  the fp32 peak (~6) but half of packed fp16 (~12). Packed-fp16 dot products with
+  fp32 accumulation could give up to ~2× on the dense part (1M: ~45–55 min). Check
+  gfx1013 dot instructions first; not bit-identical, so parity + recall gate.
+- [ ] **P-3. Dense layers over the last ~128K only, sparse beyond.** Keeps prefill
+  near linear (1M: ~25–35 min). Quality trade; needs the long needle + aggregation runs.
+- [ ] **P-4. One dense layer instead of two.** 1M: ~50 min. Already failed recall at
+  112K (F1 re-run, seed 5), so only with new evidence.
 
 ---
 
