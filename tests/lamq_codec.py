@@ -37,8 +37,11 @@ def st_open(path):
     def get(name):
         e = meta[name]
         a, b = e["data_offsets"]
-        return np.frombuffer(mm[base + a:base + b].tobytes(),
-                             dtype=dtypes[e["dtype"]]).reshape(e["shape"]).copy()
+        raw = mm[base + a:base + b].tobytes()
+        if e["dtype"] == "BF16":   # the dense embed/head bucket packs BF16 rows
+            u = np.frombuffer(raw, np.uint16).astype(np.uint32) << 16
+            return u.view(np.float32).reshape(e["shape"]).copy()
+        return np.frombuffer(raw, dtype=dtypes[e["dtype"]]).reshape(e["shape"]).copy()
     get.meta = meta
     return get
 

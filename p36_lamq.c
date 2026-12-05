@@ -698,21 +698,40 @@ static bool layer_build_experts(p36_lamq *m, p36_lamq_layer *l, const jv *meta,
             const lamq_slab *gsl = find_slab(gslabs, ng, gfmt_id);
             const lamq_slab *dsl = find_slab(dslabs, nd, dfmt_id);
             if (!gsl || !dsl) { free(signs); return lamq_fail(err, errlen, "layer %d: expert %u unknown fmt", l->index, id); }
-            x->gu.fmt = gfmt_id;
-            x->dn.fmt = dfmt_id;
+            x->gu.fmt = (uint8_t)gsl->fmt;
+            x->dn.fmt = (uint8_t)dsl->fmt;
             x->gu.buffer_id = 0;
             x->dn.buffer_id = 0;
+            /* Hot slabs are per-format arrays in the packed file: the descriptor
+             * offset is the slab base plus the slot stride, or a kernel reading
+             * buffer 0 would land at the head of the file instead of the row. */
             if (gs >= 0) {
-                x->gu.codes = (uint32_t)((uint64_t)gs * p36_lamq_code_bytes(gfmt_id, gu_rows, gu_cols));
-                x->gu.scale = (uint32_t)((uint64_t)gs * gu_rows * 2);
+                uint64_t base = (uint64_t)(gsl->codes - l->packed);
+                uint64_t stride = p36_lamq_code_bytes(gsl->fmt, gu_rows, gu_cols);
+                uint64_t scbase = gsl->scales ? (uint64_t)(gsl->scales - l->packed) : 0;
+                if (!gsl->scales || base + (uint64_t)(gs + 1) * stride > l->packed_bytes ||
+                    scbase + (uint64_t)(gs + 1) * gu_rows * 2 > l->packed_bytes) {
+                    free(signs);
+                    return lamq_fail(err, errlen, "layer %d: expert %u gu slab out of range", l->index, id);
+                }
+                x->gu.codes = (uint32_t)(base + (uint64_t)gs * stride);
+                x->gu.scale = (uint32_t)(scbase + (uint64_t)gs * gu_rows * 2);
                 if (gsl->s_out_bits)
                     unpack_signs(gsl->s_out_bits + (uint64_t)gs * (gu_rows / 8), gu_rows,
                                  signs + x->gu.s_out);
                 else { free(signs); return lamq_fail(err, errlen, "layer %d: expert %u no gu s_out", l->index, id); }
             }
             if (ds >= 0) {
-                x->dn.codes = (uint32_t)((uint64_t)ds * p36_lamq_code_bytes(dfmt_id, dn_rows, dn_cols));
-                x->dn.scale = (uint32_t)((uint64_t)ds * dn_rows * 2);
+                uint64_t base = (uint64_t)(dsl->codes - l->packed);
+                uint64_t stride = p36_lamq_code_bytes(dsl->fmt, dn_rows, dn_cols);
+                uint64_t scbase = dsl->scales ? (uint64_t)(dsl->scales - l->packed) : 0;
+                if (!dsl->scales || base + (uint64_t)(ds + 1) * stride > l->packed_bytes ||
+                    scbase + (uint64_t)(ds + 1) * dn_rows * 2 > l->packed_bytes) {
+                    free(signs);
+                    return lamq_fail(err, errlen, "layer %d: expert %u dn slab out of range", l->index, id);
+                }
+                x->dn.codes = (uint32_t)(base + (uint64_t)ds * stride);
+                x->dn.scale = (uint32_t)(scbase + (uint64_t)ds * dn_rows * 2);
                 if (!dsl->s_in_bits || !dsl->s_out_bits) { free(signs); return lamq_fail(err, errlen, "layer %d: expert %u missing dn signs", l->index, id); }
                 unpack_signs(dsl->s_in_bits + (uint64_t)ds * (dn_cols / 8), dn_cols, signs + x->dn.s_in);
                 unpack_signs(dsl->s_out_bits + (uint64_t)ds * (dn_rows / 8), dn_rows, signs + x->dn.s_out);
@@ -812,7 +831,11 @@ static bool rows_build(p36_lamq_rows *r, const char *meta_path, const char *pack
         char key[64];
         snprintf(key, sizeof(key), "b%u.codes", i);
         const p36_lamq_tensor *t = tab_find(tab, nt, key);
-        if (t) { out->codes = t->data; out->row_bytes = (uint32_t)(t->nbytes / (out->rows ? out->rows : 1)); }
+        if (t) {
+            out->codes = t->data;
+            out->dtype = t->dtype;
+            out->row_bytes = (uint32_t)(t->nbytes / (out->rows ? out->rows : 1));
+        }
         snprintf(key, sizeof(key), "b%u.scales", i);
         t = tab_find(tab, nt, key);
         if (t) out->scales = t->data;
@@ -821,7 +844,11 @@ static bool rows_build(p36_lamq_rows *r, const char *meta_path, const char *pack
         if (t) out->s_in = (const int8_t *)t->data;
     }
     const p36_lamq_tensor *d0 = tab_find(tab, nt, "b0.dense");
-    if (d0) r->dense = d0->data;
+    if (d0) {
+        r->dense = d0->data;
+        /* The dense bucket announces itself as fp16 but the rows are BF16. */
+        if (r->n_buckets) r->bucket[0].dtype = d0->dtype;
+    }
     for (uint32_t i = 0; i < nt; i++) free(tab[i].name);
     jv_free(meta);
     return true;

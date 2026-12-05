@@ -110,10 +110,14 @@ def main():
             if hot:
                 gfmt_s = fmt_name(int(gfmt[eid]))
                 dfmt_s = fmt_name(int(dfmt[eid]))
-                gc = gs * code_bytes(gfmt_s, gu_rows, gu_cols)
-                gsc = gs * gu_rows * 2
-                dc = ds * code_bytes(dfmt_s, dn_rows, dn_cols)
-                dsc = ds * dn_rows * 2
+                # Hot slabs are per-format arrays inside the packed file, so the
+                # offset is that tensor's file offset plus the slot stride.
+                gc = base + hdr[f"exp.gu.{gfmt_s}.codes"]["data_offsets"][0] \
+                    + gs * code_bytes(gfmt_s, gu_rows, gu_cols)
+                gsc = base + hdr[f"exp.gu.{gfmt_s}.scales"]["data_offsets"][0] + gs * gu_rows * 2
+                dc = base + hdr[f"exp.dn.{dfmt_s}.codes"]["data_offsets"][0] \
+                    + ds * code_bytes(dfmt_s, dn_rows, dn_cols)
+                dsc = base + hdr[f"exp.dn.{dfmt_s}.scales"]["data_offsets"][0] + ds * dn_rows * 2
             else:
                 entry = cold[str(eid)]
                 pos, part = 0, {}

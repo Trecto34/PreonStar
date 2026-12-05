@@ -1050,6 +1050,12 @@ tests/lamq_codec: tests/lamq_codec.c
 tests/lamq_loader: tests/lamq_loader.c p36_lamq.c p36_lamq.h
 	$(CC) -O2 -std=c11 -D_GNU_SOURCE -I. -ffp-contract=off -Wall -Wextra -o $@ tests/lamq_loader.c p36_lamq.c -lm
 
+# Loader-driven host forward check: every case is resolved through the loader
+# and compared against a numpy golden at tolerance (tests/lamq_forward.py).
+LAMQ_REF := p36_lamq.c p36_lamq_ref.c p36_lamq.h p36_lamq_ref.h
+tests/lamq_forward: tests/lamq_forward.c $(LAMQ_REF)
+	$(CC) -O2 -std=c11 -D_GNU_SOURCE -I. -ffp-contract=off -Wall -Wextra -o $@ tests/lamq_forward.c $(LAMQ_REF) -lm
+
 # Qwen4 greedy parity probe against the llama.cpp reference (tests/qwen4_parity.py).
 tests/qwen4_parity: tests/qwen4_parity.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/qwen4_parity.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)

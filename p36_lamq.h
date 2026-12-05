@@ -123,6 +123,7 @@ typedef struct {
  * bucket and the row inside it. */
 typedef struct {
     uint8_t fmt;
+    uint8_t dtype;      /* of `codes`; the fp16 bucket packs BF16 rows, not F16 */
     uint32_t rows;
     uint32_t row_bytes;
     uint64_t byte_offset;
