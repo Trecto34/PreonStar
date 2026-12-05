@@ -1040,6 +1040,11 @@ p36-eval: p36_eval.o p36_eval_cases.o p36_help.o p36_ssd.o p36_prompt_prefix.o $
 p36-perplexity: p36_perplexity.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ p36_perplexity.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
+# LookAtMyQuant codec bit-exactness probe; tests/lamq_codec.py writes the golden
+# file and runs this binary.  No -ffast-math: the comparison is bit-exact.
+tests/lamq_codec: tests/lamq_codec.c
+	$(CC) -O2 -std=c11 -ffp-contract=off -Wall -Wextra -o $@ $< -lm
+
 # Qwen4 greedy parity probe against the llama.cpp reference (tests/qwen4_parity.py).
 tests/qwen4_parity: tests/qwen4_parity.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/qwen4_parity.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
