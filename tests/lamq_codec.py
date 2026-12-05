@@ -138,6 +138,8 @@ def build_cases(model_dir, luts, out):
     st_l = st_open(os.path.join(model_dir, "layer_00_packed.safetensors"))
     st_s = st_open(os.path.join(model_dir, "steering.safetensors"))
     meta = json.load(open(os.path.join(model_dir, "layer_00_meta.json")))
+    st_l1 = st_open(os.path.join(model_dir, "layer_01_packed.safetensors"))
+    meta1 = json.load(open(os.path.join(model_dir, "layer_01_meta.json")))
     rng = np.random.default_rng(1234)
 
     cases = []
@@ -163,16 +165,17 @@ def build_cases(model_dir, luts, out):
         cases.append((name, fmt, codes, scales, sin, sout, x, lora, rs, y))
         return y
 
-    def lin(sub, x, lora=False):
-        info = meta["linears"][sub]
+    def lin(sub, x, lora=False, layer=0):
+        stx, meta_l = (st_l, meta) if layer == 0 else (st_l1, meta1)
+        info = meta_l["linears"][sub]
         fmt, (m, n) = info["fmt"], info["shape"]
-        c = st_l(f"lin.{sub}.codes")
-        s = st_l(f"lin.{sub}.scales").astype(np.float32)
-        sin = st_l(f"lin.{sub}.s_in")
+        c = stx(f"lin.{sub}.codes")
+        s = stx(f"lin.{sub}.scales").astype(np.float32)
+        sin = stx(f"lin.{sub}.s_in")
         LB = None
         if lora and info.get("lora_rank"):
-            A = st_s(f"lora.0.{sub}.A").astype(np.float32)
-            B = st_s(f"lora.0.{sub}.B").astype(np.float32)
+            A = st_s(f"lora.{layer}.{sub}.A").astype(np.float32)
+            B = st_s(f"lora.{layer}.{sub}.B").astype(np.float32)
             LB = (A, B)
         return golden(f"lin.{sub}", fmt, c, s, sin=sin, x=x, lora=LB)
 
@@ -183,6 +186,7 @@ def build_cases(model_dir, luts, out):
     lin("mlp_hyper_connection.input_mix_weight_down", f16(8192))  # lm5
     lin("linear_attn.out_proj", f16(4096), lora=True)           # lm6
     lin("mlp_hyper_connection.input_mix_weight_up", f16(256))   # lm8, n=256
+    lin("linear_attn.in_proj_z", big, lora=True, layer=1)       # rtr4 + LoRA
 
     # hot experts: slab 0 of each format, plus the shared gu input rotation
     gu_sin = st_l("exp.gu.s_in")
