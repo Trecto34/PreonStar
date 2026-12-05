@@ -1056,6 +1056,11 @@ LAMQ_REF := p36_lamq.c p36_lamq_ref.c p36_lamq.h p36_lamq_ref.h
 tests/lamq_forward: tests/lamq_forward.c $(LAMQ_REF)
 	$(CC) -O2 -std=c11 -D_GNU_SOURCE -I. -ffp-contract=off -Wall -Wextra -o $@ tests/lamq_forward.c $(LAMQ_REF) -lm
 
+# Step-1 gate for the LAMQ backend: all weights resident in Vulkan memory, with
+# residency checked against the on-disk size and per-heap budgets.
+tests/lamq_vk_upload: tests/lamq_vk_upload.c p36_lamq.c p36_lamq_gpu.c p36_lamq.h p36_lamq_gpu.h p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
+	$(CC) $(GPU_CFLAGS) -o $@ tests/lamq_vk_upload.c p36_lamq.c p36_lamq_gpu.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
+
 # Qwen4 greedy parity probe against the llama.cpp reference (tests/qwen4_parity.py).
 tests/qwen4_parity: tests/qwen4_parity.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/qwen4_parity.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)

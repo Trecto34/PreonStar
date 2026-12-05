@@ -33,6 +33,20 @@ p36_gpu_tensor *p36_gpu_tensor_alloc_uninitialized(uint64_t bytes);
 /* Output-only scratch. Contents are undefined until a GPU command writes it. */
 p36_gpu_tensor *p36_gpu_tensor_alloc_scratch(uint64_t bytes);
 p36_gpu_tensor *p36_gpu_tensor_view(const p36_gpu_tensor *base, uint64_t offset, uint64_t bytes);
+/* Unified-memory placement for weight uploads.  On the BC-250 the device-local
+ * host-visible heap is 10.2 GiB and the host-cached (GTT) heap 5.1 GiB, so a
+ * loader that keeps ~10.3 GiB of weights resident has to say which heap each
+ * buffer belongs in instead of relying on a fallback chain. */
+enum {
+    P36_GPU_PLACE_DEVICE = 0, /* heap the shaders read most (cold expert bank) */
+    P36_GPU_PLACE_HOST = 1,   /* host-cached heap, leaves device-local room free */
+};
+p36_gpu_tensor *p36_gpu_tensor_alloc_weights(uint64_t bytes, int placement);
+
+/* Heap sizes in bytes, as reported by the driver.  Used by the LAMQ loader to
+ * prove the resident set fits instead of discovering it at allocation time. */
+int p36_gpu_heap_info(uint64_t *device_bytes, uint64_t *host_bytes);
+
 void p36_gpu_tensor_free(p36_gpu_tensor *tensor);
 uint64_t p36_gpu_tensor_bytes(const p36_gpu_tensor *tensor);
 void *p36_gpu_tensor_contents(p36_gpu_tensor *tensor);

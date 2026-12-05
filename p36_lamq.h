@@ -138,7 +138,9 @@ typedef struct {
     const uint8_t *row_to_bucket;
     const uint32_t *row_to_local;
     p36_lamq_bucket bucket[P36_LAMQ_MAX_BUCKETS];
-    const uint8_t *dense;     /* bucket 0 fp16 rows, when present */
+    const uint8_t *dense;     /* bucket 0 fp16/BF16 rows, when present */
+    const uint8_t *file;      /* whole pack image; buckets are offsets into it */
+    uint64_t file_bytes;
 } p36_lamq_rows;
 
 typedef struct {
@@ -164,6 +166,7 @@ typedef struct {
     p36_lamq_linear linear[P36_LAMQ_MAX_LINEARS];
     uint32_t n_linears;
     float *arena;             /* expanded LoRA / row-scale f32, freed on close */
+    uint64_t arena_floats;    /* arena length; uploaded verbatim by the backend */
     p36_lamq_expert_table experts;
 } p36_lamq_layer;
 

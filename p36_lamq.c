@@ -462,6 +462,7 @@ static bool layer_build_linears(p36_lamq *m, p36_lamq_layer *l, const jv *meta,
         uint32_t rank = (uint32_t)jint(jget(info, "lora_rank"));
         scratch += (uint64_t)rows * rank + (uint64_t)rank * cols + rows;
     }
+    l->arena_floats = scratch;
     l->arena = calloc(scratch ? scratch : 1, sizeof(float));
     if (!l->arena) return lamq_fail(err, errlen, "out of memory");
     float *arena = l->arena;
@@ -805,11 +806,15 @@ static bool rows_build(p36_lamq_rows *r, const char *meta_path, const char *pack
     uint64_t size = 0;
     const uint8_t *base = lamq_map(pack_path, &size, err, errlen);
     if (!base) { jv_free(meta); return false; }
+    r->file = base;
+    r->file_bytes = size;
 
     static p36_lamq_tensor tab[128];
     uint32_t nt = 0;
     if (!st_parse(tab, 128, &nt, base, size, pack_path, err, errlen)) {
         munmap((void *)base, (size_t)size);
+        r->file = NULL;
+        r->file_bytes = 0;
         jv_free(meta);
         return false;
     }
@@ -1087,6 +1092,8 @@ void p36_lamq_close(p36_lamq *m) {
     for (uint32_t i = 0; i < m->n_steering_tensors; i++) free(m->steering_tensor[i].name);
     free(m->steering_tensor);
     if (m->steering) munmap((void *)m->steering, (size_t)m->steering_bytes);
+    if (m->embed.file) munmap((void *)m->embed.file, (size_t)m->embed.file_bytes);
+    if (m->head.file) munmap((void *)m->head.file, (size_t)m->head.file_bytes);
     free(m->luts);
     if (m->ple.bucket_ids) munmap((void *)m->ple.bucket_ids, (size_t)m->ple.index_bytes);
     if (m->ple.bin_fd >= 0) close(m->ple.bin_fd);

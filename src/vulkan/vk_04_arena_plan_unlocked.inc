@@ -32,7 +32,7 @@ static p36_gpu_tensor *p36_vk_arena_alloc_unlocked(uint64_t bytes) {
     }
     if (!p36_vk.arena_plan && p36_vk.arena_plan_next < p36_vk.arena_plan_count) {
         uint64_t block_bytes = p36_vk.arena_plan_sizes[p36_vk.arena_plan_next++];
-        p36_gpu_tensor *base = p36_vk_tensor_alloc_kind_unlocked(block_bytes, true, false);
+        p36_gpu_tensor *base = p36_vk_tensor_alloc_kind_unlocked(block_bytes, P36_VK_PLACE_DEVICE, false);
         p36_vk_arena_block *planned = base ? calloc(1, sizeof(*planned)) : NULL;
         if (planned) {
             base->weight_only = true;
@@ -60,9 +60,9 @@ static p36_gpu_tensor *p36_vk_arena_alloc_unlocked(uint64_t bytes) {
     }
     if (!block) {
         uint64_t block_bytes = need > P36_VK_ARENA_BLOCK_BYTES ? need : P36_VK_ARENA_BLOCK_BYTES;
-        p36_gpu_tensor *base = p36_vk_tensor_alloc_kind_unlocked(block_bytes, true, false);
-        if (!base && block_bytes > need) base = p36_vk_tensor_alloc_kind_unlocked(need, true, false);
-        if (!base) base = p36_vk_tensor_alloc_kind_unlocked(need, false, false);
+        p36_gpu_tensor *base = p36_vk_tensor_alloc_kind_unlocked(block_bytes, P36_VK_PLACE_DEVICE, false);
+        if (!base && block_bytes > need) base = p36_vk_tensor_alloc_kind_unlocked(need, P36_VK_PLACE_DEVICE, false);
+        if (!base) base = p36_vk_tensor_alloc_kind_unlocked(need, P36_VK_PLACE_ANY, false);
         if (!base) return NULL;
         block = calloc(1, sizeof(*block));
         if (!block) {
@@ -304,18 +304,18 @@ static bool p36_vk_stream_cache_init_unlocked(const p36_gpu_stream_expert_table 
         if (sizes_ok) {
             p36_vk_stream.entry = calloc(cap, sizeof(p36_vk_stream.entry[0]));
             if (p36_vk_stream.entry)
-                p36_vk_stream.gate = p36_vk_tensor_alloc_kind_unlocked(gate_bytes, true, true);
+                p36_vk_stream.gate = p36_vk_tensor_alloc_kind_unlocked(gate_bytes, P36_VK_PLACE_DEVICE, true);
             if (p36_vk_stream.gate)
-                p36_vk_stream.up = p36_vk_tensor_alloc_kind_unlocked(up_bytes, true, true);
+                p36_vk_stream.up = p36_vk_tensor_alloc_kind_unlocked(up_bytes, P36_VK_PLACE_DEVICE, true);
             if (p36_vk_stream.up)
-                p36_vk_stream.down = p36_vk_tensor_alloc_kind_unlocked(down_bytes, true, true);
+                p36_vk_stream.down = p36_vk_tensor_alloc_kind_unlocked(down_bytes, P36_VK_PLACE_DEVICE, true);
             if (p36_vk_stream.down && t->has_gate_scales)
-                p36_vk_stream.gate_scales = p36_vk_tensor_alloc_kind_unlocked(scale_bytes, true, true);
+                p36_vk_stream.gate_scales = p36_vk_tensor_alloc_kind_unlocked(scale_bytes, P36_VK_PLACE_DEVICE, true);
             if (p36_vk_stream.down && (!t->has_gate_scales || p36_vk_stream.gate_scales) && t->has_up_scales)
-                p36_vk_stream.up_scales = p36_vk_tensor_alloc_kind_unlocked(scale_bytes, true, true);
+                p36_vk_stream.up_scales = p36_vk_tensor_alloc_kind_unlocked(scale_bytes, P36_VK_PLACE_DEVICE, true);
             if (p36_vk_stream.down && (!t->has_gate_scales || p36_vk_stream.gate_scales) &&
                 (!t->has_up_scales || p36_vk_stream.up_scales) && t->has_down_scales)
-                p36_vk_stream.down_scales = p36_vk_tensor_alloc_kind_unlocked(scale_bytes, true, true);
+                p36_vk_stream.down_scales = p36_vk_tensor_alloc_kind_unlocked(scale_bytes, P36_VK_PLACE_DEVICE, true);
         }
         if (sizes_ok && p36_vk_stream.entry && p36_vk_stream.gate &&
             p36_vk_stream.up && p36_vk_stream.down &&

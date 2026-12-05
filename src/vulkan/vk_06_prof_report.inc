@@ -378,7 +378,7 @@ static p36_gpu_tensor *p36_gpu_tensor_alloc_persistent(uint64_t bytes, bool clea
         if (p36_gpu_live_bytes > p36_gpu_peak_bytes) p36_gpu_peak_bytes = p36_gpu_live_bytes;
         break;
     }
-    if (!tensor) tensor = p36_vk_tensor_alloc_kind_unlocked(bytes, false, clear);
+    if (!tensor) tensor = p36_vk_tensor_alloc_kind_unlocked(bytes, P36_VK_PLACE_ANY, clear);
     pthread_mutex_unlock(&p36_vk_mu);
     return tensor;
 }
@@ -389,6 +389,32 @@ p36_gpu_tensor *p36_gpu_tensor_alloc(uint64_t bytes) {
 
 p36_gpu_tensor *p36_gpu_tensor_alloc_uninitialized(uint64_t bytes) {
     return p36_gpu_tensor_alloc_persistent(bytes, false);
+}
+
+/* Weight upload with explicit placement; see p36_gpu.h.  Weights are written
+ * once by the host and only read by shaders, so no clear is needed. */
+p36_gpu_tensor *p36_gpu_tensor_alloc_weights(uint64_t bytes, int placement) {
+    if (!p36_gpu_init() || !bytes) return NULL;
+    pthread_mutex_lock(&p36_vk_mu);
+    p36_gpu_tensor *tensor = p36_vk_tensor_alloc_kind_unlocked(
+        bytes, placement == P36_GPU_PLACE_HOST ? P36_VK_PLACE_HOST : P36_VK_PLACE_DEVICE, false);
+    pthread_mutex_unlock(&p36_vk_mu);
+    return tensor;
+}
+
+int p36_gpu_heap_info(uint64_t *device_bytes, uint64_t *host_bytes) {
+    if (!p36_gpu_init()) return 0;
+    uint64_t dev = 0, host = 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    for (uint32_t i = 0; i < p36_vk.mem_props.memoryHeapCount; i++) {
+        const VkMemoryHeap *heap = &p36_vk.mem_props.memoryHeaps[i];
+        if (heap->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) dev += heap->size;
+        else host += heap->size;
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    if (device_bytes) *device_bytes = dev;
+    if (host_bytes) *host_bytes = host;
+    return dev || host;
 }
 
 p36_gpu_tensor *p36_gpu_tensor_alloc_scratch(uint64_t bytes) {

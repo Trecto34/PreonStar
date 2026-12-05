@@ -1,5 +1,17 @@
-static p36_gpu_tensor *p36_vk_tensor_alloc_kind_unlocked(uint64_t bytes, bool device_pref,
+/* Where an allocation goes.  The BC-250 splits unified memory into a 10.2 GiB
+ * device-local host-visible heap and a 5.1 GiB host-cached (GTT) heap, so
+ * "device-local, else whatever is left" is not enough: the LAMQ container's
+ * 10.3 GiB of packed+cold weights fit only when the caller spreads them across
+ * both heaps deliberately. */
+typedef enum {
+    P36_VK_PLACE_ANY = 0,    /* activations: device-local if present, else host-cached */
+    P36_VK_PLACE_DEVICE = 1, /* weight bytes only shaders read: device-local heap */
+    P36_VK_PLACE_HOST = 2,   /* weights that must leave device-local room free */
+} p36_vk_placement;
+
+static p36_gpu_tensor *p36_vk_tensor_alloc_kind_unlocked(uint64_t bytes, p36_vk_placement place,
                                                          bool clear) {
+    const bool device_pref = place == P36_VK_PLACE_DEVICE;
     p36_gpu_tensor *tensor = calloc(1, sizeof(*tensor));
     if (!tensor) return NULL;
     tensor->bytes = bytes;
@@ -26,6 +38,9 @@ static p36_gpu_tensor *p36_vk_tensor_alloc_kind_unlocked(uint64_t bytes, bool de
      * is several times larger than the host-cached one and must hold the
      * routed expert banks. */
     uint32_t mt = UINT32_MAX;
+    /* P36_VK_PLACE_HOST skips the device-local type outright (rather than
+     * falling back after it fails) so a large upload cannot eat the room the
+     * cold-expert bank needs. */
     if (device_pref) {
         mt = p36_vk_find_memory_type(req.memoryTypeBits,
                                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
@@ -89,7 +104,7 @@ static bool p36_vk_pools_drain_unlocked(void) {
 
 static p36_gpu_tensor *p36_vk_tensor_alloc_scratch_unlocked(uint64_t bytes) {
     const uint64_t alloc_bytes = bytes ? p36_round_up_u64(bytes, 4) : 4;
-    if (p36_gpu_quality) return p36_vk_tensor_alloc_kind_unlocked(bytes, false, true);
+    if (p36_gpu_quality) return p36_vk_tensor_alloc_kind_unlocked(bytes, P36_VK_PLACE_ANY, true);
     for (uint32_t i = 0; i < p36_vk_private_pool_n; i++) {
         p36_gpu_tensor *tensor = p36_vk_private_pool[i];
         if (tensor->alloc_bytes != alloc_bytes) continue;
@@ -138,9 +153,9 @@ static p36_gpu_tensor *p36_vk_tensor_alloc_scratch_unlocked(uint64_t bytes) {
         }
         p36_vk_tensor_free_unlocked(tensor);
     }
-    p36_gpu_tensor *t = p36_vk_tensor_alloc_kind_unlocked(bytes, false, true);
+    p36_gpu_tensor *t = p36_vk_tensor_alloc_kind_unlocked(bytes, P36_VK_PLACE_ANY, true);
     if (!t && p36_vk_pools_drain_unlocked())
-        t = p36_vk_tensor_alloc_kind_unlocked(bytes, false, true);
+        t = p36_vk_tensor_alloc_kind_unlocked(bytes, P36_VK_PLACE_ANY, true);
     return t;
 }
 
@@ -700,7 +715,7 @@ static p36_gpu_tensor *p36_vk_dense_stream_alloc_unlocked(uint64_t bytes) {
         if (p36_gpu_live_bytes > p36_gpu_peak_bytes) p36_gpu_peak_bytes = p36_gpu_live_bytes;
         return best;
     }
-    return p36_vk_tensor_alloc_kind_unlocked(bytes, true, false);
+    return p36_vk_tensor_alloc_kind_unlocked(bytes, P36_VK_PLACE_DEVICE, false);
 }
 
 /* Suballocate weight bytes from the arena; new blocks prefer the

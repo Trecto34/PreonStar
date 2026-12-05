@@ -300,7 +300,7 @@ int p36_gpu_add_rms_norm_q8_k_tensor(p36_gpu_tensor *out_norm,
  * moe_matvec kernel.  Layout must match the TAB_* offsets in the shader. */
 static p36_gpu_tensor *p36_vk_iq_tables_unlocked(void) {
     if (p36_vk.iq_tables) return p36_vk.iq_tables;
-    p36_gpu_tensor *t = p36_vk_tensor_alloc_kind_unlocked(P36_VK_TAB_TOTAL_BYTES, true, true);
+    p36_gpu_tensor *t = p36_vk_tensor_alloc_kind_unlocked(P36_VK_TAB_TOTAL_BYTES, P36_VK_PLACE_DEVICE, true);
     if (!t) return NULL;
     p36_vk_pack_iq_tables(t->data);
     p36_vk.iq_tables = t;
@@ -598,7 +598,7 @@ static p36_gpu_tensor *p36_vk_embed_table_resident(const void *model_map,
     if (!p36_vk_embed_table && !p36_vk_embed_table_failed) {
         source = p36_gpu_weight_bytes(model_map, model_size, table_offset, table_bytes);
         p36_vk_embed_table = source ?
-            p36_vk_tensor_alloc_kind_unlocked(table_bytes, true, false) : NULL;
+            p36_vk_tensor_alloc_kind_unlocked(table_bytes, P36_VK_PLACE_DEVICE, false) : NULL;
         if (p36_vk_embed_table) {
             p36_vk_embed_table_off = table_offset;
             p36_vk_embed_copy = (p36_vk_weight_copy_ctx){ p36_vk_embed_table->data, source, table_bytes };
