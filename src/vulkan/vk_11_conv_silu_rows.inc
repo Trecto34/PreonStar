@@ -172,22 +172,28 @@ int p36_gpu_delta_qk_l2_norm_tensor(p36_gpu_tensor *q_out,
     return 1;
 }
 
-int p36_gpu_delta_qkv_l2_norm_tensor(p36_gpu_tensor *q_out,
-                                     p36_gpu_tensor *k_out,
-                                     p36_gpu_tensor *v_out,
-                                     const p36_gpu_tensor *conv,
-                                     uint32_t n_heads,
-                                     uint32_t n_groups,
-                                     uint32_t state_dim,
-                                     uint32_t conv_stride,
-                                     uint32_t n_tok,
-                                     float eps) {
+/* group_map 0 is the tile mapping the Qwen3.6 path has always used; group_map 1
+ * is the repeat_interleave mapping (value head j reads key head j / rep) that
+ * the Qwen4 reference (runtime_cuda/qwen4/model.py, mlx mx.repeat) computes. */
+static int p36_gpu_delta_qkv_l2_norm_map(p36_gpu_tensor *q_out,
+                                         p36_gpu_tensor *k_out,
+                                         p36_gpu_tensor *v_out,
+                                         const p36_gpu_tensor *conv,
+                                         uint32_t n_heads,
+                                         uint32_t n_groups,
+                                         uint32_t state_dim,
+                                         uint32_t conv_stride,
+                                         uint32_t n_tok,
+                                         float eps,
+                                         uint32_t group_map) {
     uint64_t head_floats = (uint64_t)n_heads * state_dim;
     uint64_t head_bytes = head_floats * n_tok * sizeof(float);
     uint64_t conv_floats;
     if (p36_gpu_quality || !p36_vk_use_gpu_recurrent() ||
         n_heads == 0 || n_groups == 0 || state_dim == 0 || n_tok == 0) return 0;
     if (conv_stride < 2u * n_groups * state_dim + head_floats) return 0;
+    /* repeat_interleave needs whole repeats; a ragged map has no reference meaning */
+    if (group_map && n_heads % n_groups) return 0;
     conv_floats = (uint64_t)conv_stride * (n_tok - 1u) +
                   2u * (uint64_t)n_groups * state_dim + head_floats;
     if (!p36_gpu_tensor_range_ok(q_out, 0, head_bytes) ||
@@ -203,13 +209,31 @@ int p36_gpu_delta_qkv_l2_norm_tensor(p36_gpu_tensor *q_out,
         uint32_t conv_stride;
         uint32_t n_tok;
         float eps;
-    } push = { n_heads, n_groups, state_dim, conv_stride, n_tok, eps };
+        uint32_t group_map;
+    } push = { n_heads, n_groups, state_dim, conv_stride, n_tok, eps, group_map };
     const p36_gpu_tensor *bindings[4] = { conv, q_out, k_out, v_out };
     pthread_mutex_lock(&p36_vk_mu);
     int ok = p36_vk_run_unlocked("delta_qkv_l2", &p36_vk.delta_qkv, bindings,
                                  &push, sizeof(push), n_heads, n_tok, 1);
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;
+}
+
+int p36_gpu_delta_qkv_l2_norm_tensor(p36_gpu_tensor *q_out, p36_gpu_tensor *k_out,
+                                     p36_gpu_tensor *v_out, const p36_gpu_tensor *conv,
+                                     uint32_t n_heads, uint32_t n_groups, uint32_t state_dim,
+                                     uint32_t conv_stride, uint32_t n_tok, float eps) {
+    return p36_gpu_delta_qkv_l2_norm_map(q_out, k_out, v_out, conv, n_heads, n_groups,
+                                         state_dim, conv_stride, n_tok, eps, 0u);
+}
+
+int p36_gpu_delta_qkv_l2_norm_interleaved_tensor(p36_gpu_tensor *q_out, p36_gpu_tensor *k_out,
+                                                 p36_gpu_tensor *v_out, const p36_gpu_tensor *conv,
+                                                 uint32_t n_heads, uint32_t n_groups,
+                                                 uint32_t state_dim, uint32_t conv_stride,
+                                                 uint32_t n_tok, float eps) {
+    return p36_gpu_delta_qkv_l2_norm_map(q_out, k_out, v_out, conv, n_heads, n_groups,
+                                         state_dim, conv_stride, n_tok, eps, 1u);
 }
 
 /* Host-side per-head gate prep (64 scalars): decay = expf(softplus(alpha +

@@ -13,6 +13,7 @@ layout(push_constant) uniform Push {
     uint conv_stride;
     uint n_tok;
     float eps;
+    uint group_map;   // 0: key head = h % n_groups (tile); 1: h / (n_heads/n_groups) (repeat_interleave)
 } pc;
 
 shared float sh_q[128];
@@ -25,7 +26,7 @@ void main(void) {
     uint h = gl_WorkGroupID.x;
     uint tok = gl_WorkGroupID.y;
     if (h >= pc.n_heads || tok >= pc.n_tok) return;
-    uint g = h % pc.n_groups;
+    uint g = pc.group_map != 0u ? h / (pc.n_heads / pc.n_groups) : h % pc.n_groups;
     uint conv_base = tok * pc.conv_stride;
     uint q_base = (tok * pc.n_heads + h) * pc.state_dim;
     double sq_q = 0.0;

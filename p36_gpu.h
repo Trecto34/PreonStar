@@ -826,6 +826,19 @@ int p36_gpu_delta_qkv_l2_norm_tensor(
         uint32_t              conv_stride,
         uint32_t              n_tok,
         float                 eps);
+/* Same, but key head = value head / (n_heads / n_groups) as the Qwen4 reference
+ * does. The default above keeps the tile mapping the Qwen3.6 path depends on. */
+int p36_gpu_delta_qkv_l2_norm_interleaved_tensor(
+        p36_gpu_tensor       *q_out,
+        p36_gpu_tensor       *k_out,
+        p36_gpu_tensor       *v_out,
+        const p36_gpu_tensor *conv,
+        uint32_t              n_heads,
+        uint32_t              n_groups,
+        uint32_t              state_dim,
+        uint32_t              conv_stride,
+        uint32_t              n_tok,
+        float                 eps);
 
 /* Per-head decay/beta prep over n_tok rows: gb[h] = softplus(alpha+dt_bias)*a
  * and gb[n_heads+h] = sigmoid(beta). */
