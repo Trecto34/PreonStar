@@ -1065,6 +1065,10 @@ tests/lamq_forward: tests/lamq_forward.c $(LAMQ_REF)
 tests/lamq_vk_upload: tests/lamq_vk_upload.c p36_lamq.c p36_lamq_gpu.c p36_lamq.h p36_lamq_gpu.h p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ tests/lamq_vk_upload.c p36_lamq.c p36_lamq_gpu.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
+# Step-3 gate, part 1: resolve every qwen4exp tensor against the container.
+tests/lamq_bind: tests/lamq_bind.c p36_lamq.c p36_lamq_model.c p36_lamq.h p36_lamq_model.h
+	$(CC) -O2 -std=c11 -D_GNU_SOURCE -I. -ffp-contract=off -Wall -Wextra -o $@ tests/lamq_bind.c p36_lamq.c p36_lamq_model.c -lm
+
 # Step-2 gate: the LAMQ codec kernels replayed against the host oracle on the
 # same cases tests/lamq_forward.py generates.
 tests/lamq_vk_parity: tests/lamq_vk_parity.c p36_lamq.c p36_lamq_gpu.c p36_lamq_ref.c p36_lamq.h p36_lamq_gpu.h p36_lamq_ref.h p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)

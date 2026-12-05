@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "p36_lamq.h"
+#include "p36_lamq_model.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -363,6 +364,7 @@ static jv *jat(const jv *v, uint32_t i) {
 
 static const char *jstr(const jv *v) { return v && v->kind == J_STR ? v->str : NULL; }
 static long long jint(const jv *v) { return v && v->kind == J_NUM ? (long long)v->num : 0; }
+static double jreal(const jv *v) { return v && v->kind == J_NUM ? v->num : 0.0; }
 
 /* ------------------------------------------------------------ safetensors */
 
@@ -1134,4 +1136,74 @@ bool p36_lamq_ple_read(const p36_lamq_ple *p, uint64_t row, uint8_t *dst, uint32
     uint64_t off = p->bucket[b].byte_offset + local * rb;
     ssize_t got = pread(p->bin_fd, dst, rb, (off_t)off);
     return got == (ssize_t)rb;
+}
+
+/* ------------------------------------------------------------------- config */
+
+/* config.json carries the numbers p36 bakes into its compile-time shape, so the
+ * loader reads them back and the audit compares the two.  ple_layer_ids is
+ * 1-based in the packer (layer "2" is the container's layer_01), which is why
+ * the stored index is decremented here. */
+bool p36_lamq_config_load(p36_lamq_config *cfg, const char *dir, char *err, size_t errlen) {
+    memset(cfg, 0, sizeof(*cfg));
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/config.json", dir);
+    char *text = lamq_read_text(path, err, errlen);
+    if (!text) return false;
+    jv *root = json_parse(text, strlen(text));
+    free(text);
+    if (!root) return lamq_fail(err, errlen, "config.json: malformed");
+    const jv *tc = jget(root, "text_config");
+    if (!tc) tc = root;
+
+    cfg->hidden_size = (uint32_t)jint(jget(tc, "hidden_size"));
+    cfg->num_layers = (uint32_t)jint(jget(tc, "num_hidden_layers"));
+    cfg->vocab_size = (uint32_t)jint(jget(tc, "vocab_size"));
+    cfg->eos_token_id = (uint32_t)jint(jget(tc, "eos_token_id"));
+    cfg->num_experts = (uint32_t)jint(jget(tc, "num_experts"));
+    cfg->num_experts_per_tok = (uint32_t)jint(jget(tc, "num_experts_per_tok"));
+    cfg->moe_intermediate = (uint32_t)jint(jget(tc, "moe_intermediate_size"));
+    cfg->shared_expert_intermediate = (uint32_t)jint(jget(tc, "shared_expert_intermediate_size"));
+    cfg->num_attention_heads = (uint32_t)jint(jget(tc, "num_attention_heads"));
+    cfg->num_kv_heads = (uint32_t)jint(jget(tc, "num_key_value_heads"));
+    cfg->head_dim = (uint32_t)jint(jget(tc, "head_dim"));
+    cfg->linear_num_key_heads = (uint32_t)jint(jget(tc, "linear_num_key_heads"));
+    cfg->linear_num_value_heads = (uint32_t)jint(jget(tc, "linear_num_value_heads"));
+    cfg->linear_key_head_dim = (uint32_t)jint(jget(tc, "linear_key_head_dim"));
+    cfg->linear_value_head_dim = (uint32_t)jint(jget(tc, "linear_value_head_dim"));
+    cfg->linear_conv_kernel = (uint32_t)jint(jget(tc, "linear_conv_kernel_dim"));
+    cfg->indexer_n_heads = (uint32_t)jint(jget(tc, "indexer_n_heads"));
+    cfg->indexer_head_dim = (uint32_t)jint(jget(tc, "indexer_head_dim"));
+    cfg->indexer_kv_heads = (uint32_t)jint(jget(tc, "indexer_kv_heads"));
+    cfg->indexer_budget = (uint32_t)jint(jget(tc, "indexer_budget"));
+    cfg->indexer_compress = (uint32_t)jint(jget(tc, "indexer_compress_ratio"));
+    cfg->hc_count = (uint32_t)jint(jget(tc, "hc_count"));
+    cfg->hc_lowrank = (uint32_t)jint(jget(tc, "hc_lowrank"));
+    cfg->ngram_size = (uint32_t)jint(jget(tc, "ngram_size"));
+    cfg->heads_per_ngram = (uint32_t)jint(jget(tc, "heads_per_ngram"));
+    cfg->ple_embed_dim = (uint32_t)jint(jget(tc, "ple_embed_dim"));
+    cfg->full_attn_interval = (uint32_t)jint(jget(tc, "full_attention_interval"));
+    cfg->rms_norm_eps = (float)jreal(jget(tc, "rms_norm_eps"));
+    const jv *rp = jget(tc, "rope_parameters");
+    if (!rp) rp = tc;
+    cfg->rope_theta = (float)jreal(jget(rp, "rope_theta"));
+    cfg->partial_rotary_factor = (float)jreal(jget(rp, "partial_rotary_factor"));
+    cfg->mrope_interleaved = jget(rp, "mrope_interleaved") && jget(rp, "mrope_interleaved")->b;
+    const jv *sec = jget(rp, "mrope_section");
+    for (uint32_t i = 0; sec && i < 3 && i < sec->n; i++)
+        cfg->mrope_section[i] = (uint32_t)jint(jat(sec, i));
+    cfg->norm_topk_prob = jget(tc, "norm_topk_prob") && jget(tc, "norm_topk_prob")->b;
+    cfg->tie_word_embeddings = jget(tc, "tie_word_embeddings") && jget(tc, "tie_word_embeddings")->b;
+    const jv *pl = jget(tc, "ple_layer_ids");
+    if (pl && pl->n) {
+        const long long id = jint(jat(pl, 0));
+        cfg->ple_layer = (uint32_t)(id > 0 ? id - 1 : 0);
+    }
+    jv_free(root);
+
+    if (!cfg->hidden_size || !cfg->num_layers || !cfg->vocab_size || !cfg->num_experts)
+        return lamq_fail(err, errlen, "config.json: missing core shape fields");
+    if (cfg->rope_theta <= 0.0f || cfg->rms_norm_eps <= 0.0f)
+        return lamq_fail(err, errlen, "config.json: bad rope_theta/rms_norm_eps");
+    return true;
 }
