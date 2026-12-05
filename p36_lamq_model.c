@@ -155,11 +155,37 @@ static bool resolve_op(const p36_lamq *m, const p36_lamq_op *op, uint32_t layer,
     }
 }
 
-const p36_lamq_op *p36_lamq_layer_ops(uint32_t layer, uint32_t *count) {
-    /* Kept for the loop wiring: the caller merges common + kind + (PLE layer). */
-    (void)layer;
-    *count = 0;
-    return NULL;
+int32_t p36_lamq_ple_layer(const p36_lamq *m) {
+    for (uint32_t il = 0; il < m->n_layers; il++)
+        if (p36_lamq_linear_find(&m->layer[il], "ple.key_proj")) return (int32_t)il;
+    return -1;
+}
+
+void p36_lamq_op_key(const p36_lamq_op *op, uint32_t layer, char *dst, size_t cap) {
+    fmt_key(dst, cap, op->key, layer);
+}
+
+const p36_lamq_op *p36_lamq_layer_ops(const p36_lamq *m, uint32_t layer, uint32_t *count) {
+    static p36_lamq_op merged[P36_LAMQ_MAX_OPS];
+    uint32_t n = 0;
+    const p36_lamq_op *kind = m->layer_type[layer] == 1 ? g_full : g_recurrent;
+    const uint32_t kind_n = m->layer_type[layer] == 1
+        ? (uint32_t)(sizeof(g_full) / sizeof(g_full[0]))
+        : (uint32_t)(sizeof(g_recurrent) / sizeof(g_recurrent[0]));
+    const int32_t ple = p36_lamq_ple_layer(m);
+
+    for (uint32_t i = 0; i < sizeof(g_common) / sizeof(g_common[0]); i++)
+        merged[n++] = g_common[i];
+    for (uint32_t i = 0; i < kind_n; i++) merged[n++] = kind[i];
+    if ((int32_t)layer == ple)
+        for (uint32_t i = 0; i < sizeof(g_ple) / sizeof(g_ple[0]); i++) merged[n++] = g_ple[i];
+    *count = n;
+    return merged;
+}
+
+const p36_lamq_op *p36_lamq_global_ops(uint32_t *count) {
+    *count = (uint32_t)(sizeof(g_global) / sizeof(g_global[0]));
+    return g_global;
 }
 
 /* One bucket pack (embedding or LM head) must map every vocab row exactly once:
@@ -225,9 +251,7 @@ bool p36_lamq_bind_audit(const p36_lamq *m, p36_lamq_bind_report *rep, bool verb
         return bind_fail(err, errlen, "vocab: config %u head %u embed %u", cfg.vocab_size,
                          m->head.m, m->embed.m);
     /* The container is ground truth for where the PLE projections live. */
-    int32_t ple_layer = -1;
-    for (uint32_t il = 0; il < m->n_layers; il++)
-        if (p36_lamq_linear_find(&m->layer[il], "ple.key_proj")) ple_layer = (int32_t)il;
+    const int32_t ple_layer = p36_lamq_ple_layer(m);
     if (ple_layer < 0)
         return bind_fail(err, errlen, "no layer carries ple.key_proj");
     if ((uint32_t)ple_layer != cfg.ple_layer)

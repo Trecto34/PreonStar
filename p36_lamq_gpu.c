@@ -22,7 +22,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "p36_lamq_ref.h" /* E2M1/E4M3 tables are format constants, not weights */
+#include "p36_lamq_model.h"   /* the op tables say which steering tensors the graph binds */
+#include "p36_lamq_ref.h"     /* E2M1/E4M3 tables are format constants, not weights */
 
 static bool gpu_fail(char *err, size_t errlen, const char *fmt, ...) {
     va_list ap;
@@ -33,6 +34,30 @@ static bool gpu_fail(char *err, size_t errlen, const char *fmt, ...) {
 }
 
 static uint32_t align16(uint64_t v) { return (uint32_t)((v + 15u) & ~15ull); }
+
+static float bf16_bits_to_f32(uint32_t u) {
+    u <<= 16;
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+
+static float f16_bits_to_f32(uint32_t h) {
+    const uint32_t sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
+    uint32_t bits;
+    if (e == 0u) {
+        if (m == 0u) bits = sign;
+        else {
+            uint32_t ex = 113u, mm = m;
+            while (!(mm & 0x400u)) { mm <<= 1; ex--; }
+            bits = sign | (ex << 23) | ((mm & 0x3FFu) << 13);
+        }
+    } else if (e == 31u) bits = sign | 0x7F800000u | (m << 13);
+    else bits = sign | ((e + 112u) << 23) | (m << 13);
+    float f;
+    memcpy(&f, &bits, 4);
+    return f;
+}
 
 static p36_gpu_tensor *upload_image(const void *src, uint64_t bytes, int placement) {
     if (!bytes) return NULL;
@@ -195,10 +220,188 @@ static bool build_layer(p36_lamq_gpu *g, p36_lamq_gpu_layer *gl, const p36_lamq_
     return true;
 }
 
+/* One steering tensor the graph binds, before it is laid out in the buffer. */
+typedef struct {
+    const p36_lamq_tensor *t;
+    char *key;
+    uint8_t f32;
+} steer_pick;
+
+static bool steer_add(const p36_lamq *m, const p36_lamq_op *op, uint32_t layer,
+                      steer_pick *picks, uint32_t *n_picks, uint32_t cap,
+                      char *err, size_t errlen) {
+    if (op->from != P36_LAMQ_FROM_STEER_F32 && op->from != P36_LAMQ_FROM_STEER_BF16) return true;
+    char key[512];
+    p36_lamq_op_key(op, layer, key, sizeof(key));
+    const p36_lamq_tensor *t = p36_lamq_steering_find(m, key);
+    if (!t) return gpu_fail(err, errlen, "L%02u %s: steering %s missing", layer, op->op, key);
+    const bool want_f32 = op->from == P36_LAMQ_FROM_STEER_F32;
+    for (uint32_t i = 0; i < *n_picks; i++) {
+        if (picks[i].t != t) continue;
+        /* Same tensor read both ways: the widened copy serves both. */
+        if (want_f32) picks[i].f32 = 1;
+        return true;
+    }
+    if (*n_picks == cap) return gpu_fail(err, errlen, "more steering tensors than the pack holds");
+    char *copy = strdup(key);
+    if (!copy) return gpu_fail(err, errlen, "out of memory for a steering key");
+    picks[*n_picks].t = t;
+    picks[*n_picks].key = copy;
+    picks[*n_picks].f32 = want_f32;
+    (*n_picks)++;
+    return true;
+}
+
+/* Uploads every steering tensor the bind table names, widening the ones the
+ * graph reads as f32.  294 of them are 2-byte in the pack, so a reinterpret
+ * would feed the loop half-floats; widening them once costs 83 MiB. */
+static bool upload_steering(p36_lamq_gpu *g, uint64_t *bytes, char *err, size_t errlen) {
+    const p36_lamq *m = g->m;
+    const uint32_t cap = m->n_steering_tensors;
+    steer_pick *picks = calloc(cap ? cap : 1, sizeof(*picks));
+    if (!picks) return gpu_fail(err, errlen, "out of memory for the steering table");
+    uint32_t n = 0;
+    for (uint32_t il = 0; il < m->n_layers; il++) {
+        uint32_t n_ops = 0;
+        const p36_lamq_op *ops = p36_lamq_layer_ops(m, il, &n_ops);
+        for (uint32_t i = 0; i < n_ops; i++)
+            if (!steer_add(m, &ops[i], il, picks, &n, cap, err, errlen)) goto fail;
+    }
+    uint32_t n_glob = 0;
+    const p36_lamq_op *glob = p36_lamq_global_ops(&n_glob);
+    for (uint32_t i = 0; i < n_glob; i++)
+        if (!steer_add(m, &glob[i], 0, picks, &n, cap, err, errlen)) goto fail;
+
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const p36_lamq_tensor *t = picks[i].t;
+        const uint32_t esz = p36_lamq_dtype_size(t->dtype);
+        if (!esz) {
+            gpu_fail(err, errlen, "%s: unknown dtype", picks[i].key);
+            goto fail;
+        }
+        if (picks[i].f32 && t->dtype != P36_LAMQ_DT_F32 &&
+            t->dtype != P36_LAMQ_DT_BF16 && t->dtype != P36_LAMQ_DT_F16) {
+            gpu_fail(err, errlen, "%s: %s cannot be widened to f32", picks[i].key,
+                     p36_lamq_dtype_name(t->dtype));
+            goto fail;
+        }
+        if (t->nbytes % esz) {
+            gpu_fail(err, errlen, "%s: %llu bytes is not a whole number of %s", picks[i].key,
+                     (unsigned long long)t->nbytes, p36_lamq_dtype_name(t->dtype));
+            goto fail;
+        }
+        total = align16(total + (picks[i].f32 ? (t->nbytes / esz) * 4u : t->nbytes));
+    }
+
+    g->steer_host = calloc(n ? n : 1, sizeof(*g->steer_host));
+    if (!g->steer_host) {
+        gpu_fail(err, errlen, "out of memory for the steering table");
+        goto fail;
+    }
+    g->steer = p36_gpu_tensor_alloc_weights(total ? total : 16u, P36_GPU_PLACE_DEVICE);
+    if (!g->steer) {
+        gpu_fail(err, errlen, "steering upload of %llu bytes failed",
+                 (unsigned long long)total);
+        goto fail;
+    }
+
+    uint64_t off = 0;
+    float *wide = NULL;
+    uint32_t widest = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const p36_lamq_tensor *t = picks[i].t;
+        const uint32_t esz = p36_lamq_dtype_size(t->dtype);
+        const uint32_t elems = (uint32_t)(t->nbytes / esz);
+        const bool widen = picks[i].f32 && t->dtype != P36_LAMQ_DT_F32;
+        if (widen && elems > widest) {
+            float *grown = realloc(wide, (size_t)elems * sizeof(float));
+            if (!grown) {
+                gpu_fail(err, errlen, "out of memory widening %s", picks[i].key);
+                goto fail_wide;
+            }
+            wide = grown;
+            widest = elems;
+        }
+        const void *src = t->data;
+        uint64_t bytes = t->nbytes;
+        if (widen) {
+            const uint16_t *h = (const uint16_t *)t->data;
+            for (uint32_t j = 0; j < elems; j++)
+                wide[j] = t->dtype == P36_LAMQ_DT_BF16 ? bf16_bits_to_f32(h[j])
+                                                       : f16_bits_to_f32(h[j]);
+            src = wide;
+            bytes = (uint64_t)elems * 4u;
+        }
+        if (!p36_gpu_tensor_write(g->steer, off, src, bytes)) {
+            gpu_fail(err, errlen, "%s: write of %llu bytes at %llu failed", picks[i].key,
+                     (unsigned long long)bytes, (unsigned long long)off);
+            goto fail_wide;
+        }
+        g->steer_host[i].key = picks[i].key;   /* ownership moves here */
+        picks[i].key = NULL;
+        g->steer_host[i].offset = off;
+        g->steer_host[i].bytes = bytes;
+        g->steer_host[i].elems = elems;
+        g->steer_host[i].src_dtype = t->dtype;
+        g->steer_host[i].f32 = widen;
+        g->n_steer_widened += widen ? 1u : 0u;
+        off = align16(off + bytes);
+    }
+    free(wide);
+    free(picks);
+    g->n_steer = n;
+    g->steer_bytes = total;
+    *bytes = total;
+    return true;
+
+fail_wide:
+    free(wide);
+fail:
+    for (uint32_t i = 0; i < n; i++) free(picks[i].key);
+    free(picks);
+    return false;
+}
+
+/* Inverts the head pack's row map: bucket-local row -> vocab id.  The head GEMV
+ * writes straight into a vocab-ordered logits buffer with this, so an argmax
+ * needs no gather pass.  The row map is only vocab -> (bucket, local), which is
+ * why the inverse has to be built by walking it. */
+static bool build_head_l2v(p36_lamq_gpu *g, char *err, size_t errlen) {
+    const p36_lamq_rows *r = &g->m->head;
+    if (!r->m || !r->n_buckets) return gpu_fail(err, errlen, "head pack has no rows");
+    uint32_t *l2v = calloc(r->m, sizeof(uint32_t));
+    if (!l2v) return gpu_fail(err, errlen, "out of memory for the head scatter table");
+    uint32_t base = 0;
+    for (uint32_t b = 0; b < r->n_buckets; b++) {
+        g->head_l2v_base[b] = base;
+        base += r->bucket[b].rows;
+    }
+    if (base != r->m) {
+        free(l2v);
+        return gpu_fail(err, errlen, "head buckets hold %u rows, row map has %u", base, r->m);
+    }
+    for (uint32_t row = 0; row < r->m; row++) {
+        uint32_t b = 0, local = 0;
+        if (!p36_lamq_rows_locate(r, row, &b, &local)) {
+            free(l2v);
+            return gpu_fail(err, errlen, "head row %u does not resolve", row);
+        }
+        l2v[g->head_l2v_base[b] + local] = row;
+    }
+    g->head_l2v_bytes = (uint64_t)r->m * 4u;
+    g->head_l2v = upload_image(l2v, g->head_l2v_bytes, P36_GPU_PLACE_DEVICE);
+    if (!g->head_l2v) {
+        free(l2v);
+        return gpu_fail(err, errlen, "head scatter table upload failed");
+    }
+    g->head_l2v_host = l2v;   /* ownership moves here */
+    return true;
+}
+
 bool p36_lamq_gpu_upload(p36_lamq_gpu **out, const p36_lamq *m, uint32_t max_layers,
                          bool verbose, char *err, size_t errlen) {
     *out = NULL;
-    if (!p36_gpu_init()) return gpu_fail(err, errlen, "Vulkan context init failed");
 
     uint64_t device_size = 0, host_size = 0;
     if (!p36_gpu_heap_info(&device_size, &host_size))
@@ -253,6 +456,22 @@ bool p36_lamq_gpu_upload(p36_lamq_gpu **out, const p36_lamq *m, uint32_t max_lay
                " (row_to_bucket @%u, row_to_local @%u)\n",
                (unsigned long long)g->lut_bytes, (unsigned long long)g->nv_bytes,
                (unsigned long long)g->head_bytes, g->head_row_to_bucket, g->head_row_to_local);
+
+    /* The non-quantized half of the graph: norms, routers, GDN parameters and
+     * the inject gates.  Widened where the graph reads f32. */
+    uint64_t steer_bytes = 0;
+    if (!upload_steering(g, &steer_bytes, err, errlen) ||
+        !build_head_l2v(g, err, errlen)) {
+        p36_lamq_gpu_free(g);
+        return false;
+    }
+    g->device_bytes += steer_bytes + g->head_l2v_bytes;
+    g->resident_bytes += steer_bytes + g->head_l2v_bytes;
+    if (verbose)
+        printf("  steer %u tensors %llu device (%u widened from 2-byte) | head scatter %llu device\n",
+               g->n_steer, (unsigned long long)steer_bytes, g->n_steer_widened,
+               (unsigned long long)g->head_l2v_bytes);
+
     if (g->device_bytes > device_size || g->host_bytes > host_size) {
         uint64_t dev = g->device_bytes, host = g->host_bytes;
         p36_lamq_gpu_free(g);
@@ -273,10 +492,22 @@ void p36_lamq_gpu_free(p36_lamq_gpu *g) {
         p36_gpu_tensor_free(g->layer[i].cold);
         p36_gpu_tensor_free(g->layer[i].aux);
     }
+    for (uint32_t i = 0; i < g->n_steer; i++) free(g->steer_host[i].key);
+    free(g->steer_host);
+    free(g->head_l2v_host);
+    p36_gpu_tensor_free(g->steer);
+    p36_gpu_tensor_free(g->head_l2v);
     p36_gpu_tensor_free(g->luts);
     p36_gpu_tensor_free(g->nv_tables);
     p36_gpu_tensor_free(g->head);
     free(g);
+}
+
+const p36_lamq_gpu_steer *p36_lamq_gpu_steer_find(const p36_lamq_gpu *g, const char *key) {
+    if (!g || !key) return NULL;
+    for (uint32_t i = 0; i < g->n_steer; i++)
+        if (!strcmp(g->steer_host[i].key, key)) return &g->steer_host[i];
+    return NULL;
 }
 
 int p36_lamq_gpu_find_linear(const p36_lamq_gpu *g, uint32_t layer, const char *sub) {
@@ -389,5 +620,67 @@ int p36_lamq_gpu_apply_expert(const p36_lamq_gpu *g, uint32_t layer, uint32_t ex
     p36_gpu_tensor_free(xr);
     p36_gpu_tensor_free(yr);
     p36_gpu_tensor_free(root);
+    return ok;
+}
+
+bool p36_lamq_gpu_head_local_to_vocab(const p36_lamq_gpu *g, uint32_t bucket, uint32_t local,
+                                      uint32_t *vocab) {
+    if (!g || !g->head_l2v_host || bucket >= g->m->head.n_buckets) return false;
+    if (local >= g->m->head.bucket[bucket].rows) return false;
+    *vocab = g->head_l2v_host[g->head_l2v_base[bucket] + local];
+    return true;
+}
+
+/* logits[vocab] for the whole bucketed head: one GEMV per bucket, each writing
+ * through the bucket's share of the scatter table, so the caller's buffer comes
+ * out in vocabulary order.  Bucket 0 is the unquantized BF16 bucket and takes
+ * the row-dot kernel; the rest are lm/rtr packs and take the packed GEMV. */
+int p36_lamq_gpu_head_logits(const p36_lamq_gpu *g, const p36_gpu_tensor *x,
+                             p36_gpu_tensor *logits) {
+    if (!g || !x || !logits) return 0;
+    const p36_lamq_rows *r = &g->m->head;
+    const uint32_t n = r->n;
+    if (!n) return 0;
+    if (p36_gpu_tensor_bytes(x) < (uint64_t)n * 4) return 0;
+    if (p36_gpu_tensor_bytes(logits) < (uint64_t)r->m * 4) return 0;
+
+    p36_gpu_tensor *xr = p36_gpu_tensor_alloc_scratch((uint64_t)n * 4);
+    if (!xr) return 0;
+    int ok = 1;
+    for (uint32_t b = 0; b < r->n_buckets && ok; b++) {
+        const p36_lamq_bucket *bk = &r->bucket[b];
+        if (!bk->rows) continue;
+        const uint64_t map_off = (uint64_t)g->head_l2v_base[b] * 4u;
+        if (bk->fmt == P36_LAMQ_FMT_FP16) {
+            /* The dense bucket is BF16 labelled fp16; no rotation, no scale. */
+            if (!r->dense) { ok = 0; break; }
+            p36_gpu_lamq_rowdot_req req = {
+                .x = x, .y = logits, .rows = g->head, .row_map = g->head_l2v,
+                .rows_off = (uint64_t)(r->dense - r->file),
+                .map_off = map_off, .m = bk->rows, .n = n,
+                .wide = bk->dtype == P36_LAMQ_DT_BF16, .scatter = 1,
+            };
+            ok = p36_gpu_lamq_rowdot(&req);
+            continue;
+        }
+        if (!bk->codes || !bk->scales) { ok = 0; break; }
+        const uint8_t *s_in = (const uint8_t *)bk->s_in;
+        if (!s_in) { ok = 0; break; }
+        ok = p36_gpu_lamq_rotate(x, g->head, (uint64_t)(s_in - r->file), xr, n, 1,
+                                 P36_GPU_LAMQ_ROT_IN);
+        if (!ok) break;
+        p36_gpu_lamq_gemv_req req = {
+            .x = xr, .y = logits, .packed = g->head, .cold = g->head, .luts = g->luts,
+            .row_scale = g->head, .row_map = g->head_l2v,
+            .codes_off = (uint64_t)(bk->codes - r->file),
+            .scale_off = (uint64_t)(bk->scales - r->file),
+            .row_scale_off = 0, .lut_off = (uint64_t)g->m->lut_offset[bk->fmt] * 4u,
+            .row_map_off = map_off, .m = bk->rows, .n = n,
+            .k = p36_lamq_fmt_bits(bk->fmt), .trellis = bk->fmt <= P36_LAMQ_FMT_RTR4,
+            .buffer_id = 0, .has_row_scale = 0, .scatter = 1,
+        };
+        ok = p36_gpu_lamq_gemv(&req);
+    }
+    p36_gpu_tensor_free(xr);
     return ok;
 }

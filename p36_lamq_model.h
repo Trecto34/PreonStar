@@ -83,8 +83,21 @@ typedef struct {
 bool p36_lamq_bind_audit(const p36_lamq *m, p36_lamq_bind_report *rep, bool verbose,
                          char *err, size_t errlen);
 
-/* The op table for one layer (kind picks the recurrent/full-attention extras). */
-const p36_lamq_op *p36_lamq_layer_ops(uint32_t layer, uint32_t *count);
+/* The op table for one layer: the common ops, then the recurrent or
+ * full-attention extras, then the PLE ops when this layer carries them.  The
+ * entries keep their container-key templates; format them with
+ * p36_lamq_op_key().  The buffer is static and is overwritten by the next call,
+ * so copy anything that has to outlive it. */
+const p36_lamq_op *p36_lamq_layer_ops(const p36_lamq *m, uint32_t layer, uint32_t *count);
+
+/* Model-level ops: the output hyper-connection mixer and the two bucketed packs. */
+const p36_lamq_op *p36_lamq_global_ops(uint32_t *count);
+
+/* Container key for `op` on `layer`; 0 is the right layer for global ops. */
+void p36_lamq_op_key(const p36_lamq_op *op, uint32_t layer, char *dst, size_t cap);
+
+/* 0-based index of the layer carrying the PLE projections, or -1. */
+int32_t p36_lamq_ple_layer(const p36_lamq *m);
 
 /* Head/embed bucketed packs: proves the row maps cover the vocabulary exactly
  * once and that a vocab id lands in the bucket the pack declares. */

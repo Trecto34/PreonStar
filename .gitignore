@@ -49,6 +49,8 @@ TODO.md
 /tests/lamq_vk_upload
 /tests/lamq_vk_parity
 /tests/lamq_bind
+/tests/lamq_steer
+/tests/lamq_head
 /tests/test_attn_prefill_qtile2
 /tests/test_norm_rope_kv
 /tests/test_attn_fa

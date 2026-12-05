@@ -34,6 +34,7 @@ layout(set = 0, binding = 4) readonly buffer ColdScales { uint cold_scales[]; };
 layout(set = 0, binding = 5) readonly buffer Lut { float lut[]; };
 layout(set = 0, binding = 6) readonly buffer RowScale { float row_scale[]; };
 layout(set = 0, binding = 7) writeonly buffer Y { float y[]; };
+layout(set = 0, binding = 8) readonly buffer RowMap { uint row_map[]; };
 
 layout(push_constant) uniform Push {
     uint m;
@@ -47,6 +48,8 @@ layout(push_constant) uniform Push {
     uint row_scale_off; /* elements into the aux arena */
     uint has_row_scale;
     uint decode_only;   /* 1 = write the decoded row instead of a dot product */
+    uint row_map_off;   /* elements into the row map, used when scattering */
+    uint scatter;       /* 1 = y[row_map[row]] instead of y[row] */
 } pc;
 
 shared float red[256];
@@ -150,6 +153,8 @@ void main(void) {
     if (lid == 0u) {
         float v = red[0];
         if (pc.has_row_scale != 0u) v *= row_scale[pc.row_scale_off + row];
-        y[row] = v;
+        /* The LM-head buckets are stored bucket-local; the row map puts the
+         * logit back in vocabulary order so the argmax needs no gather. */
+        y[pc.scatter != 0u ? row_map[pc.row_map_off + row] : row] = v;
     }
 }

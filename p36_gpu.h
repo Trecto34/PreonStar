@@ -57,10 +57,25 @@ typedef struct {
     const p36_gpu_tensor *cold;      /* cold expert blob */
     const p36_gpu_tensor *luts;      /* shared LUT buffer */
     const p36_gpu_tensor *row_scale; /* aux arena holding the stage-4 scale */
-    uint64_t codes_off, scale_off, row_scale_off, lut_off;
+    const p36_gpu_tensor *row_map;   /* optional: output row -> destination row */
+    uint64_t codes_off, scale_off, row_scale_off, lut_off, row_map_off;
     uint32_t m, n, k, trellis, buffer_id, has_row_scale;
     uint32_t decode_row; /* 1 = write the decoded row(s) to y instead of y = Wx */
+    uint32_t scatter;    /* 1 = y[row_map[row]] = ... (vocab-ordered logits) */
 } p36_gpu_lamq_gemv_req;
+
+/* Dot product against 2-byte rows: the LM head's dense bucket is BF16, so it has
+ * no trellis to decode and no rotation to undo.  Same row addressing and the
+ * same optional scatter as the packed GEMV. */
+typedef struct {
+    const p36_gpu_tensor *x;       /* f32 [n] */
+    p36_gpu_tensor *y;             /* f32 [m] or [vocab] when scattering */
+    const p36_gpu_tensor *rows;    /* bf16/f16 row image */
+    const p36_gpu_tensor *row_map;
+    uint64_t rows_off, map_off;
+    uint32_t m, n, wide;           /* wide: 1 = BF16 rows, 0 = F16 */
+    uint32_t scatter;
+} p36_gpu_lamq_rowdot_req;
 
 typedef struct {
     const p36_gpu_tensor *x;       /* f32 [n], already block-16 rotated */
@@ -79,6 +94,7 @@ int p36_gpu_lamq_rotate(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
                         uint64_t sign_off, p36_gpu_tensor *y, uint32_t n, uint32_t rows,
                         uint32_t mode);
 int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w);
+int p36_gpu_lamq_rowdot(const p36_gpu_lamq_rowdot_req *w);
 int p36_gpu_lamq_nvfp4_gemv(const p36_gpu_lamq_nvfp4_req *w);
 /* y += B(A(x)); A [rank, n] and B [m, rank] are f32 at byte offsets in `aux`. */
 int p36_gpu_lamq_lora(const p36_gpu_tensor *x, const p36_gpu_tensor *aux, p36_gpu_tensor *y,

@@ -138,9 +138,10 @@ int main(int argc, char **argv) {
         cold += g->layer[i].cold_bytes;
         aux += g->layer[i].aux_bytes;
     }
-    printf("\nresident: %.3f GiB  (packed %.3f + cold %.3f + aux %.3f + luts %.4f + head %.3f)\n",
+    printf("\nresident: %.3f GiB  (packed %.3f + cold %.3f + aux %.3f + luts %.4f + head %.3f"
+           " + steer %.3f + scatter %.4f)\n",
            gib(g->resident_bytes), gib(packed), gib(cold), gib(aux), gib(g->lut_bytes),
-           gib(g->head_bytes));
+           gib(g->head_bytes), gib(g->steer_bytes), gib(g->head_l2v_bytes));
     printf("placement: device-local %.3f / %.3f GiB, host-cached %.3f / %.3f GiB\n",
            gib(g->device_bytes), gib(device_size), gib(g->host_bytes), gib(host_size));
     printf("counterfactual: FP16 expansion of the same weights would need %.1f GiB\n",
@@ -155,8 +156,13 @@ int main(int argc, char **argv) {
     for (uint32_t f = 0; f < 16; f++) luts += (uint64_t)m->lut_count[f] * 4;
     if (g->lut_bytes != luts)
         fail("LUT blob is %" PRIu64 " bytes, tables hold %" PRIu64, g->lut_bytes, luts);
-    if (g->resident_bytes != weights + luts + aux)
-        fail("resident accounting does not add up");
+    /* The steering tensors (widened where the graph reads f32) and the head
+     * scatter table are resident too, so they belong in the accounting. */
+    const uint64_t accounted = weights + luts + aux + g->steer_bytes + g->head_l2v_bytes +
+                               g->nv_bytes;
+    if (g->resident_bytes != accounted)
+        fail("resident accounting does not add up: %" PRIu64 " vs %" PRIu64,
+             g->resident_bytes, accounted);
     /* 2. Both heaps stay inside budget with room left for activations. */
     if (g->device_bytes > device_size || g->host_bytes > host_size)
         fail("resident set exceeds a heap");

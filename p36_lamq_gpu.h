@@ -86,6 +86,20 @@ typedef struct {
     p36_lamq_gpu_expert *expert_host;
 } p36_lamq_gpu_layer;
 
+/* One non-quantized graph tensor out of steering.safetensors, as the layer loop
+ * needs it.  The pack stores everything as BF16, but the graph reads the
+ * hyper-connection norms, the router, A_log, dt_bias, the shared-expert gate and
+ * the PLE/indexer norms as f32, so those are widened once here instead of being
+ * reinterpreted at every token. */
+typedef struct {
+    char *key;           /* container key, owned */
+    uint64_t offset;     /* bytes into the steer buffer */
+    uint64_t bytes;      /* widened length when `f32` */
+    uint32_t elems;
+    uint8_t src_dtype;   /* p36_lamq_dtype as stored */
+    uint8_t f32;         /* 1 = widened copy of a 2-byte source */
+} p36_lamq_gpu_steer;
+
 typedef struct {
     const p36_lamq *m;
     uint32_t n_layers;
@@ -95,8 +109,14 @@ typedef struct {
     p36_gpu_tensor *head;        /* head_packed.safetensors image (GPU LM head) */
     uint32_t head_row_to_bucket; /* offsets of the row maps inside the head image */
     uint32_t head_row_to_local;
-    uint64_t lut_bytes, nv_bytes, head_bytes;
-    uint64_t resident_bytes;     /* packed + cold + aux + luts + nv + head */
+    p36_gpu_tensor *head_l2v;    /* bucket-local row -> vocab id, buckets concatenated */
+    uint32_t *head_l2v_host;     /* its host copy: argmax and the wiring read it */
+    uint32_t head_l2v_base[P36_LAMQ_MAX_BUCKETS];
+    p36_gpu_tensor *steer;       /* every steering tensor the graph binds */
+    p36_lamq_gpu_steer *steer_host;
+    uint32_t n_steer, n_steer_widened;
+    uint64_t lut_bytes, nv_bytes, head_bytes, steer_bytes, head_l2v_bytes;
+    uint64_t resident_bytes;     /* packed + cold + aux + luts + nv + head + steer */
     uint64_t device_bytes, host_bytes; /* per-placement totals */
 } p36_lamq_gpu;
 
@@ -120,5 +140,20 @@ int p36_lamq_gpu_apply_linear(const p36_lamq_gpu *g, uint32_t layer, uint32_t id
  * hot and cold experts take the same path, the descriptor picks the image. */
 int p36_lamq_gpu_apply_expert(const p36_lamq_gpu *g, uint32_t layer, uint32_t expert_id,
                               uint32_t side, const p36_gpu_tensor *x, p36_gpu_tensor *y);
+
+/* A steering tensor by container key, or NULL.  `f32` says whether the graph
+ * reads the widened copy or the raw BF16 bytes. */
+const p36_lamq_gpu_steer *p36_lamq_gpu_steer_find(const p36_lamq_gpu *g, const char *key);
+
+/* logits[vocab] = row(vocab) . x over every head bucket, written in vocabulary
+ * order: the bucket row maps are inverted at upload, so the GEMV scatters
+ * straight into the caller's persistent logits buffer. */
+int p36_lamq_gpu_head_logits(const p36_lamq_gpu *g, const p36_gpu_tensor *x,
+                             p36_gpu_tensor *logits);
+
+/* Index of the vocab row whose logits came from (bucket, local); the inverse of
+ * p36_lamq_rows_locate for the head pack.  Proves the scatter table. */
+bool p36_lamq_gpu_head_local_to_vocab(const p36_lamq_gpu *g, uint32_t bucket, uint32_t local,
+                                      uint32_t *vocab);
 
 #endif

@@ -10,14 +10,16 @@ static p36_vk_kernel p36_vk_lamq_rht;
 static p36_vk_kernel p36_vk_lamq_gemv;
 static p36_vk_kernel p36_vk_lamq_nvfp4;
 static p36_vk_kernel p36_vk_lamq_lora;
+static p36_vk_kernel p36_vk_lamq_rowdot;
 static bool p36_vk_lamq_inited;
 
 static void p36_vk_lamq_init_kernels_unlocked(void) {
     if (p36_vk_lamq_inited) return;
     p36_vk_lamq_rht   = P36_VK_KERNEL("vulkan/lamq_rht.spv", 3, 16, 1u << 2);
-    p36_vk_lamq_gemv  = P36_VK_KERNEL("vulkan/lamq_gemv.spv", 8, 44, 1u << 7);
+    p36_vk_lamq_gemv  = P36_VK_KERNEL("vulkan/lamq_gemv.spv", 9, 52, 1u << 7);
     p36_vk_lamq_nvfp4 = P36_VK_KERNEL("vulkan/lamq_nvfp4_gemv.spv", 6, 28, 1u << 5);
     p36_vk_lamq_lora  = P36_VK_KERNEL("vulkan/lamq_lora.spv", 3, 20, 1u << 2);
+    p36_vk_lamq_rowdot = P36_VK_KERNEL("vulkan/lamq_rowdot.spv", 4, 24, 1u << 4);
     p36_vk_lamq_inited = true;
 }
 
@@ -27,6 +29,7 @@ static void p36_vk_lamq_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_lamq_gemv);
     p36_vk_kernel_destroy(&p36_vk_lamq_nvfp4);
     p36_vk_kernel_destroy(&p36_vk_lamq_lora);
+    p36_vk_kernel_destroy(&p36_vk_lamq_rowdot);
     p36_vk_lamq_inited = false;
 }
 
@@ -56,21 +59,48 @@ int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w) {
      * that can start mid-word. */
     if (!p36_gpu_tensor_range_ok(w->x, 0, (uint64_t)w->n * 4) ||
         !p36_gpu_tensor_range_ok(w->y, 0, (uint64_t)w->m * 4)) return 0;
+    if (w->scatter && (!w->row_map ||
+        !p36_gpu_tensor_range_ok(w->row_map, w->row_map_off, (uint64_t)w->m * 4))) return 0;
     struct {
         uint32_t m, n, k, trellis, buffer_id, codes_off, scales_off, lut_off,
-                 row_scale_off, has_row_scale, decode_only;
+                 row_scale_off, has_row_scale, decode_only, row_map_off, scatter;
     } pc = {
         w->m, w->n, w->k, w->trellis, w->buffer_id, (uint32_t)w->codes_off,
         (uint32_t)w->scale_off, (uint32_t)(w->lut_off / 4), (uint32_t)(w->row_scale_off / 4),
-        w->has_row_scale, w->decode_row,
+        w->has_row_scale, w->decode_row, (uint32_t)(w->row_map_off / 4), w->scatter,
     };
     pthread_mutex_lock(&p36_vk_mu);
     int ok = p36_vk.ready;
     if (ok) p36_vk_lamq_init_kernels_unlocked();
     if (ok) {
-        const p36_gpu_tensor *b[8] = { w->x, w->packed, w->cold, w->packed, w->cold,
-                                       w->luts, w->row_scale, w->y };
+        const p36_gpu_tensor *b[9] = { w->x, w->packed, w->cold, w->packed, w->cold,
+                                       w->luts, w->row_scale, w->y,
+                                       w->row_map ? w->row_map : w->packed };
         ok = p36_vk_run_unlocked("lamq_gemv", &p36_vk_lamq_gemv, b, &pc, sizeof(pc),
+                                 w->m, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_lamq_rowdot(const p36_gpu_lamq_rowdot_req *w) {
+    if (!w || !w->m || !w->n) return 0;
+    if (!p36_gpu_tensor_range_ok(w->x, 0, (uint64_t)w->n * 4) ||
+        !p36_gpu_tensor_range_ok(w->y, 0, (uint64_t)w->m * 4) ||
+        !p36_gpu_tensor_range_ok(w->rows, w->rows_off, (uint64_t)w->m * w->n * 2u)) return 0;
+    if (w->scatter && (!w->row_map ||
+        !p36_gpu_tensor_range_ok(w->row_map, w->map_off, (uint64_t)w->m * 4))) return 0;
+    struct {
+        uint32_t m, n, rows_off, wide, row_map_off, scatter;
+    } pc = {
+        w->m, w->n, (uint32_t)w->rows_off, w->wide, (uint32_t)(w->map_off / 4), w->scatter,
+    };
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[4] = { w->x, w->rows, w->row_map ? w->row_map : w->rows, w->y };
+        ok = p36_vk_run_unlocked("lamq_rowdot", &p36_vk_lamq_rowdot, b, &pc, sizeof(pc),
                                  w->m, 1, 1);
     }
     pthread_mutex_unlock(&p36_vk_mu);
