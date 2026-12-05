@@ -113,6 +113,7 @@ typedef struct {
     uint32_t *head_l2v_host;     /* its host copy: argmax and the wiring read it */
     uint32_t head_l2v_base[P36_LAMQ_MAX_BUCKETS];
     p36_gpu_tensor *steer;       /* every steering tensor the graph binds */
+    uint8_t *steer_map;          /* host mirror, same layout: map + offset */
     p36_lamq_gpu_steer *steer_host;
     uint32_t n_steer, n_steer_widened;
     uint64_t lut_bytes, nv_bytes, head_bytes, steer_bytes, head_l2v_bytes;
@@ -144,6 +145,13 @@ int p36_lamq_gpu_apply_expert(const p36_lamq_gpu *g, uint32_t layer, uint32_t ex
 /* A steering tensor by container key, or NULL.  `f32` says whether the graph
  * reads the widened copy or the raw BF16 bytes. */
 const p36_lamq_gpu_steer *p36_lamq_gpu_steer_find(const p36_lamq_gpu *g, const char *key);
+
+/* Host mirror of the steering buffer, byte-for-byte the same layout as the
+ * device one.  The graph's existing hyper-connection and PLE kernels take a
+ * (map, size, byte offset) triple and stage the region they are given, so the
+ * loop hands them `p36_lamq_gpu_steer_map()` plus `steer->offset` and gets the
+ * same widened weights the codec kernels read. */
+const void *p36_lamq_gpu_steer_map(const p36_lamq_gpu *g, uint64_t *bytes);
 
 /* The dispatch seam the qwen4exp loop calls instead of a GGUF tensor matmul:
  * `op` is the graph-side name from the bind table ("qkv", "hc_attn_down",

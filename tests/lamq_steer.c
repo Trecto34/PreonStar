@@ -168,6 +168,29 @@ int main(int argc, char **argv) {
     }
     free(got);
 
+    /* The host mirror has to be byte-identical to the device buffer: the loop
+     * hands the graph's hyper-connection and PLE kernels (map, size, offset)
+     * and they read this copy. */
+    uint64_t map_bytes = 0;
+    const uint8_t *map = p36_lamq_gpu_steer_map(g, &map_bytes);
+    uint32_t mirror_bad = 0;
+    if (!map || map_bytes != g->steer_bytes) {
+        fprintf(stderr, "FAIL steering host mirror is %llu bytes, device has %llu\n",
+                (unsigned long long)map_bytes, (unsigned long long)g->steer_bytes);
+        fail++;
+    } else {
+        uint8_t *dev = malloc((size_t)map_bytes ? (size_t)map_bytes : 1);
+        if (!dev || !p36_gpu_tensor_read(g->steer, 0, dev, map_bytes)) {
+            fprintf(stderr, "FAIL could not read the steering buffer back\n");
+            fail++;
+        } else if (memcmp(dev, map, (size_t)map_bytes)) {
+            for (uint64_t i = 0; i < map_bytes; i++) mirror_bad += dev[i] != map[i];
+            fprintf(stderr, "FAIL host mirror differs from the device in %u bytes\n", mirror_bad);
+            fail++;
+        }
+        free(dev);
+    }
+
     /* A key the graph will never bind must not resolve to some other tensor. */
     if (p36_lamq_gpu_steer_find(g, "model.language_model.layers.0.dt_bias_missing")) {
         fprintf(stderr, "FAIL a bogus steering key resolved\n");
@@ -181,6 +204,7 @@ int main(int argc, char **argv) {
     printf("  verified %u tensors element by element, %d reinterpret as f32 would differ\n",
            checked, reinterpreted_differ);
     printf("  largest: %s (%.2f MiB)\n", widest_key, mib(widest));
+    printf("  host mirror %.2f MiB, same layout (map + descriptor offset)\n", mib(map_bytes));
     printf("  resident totals: device %.3f GiB, host %.3f GiB, all %.3f GiB\n",
            (double)g->device_bytes / (1024.0 * 1024 * 1024),
            (double)g->host_bytes / (1024.0 * 1024 * 1024),

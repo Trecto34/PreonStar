@@ -300,7 +300,8 @@ static bool upload_steering(p36_lamq_gpu *g, uint64_t *bytes, char *err, size_t 
         goto fail;
     }
     g->steer = p36_gpu_tensor_alloc_weights(total ? total : 16u, P36_GPU_PLACE_DEVICE);
-    if (!g->steer) {
+    g->steer_map = calloc(total ? total : 1u, 1);
+    if (!g->steer || !g->steer_map) {
         gpu_fail(err, errlen, "steering upload of %llu bytes failed",
                  (unsigned long long)total);
         goto fail;
@@ -333,6 +334,7 @@ static bool upload_steering(p36_lamq_gpu *g, uint64_t *bytes, char *err, size_t 
             src = wide;
             bytes = (uint64_t)elems * 4u;
         }
+        memcpy(g->steer_map + off, src, (size_t)bytes);
         if (!p36_gpu_tensor_write(g->steer, off, src, bytes)) {
             gpu_fail(err, errlen, "%s: write of %llu bytes at %llu failed", picks[i].key,
                      (unsigned long long)bytes, (unsigned long long)off);
@@ -494,6 +496,7 @@ void p36_lamq_gpu_free(p36_lamq_gpu *g) {
     }
     for (uint32_t i = 0; i < g->n_steer; i++) free(g->steer_host[i].key);
     free(g->steer_host);
+    free(g->steer_map);
     free(g->head_l2v_host);
     p36_gpu_tensor_free(g->steer);
     p36_gpu_tensor_free(g->head_l2v);
@@ -501,6 +504,11 @@ void p36_lamq_gpu_free(p36_lamq_gpu *g) {
     p36_gpu_tensor_free(g->nv_tables);
     p36_gpu_tensor_free(g->head);
     free(g);
+}
+
+const void *p36_lamq_gpu_steer_map(const p36_lamq_gpu *g, uint64_t *bytes) {
+    if (bytes) *bytes = g ? g->steer_bytes : 0;
+    return g ? g->steer_map : NULL;
 }
 
 const p36_lamq_gpu_steer *p36_lamq_gpu_steer_find(const p36_lamq_gpu *g, const char *key) {
