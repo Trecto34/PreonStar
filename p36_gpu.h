@@ -47,6 +47,43 @@ p36_gpu_tensor *p36_gpu_tensor_alloc_weights(uint64_t bytes, int placement);
  * prove the resident set fits instead of discovering it at allocation time. */
 int p36_gpu_heap_info(uint64_t *device_bytes, uint64_t *host_bytes);
 
+/* LookAtMyQuant codec kernels.  Offsets are bytes into the tensor the comment
+ * names, so one GEMV serves dense linears and routed experts alike: the
+ * container glue fills these from the flat expert/linear tables. */
+typedef struct {
+    const p36_gpu_tensor *x;         /* f32 [n], already rotated */
+    p36_gpu_tensor *y;               /* f32 [m] */
+    const p36_gpu_tensor *packed;    /* codes and scales image */
+    const p36_gpu_tensor *cold;      /* cold expert blob */
+    const p36_gpu_tensor *luts;      /* shared LUT buffer */
+    const p36_gpu_tensor *row_scale; /* aux arena holding the stage-4 scale */
+    uint64_t codes_off, scale_off, row_scale_off, lut_off;
+    uint32_t m, n, k, trellis, buffer_id, has_row_scale;
+    uint32_t decode_row; /* 1 = write the decoded row(s) to y instead of y = Wx */
+} p36_gpu_lamq_gemv_req;
+
+typedef struct {
+    const p36_gpu_tensor *x;       /* f32 [n], already block-16 rotated */
+    p36_gpu_tensor *y;             /* f32 [m] */
+    const p36_gpu_tensor *packed;  /* nibbles and block scales */
+    const p36_gpu_tensor *tables;  /* 16 E2M1 then 256 E4M3 floats */
+    const p36_gpu_tensor *row_scale;
+    uint64_t codes_off, block_scales_off, row_scale_off;
+    uint32_t m, n, has_row_scale;
+    float outer;
+} p36_gpu_lamq_nvfp4_req;
+
+enum { P36_GPU_LAMQ_ROT_IN = 0, P36_GPU_LAMQ_ROT_OUT = 1, P36_GPU_LAMQ_ROT_BLOCK16 = 2 };
+
+int p36_gpu_lamq_rotate(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
+                        uint64_t sign_off, p36_gpu_tensor *y, uint32_t n, uint32_t rows,
+                        uint32_t mode);
+int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w);
+int p36_gpu_lamq_nvfp4_gemv(const p36_gpu_lamq_nvfp4_req *w);
+/* y += B(A(x)); A [rank, n] and B [m, rank] are f32 at byte offsets in `aux`. */
+int p36_gpu_lamq_lora(const p36_gpu_tensor *x, const p36_gpu_tensor *aux, p36_gpu_tensor *y,
+                      uint32_t m, uint32_t n, uint32_t rank, uint64_t a_off, uint64_t b_off);
+
 void p36_gpu_tensor_free(p36_gpu_tensor *tensor);
 uint64_t p36_gpu_tensor_bytes(const p36_gpu_tensor *tensor);
 void *p36_gpu_tensor_contents(p36_gpu_tensor *tensor);

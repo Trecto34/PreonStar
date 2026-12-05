@@ -1,0 +1,55 @@
+#version 460
+
+/* LookAtMyQuant stage-4 LoRA: y += B(A(x)), with A [rank, n] and B [m, rank]
+ * held as f32 in the layer's aux arena.  The reference applies it to the
+ * *unrotated* input and after the row scale, which the caller has already done
+ * (the row scale rides in the GEMV).
+ *
+ * One workgroup: reduce n -> rank in shared memory, then scatter rank -> m.
+ * At decode shapes (rank 16, m <= 8192) this is a few thousand MACs per thread.
+ *
+ * Dispatch: (1, 1, 1), 256 threads.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(set = 0, binding = 1) readonly buffer Arena { float arena[]; };
+layout(set = 0, binding = 2) writeonly buffer Y { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint m;
+    uint n;
+    uint rank;   /* <= 32 */
+    uint a_off;  /* elements into the arena */
+    uint b_off;
+} pc;
+
+shared float dx[32];
+shared float red[256];
+
+void main(void) {
+    const uint lid = gl_LocalInvocationID.x;
+    const uint rank = pc.rank;
+
+    for (uint r = 0u; r < rank; r++) {
+        float acc = 0.0;
+        const uint arow = pc.a_off + r * pc.n;
+        for (uint i = lid; i < pc.n; i += 256u) acc += x[i] * arena[arow + i];
+        red[lid] = acc;
+        barrier();
+        for (uint s = 128u; s > 0u; s >>= 1u) {
+            if (lid < s) red[lid] += red[lid + s];
+            barrier();
+        }
+        if (lid == 0u) dx[r] = red[0];
+        barrier();
+    }
+
+    for (uint i = lid; i < pc.m; i += 256u) {
+        const uint brow = pc.b_off + i * rank;
+        float acc = 0.0;
+        for (uint r = 0u; r < rank; r++) acc += dx[r] * arena[brow + r];
+        y[i] += acc;
+    }
+}

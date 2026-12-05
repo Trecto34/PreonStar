@@ -1,0 +1,125 @@
+/* LookAtMyQuant codec kernels: rotations, packed GEMV, nvfp4r GEMV, LoRA.
+ *
+ * The kernels decode the resident container bytes; they never see a
+ * dequantized matrix.  Dispatch wrappers here are deliberately shape-agnostic
+ * (they take byte offsets), so the container glue in p36_lamq_gpu.c decides
+ * which descriptor field becomes which offset.
+ */
+
+static p36_vk_kernel p36_vk_lamq_rht;
+static p36_vk_kernel p36_vk_lamq_gemv;
+static p36_vk_kernel p36_vk_lamq_nvfp4;
+static p36_vk_kernel p36_vk_lamq_lora;
+static bool p36_vk_lamq_inited;
+
+static void p36_vk_lamq_init_kernels_unlocked(void) {
+    if (p36_vk_lamq_inited) return;
+    p36_vk_lamq_rht   = P36_VK_KERNEL("vulkan/lamq_rht.spv", 3, 16, 1u << 2);
+    p36_vk_lamq_gemv  = P36_VK_KERNEL("vulkan/lamq_gemv.spv", 8, 44, 1u << 7);
+    p36_vk_lamq_nvfp4 = P36_VK_KERNEL("vulkan/lamq_nvfp4_gemv.spv", 6, 28, 1u << 5);
+    p36_vk_lamq_lora  = P36_VK_KERNEL("vulkan/lamq_lora.spv", 3, 20, 1u << 2);
+    p36_vk_lamq_inited = true;
+}
+
+static void p36_vk_lamq_cleanup_unlocked(void) {
+    if (!p36_vk_lamq_inited) return;
+    p36_vk_kernel_destroy(&p36_vk_lamq_rht);
+    p36_vk_kernel_destroy(&p36_vk_lamq_gemv);
+    p36_vk_kernel_destroy(&p36_vk_lamq_nvfp4);
+    p36_vk_kernel_destroy(&p36_vk_lamq_lora);
+    p36_vk_lamq_inited = false;
+}
+
+/* One rotation over rows of `n`: see lamq_rht.comp for the modes. */
+int p36_gpu_lamq_rotate(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
+                        uint64_t sign_off, p36_gpu_tensor *y, uint32_t n, uint32_t rows,
+                        uint32_t mode) {
+    if (!n || !rows || (n & (n - 1)) || n > 8192u) return 0;
+    if (!p36_gpu_tensor_range_ok(x, 0, (uint64_t)n * rows * 4) ||
+        !p36_gpu_tensor_range_ok(y, 0, (uint64_t)n * rows * 4) || !signs) return 0;
+    struct { uint32_t n, rows, sign_off, mode; } pc = { n, rows, (uint32_t)sign_off, mode };
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[3] = { x, signs, y };
+        ok = p36_vk_run_unlocked("lamq_rht", &p36_vk_lamq_rht, b, &pc, sizeof(pc), rows, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w) {
+    if (!w || !w->m || !w->n) return 0;
+    /* No alignment requirement on the caller: the shader addresses rows by
+     * absolute bit position, because the LM-head pack stores rows as U8 arrays
+     * that can start mid-word. */
+    if (!p36_gpu_tensor_range_ok(w->x, 0, (uint64_t)w->n * 4) ||
+        !p36_gpu_tensor_range_ok(w->y, 0, (uint64_t)w->m * 4)) return 0;
+    struct {
+        uint32_t m, n, k, trellis, buffer_id, codes_off, scales_off, lut_off,
+                 row_scale_off, has_row_scale, decode_only;
+    } pc = {
+        w->m, w->n, w->k, w->trellis, w->buffer_id, (uint32_t)w->codes_off,
+        (uint32_t)w->scale_off, (uint32_t)(w->lut_off / 4), (uint32_t)(w->row_scale_off / 4),
+        w->has_row_scale, w->decode_row,
+    };
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[8] = { w->x, w->packed, w->cold, w->packed, w->cold,
+                                       w->luts, w->row_scale, w->y };
+        ok = p36_vk_run_unlocked("lamq_gemv", &p36_vk_lamq_gemv, b, &pc, sizeof(pc),
+                                 w->m, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_lamq_nvfp4_gemv(const p36_gpu_lamq_nvfp4_req *w) {
+    if (!w || !w->m || !w->n || (w->n & 15u)) return 0;
+    if (w->codes_off & 3u || w->block_scales_off & 3u) return 0;
+    if (!p36_gpu_tensor_range_ok(w->x, 0, (uint64_t)w->n * 4) ||
+        !p36_gpu_tensor_range_ok(w->y, 0, (uint64_t)w->m * 4)) return 0;
+    struct {
+        uint32_t m, n, codes_off, block_scales_off, row_scale_off, has_row_scale;
+        float outer;
+    } pc = {
+        w->m, w->n, (uint32_t)w->codes_off, (uint32_t)w->block_scales_off,
+        (uint32_t)(w->row_scale_off / 4), w->has_row_scale, w->outer,
+    };
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[6] = { w->x, w->packed, w->packed, w->tables,
+                                       w->row_scale, w->y };
+        ok = p36_vk_run_unlocked("lamq_nvfp4_gemv", &p36_vk_lamq_nvfp4, b, &pc, sizeof(pc),
+                                 w->m, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_lamq_lora(const p36_gpu_tensor *x, const p36_gpu_tensor *aux, p36_gpu_tensor *y,
+                      uint32_t m, uint32_t n, uint32_t rank,
+                      uint64_t a_off, uint64_t b_off) {
+    if (!m || !n || !rank || rank > 32u) return 0;
+    if (!p36_gpu_tensor_range_ok(x, 0, (uint64_t)n * 4) ||
+        !p36_gpu_tensor_range_ok(y, 0, (uint64_t)m * 4) ||
+        !p36_gpu_tensor_range_ok(aux, b_off, (uint64_t)m * rank * 4) ||
+        !p36_gpu_tensor_range_ok(aux, a_off, (uint64_t)rank * n * 4)) return 0;
+    struct { uint32_t m, n, rank, a_off, b_off; } pc = {
+        m, n, rank, (uint32_t)(a_off / 4), (uint32_t)(b_off / 4),
+    };
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[3] = { x, aux, y };
+        ok = p36_vk_run_unlocked("lamq_lora", &p36_vk_lamq_lora, b, &pc, sizeof(pc), 1, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}

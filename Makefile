@@ -38,6 +38,10 @@ VULKAN_CFLAGS ?=
 LDLIBS ?= -lm -pthread
 GPU_LDLIBS := $(LDLIBS) -ldl -lvulkan
 VULKAN_SHADERS := \
+	vulkan/lamq_rht.spv \
+	vulkan/lamq_gemv.spv \
+	vulkan/lamq_nvfp4_gemv.spv \
+	vulkan/lamq_lora.spv \
 	vulkan/gdn_front.spv \
 	vulkan/matmul_f16.spv \
 	vulkan/matmul_bf16.spv \
@@ -1060,6 +1064,11 @@ tests/lamq_forward: tests/lamq_forward.c $(LAMQ_REF)
 # residency checked against the on-disk size and per-heap budgets.
 tests/lamq_vk_upload: tests/lamq_vk_upload.c p36_lamq.c p36_lamq_gpu.c p36_lamq.h p36_lamq_gpu.h p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ tests/lamq_vk_upload.c p36_lamq.c p36_lamq_gpu.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
+
+# Step-2 gate: the LAMQ codec kernels replayed against the host oracle on the
+# same cases tests/lamq_forward.py generates.
+tests/lamq_vk_parity: tests/lamq_vk_parity.c p36_lamq.c p36_lamq_gpu.c p36_lamq_ref.c p36_lamq.h p36_lamq_gpu.h p36_lamq_ref.h p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
+	$(CC) $(GPU_CFLAGS) -o $@ tests/lamq_vk_parity.c p36_lamq.c p36_lamq_gpu.c p36_lamq_ref.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
 # Qwen4 greedy parity probe against the llama.cpp reference (tests/qwen4_parity.py).
 tests/qwen4_parity: tests/qwen4_parity.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)

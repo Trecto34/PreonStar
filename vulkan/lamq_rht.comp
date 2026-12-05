@@ -1,0 +1,94 @@
+#version 460
+
+/* LookAtMyQuant rotations (rht_in / rht_out) and the nvfp4r block-16 rotation.
+ *
+ * rht_in(x)  = FWHT(x * s_in)          -- sign flip, then Walsh-Hadamard
+ * rht_out(y) = FWHT(y) * s_out         -- Walsh-Hadamard, then sign flip
+ * block16(x) = per 16-element block: FWHT(x * s_blk), i.e. x_blk @ (H_16/4).T
+ *
+ * The FWHT is the factored Sylvester transform (log2(n) butterfly stages) run
+ * in shared memory, normalised by 1/sqrt(n) exactly like the host reference, so
+ * a row of up to 8192 elements needs 32 KB of LDS.
+ *
+ * Dispatch: (rows, 1, 1), 256 threads; workgroup x handles one row.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer X { float x[]; };
+/* Sign arrays are int8 +/-1; 0x01 and 0xFF both read correctly as `== 1`. */
+layout(set = 0, binding = 1) readonly buffer Signs { uint s[]; };
+layout(set = 0, binding = 2) writeonly buffer Y { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint n;         /* row width, power of two */
+    uint rows;
+    uint sign_off;  /* byte offset into the sign buffer */
+    uint mode;      /* 0 rht_in, 1 rht_out, 2 nvfp4r block-16 */
+} pc;
+
+shared float buf[8192];
+
+/* Sign bytes are int8 +/-1 packed back to back; read them byte-wise because
+ * expert sign rows sit at arbitrary offsets inside the aux block. */
+float sign_at(uint byte_off) {
+    uint byte = (s[byte_off >> 2] >> ((byte_off & 3u) << 3)) & 0xFFu;
+    return byte == 1u ? 1.0 : -1.0;
+}
+
+void main(void) {
+    const uint row = gl_WorkGroupID.x;
+    const uint lid = gl_LocalInvocationID.x;
+    const uint n = pc.n;
+    if (row >= pc.rows || n > 8192u) return;
+    const uint base = row * n;
+    const uint soff = pc.sign_off;   /* byte offset: sign blocks are not 4-aligned */
+    const float inv = 1.0 / sqrt(float(n));
+
+    for (uint i = lid; i < n; i += 256u) {
+        float v = x[base + i];
+        if (pc.mode == 0u) {
+            v *= sign_at(soff + i);
+        } else if (pc.mode == 2u) {
+            v *= sign_at(soff + (i & 15u));
+        }
+        buf[i] = v;
+    }
+    barrier();
+
+    if (pc.mode == 2u) {
+        /* Block-local 16-point transform in the host's stage order; the 0.25
+         * factor is the normalisation of H_16, and no cross-block mixing. */
+        for (uint b = 0; b < n; b += 16u) {
+            for (uint h = 1u; h < 16u; h <<= 1u) {
+                for (uint p = lid; p < 8u; p += 256u) {
+                    uint blk = p / h, off = p % h;
+                    uint i = b + blk * 2u * h + off;
+                    float a = buf[i], c = buf[i + h];
+                    buf[i] = a + c;
+                    buf[i + h] = a - c;
+                }
+                barrier();
+            }
+        }
+        for (uint i = lid; i < n; i += 256u) y[base + i] = buf[i] * 0.25;
+        return;
+    }
+
+    for (uint h = 1u; h < n; h <<= 1u) {
+        for (uint p = lid; p < (n >> 1); p += 256u) {
+            uint blk = p / h, off = p % h;
+            uint i = blk * 2u * h + off;
+            float a = buf[i], c = buf[i + h];
+            buf[i] = a + c;
+            buf[i + h] = a - c;
+        }
+        barrier();
+    }
+
+    for (uint i = lid; i < n; i += 256u) {
+        float v = buf[i] * inv;
+        if (pc.mode == 1u) v *= sign_at(soff + i);
+        y[base + i] = v;
+    }
+}

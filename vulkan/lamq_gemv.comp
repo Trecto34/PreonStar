@@ -1,0 +1,155 @@
+#version 460
+
+/* LookAtMyQuant packed decode: y = W @ x (or, with decode_only, the decoded
+ * row itself) for one quantized matrix, reading the resident container bytes.
+ *
+ *   rtr1..4:  12-bit trellis state per weight, sliding window at bit position
+ *             (n-1-i)*k; the low k bits index the 4096-entry table.
+ *   lm4/5/6/8: indices of 4/5/6/8 bits: low nibble first for lm4, three bytes
+ *             per four weights for lm6, 5-bit sliding window for lm5.
+ *
+ * Rows are addressed as an absolute bit position inside the binding, not as a
+ * row start plus a word offset.  That matters: the LM-head pack stores its rows
+ * as U8 arrays, so a row can begin two bytes into a word (b1.codes sits at
+ * offset 0x...a6).  Byte reads go through bit extraction for the same reason.
+ *
+ * Every sliding window that would run past the end of its row reads zero for
+ * the second word, which is what the host reference does -- otherwise weight 0
+ * would pick up the next row's low bits.
+ *
+ * One workgroup per output row; the row's f16 scale multiplies the row and the
+ * optional stage-4 row scale is applied last, matching the reference order
+ * (row scale, then LoRA in its own dispatch).
+ *
+ * Dispatch: (m, 1, 1), 256 threads.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(set = 0, binding = 1) readonly buffer PackedCodes { uint packed_words[]; };
+layout(set = 0, binding = 2) readonly buffer ColdCodes { uint cold_words[]; };
+layout(set = 0, binding = 3) readonly buffer PackedScales { uint packed_scales[]; };
+layout(set = 0, binding = 4) readonly buffer ColdScales { uint cold_scales[]; };
+layout(set = 0, binding = 5) readonly buffer Lut { float lut[]; };
+layout(set = 0, binding = 6) readonly buffer RowScale { float row_scale[]; };
+layout(set = 0, binding = 7) writeonly buffer Y { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint m;
+    uint n;
+    uint k;             /* trellis state bits, or lm index bits */
+    uint trellis;       /* 1 = rtr*, 0 = lm* */
+    uint buffer_id;     /* 0 packed image, 1 cold blob */
+    uint codes_off;     /* bytes into the chosen image */
+    uint scales_off;    /* bytes into the chosen image */
+    uint lut_off;       /* elements into the shared LUT buffer */
+    uint row_scale_off; /* elements into the aux arena */
+    uint has_row_scale;
+    uint decode_only;   /* 1 = write the decoded row instead of a dot product */
+} pc;
+
+shared float red[256];
+
+/* Per-row addressing state, filled once per workgroup. */
+uint g_word0;      /* first word-aligned word of the row */
+uint g_align_bits; /* how far into that word the row starts */
+uint g_row_words;  /* words the row spans, from g_word0 */
+
+uint word_raw(uint wi) { return pc.buffer_id == 0u ? packed_words[wi] : cold_words[wi]; }
+float f16_to_f32(uint h) {
+    uint sign = (h & 0x8000u) << 16;
+    uint e = (h >> 10) & 0x1Fu;
+    uint m = h & 0x3FFu;
+    if (e == 0u) {
+        if (m == 0u) return uintBitsToFloat(sign);
+        uint ex = 113u;
+        while ((m & 0x400u) == 0u) { m <<= 1; ex--; }
+        m &= 0x3FFu;
+        return uintBitsToFloat(sign | (ex << 23) | (m << 13));
+    }
+    if (e == 31u) return uintBitsToFloat(sign | 0x7F800000u | (m << 13));
+    return uintBitsToFloat(sign | ((e + 112u) << 23) | (m << 13));
+}
+
+/* Byte at an absolute offset in the chosen image. */
+uint u8_at(uint byte_abs) {
+    uint w = word_raw(byte_abs >> 2);
+    uint sh = (byte_abs & 3u) << 3;
+    if (sh == 0u) return w & 0xFFu;
+    uint w1 = word_raw((byte_abs >> 2) + 1u);
+    return ((w >> sh) | (w1 << (32u - sh))) & 0xFFu;
+}
+
+/* Up to 32 bits at `bit_pos`, counted from the start of the row's bitstream. */
+uint bits_at(uint bit_pos) {
+    uint pos = bit_pos + g_align_bits;
+    uint wi = g_word0 + (pos >> 5u);
+    uint off = pos & 31u;
+    uint w0 = word_raw(wi);
+    uint w1 = ((pos >> 5u) + 1u < g_row_words) ? word_raw(wi + 1u) : 0u;
+    uint lo = off == 0u ? w0 : (w0 >> off);
+    uint hi = off == 0u ? 0u : (w1 << (32u - off));
+    return lo | hi;
+}
+
+uint u16_at(uint byte_abs) { return u8_at(byte_abs) | (u8_at(byte_abs + 1u) << 8); }
+
+void main(void) {
+    const uint row = gl_WorkGroupID.x;
+    const uint lid = gl_LocalInvocationID.x;
+    const uint n = pc.n;
+    const uint k = pc.k;
+    if (row >= pc.m) return;
+
+    const uint nw = (n * k) / 32u;                 /* words per row */
+    const uint row_bytes = nw * 4u;
+    const uint codes_base = pc.codes_off + row * row_bytes;
+    g_word0 = codes_base >> 2u;
+    g_align_bits = (codes_base & 3u) * 8u;
+    g_row_words = (row_bytes * 8u + g_align_bits + 31u) >> 5u;
+    const float row_sc = f16_to_f32(u16_at(pc.scales_off + row * 2u));
+
+    /* Row decode (LM-head / embedding rows): same unpacking, no reduction. */
+    if (pc.decode_only != 0u) {
+        for (uint i = lid; i < n; i += 256u) {
+            uint idx;
+            if (pc.trellis != 0u) idx = bits_at((n - 1u - i) * k) & 4095u;
+            else if (k == 8u) idx = u8_at(codes_base + i);
+            else if (k == 4u) idx = (u8_at(codes_base + (i >> 1)) >> ((i & 1u) << 2)) & 15u;
+            else if (k == 6u) {
+                uint at = codes_base + 3u * (i >> 2);
+                uint v = u8_at(at) | (u8_at(at + 1u) << 8) | (u8_at(at + 2u) << 16);
+                idx = (v >> (6u * (i & 3u))) & 63u;
+            } else idx = bits_at(i * 5u) & 31u;
+            y[row * n + i] = lut[pc.lut_off + idx] * row_sc;
+        }
+        return;
+    }
+
+    float acc = 0.0;
+    for (uint i = lid; i < n; i += 256u) {
+        uint idx;
+        if (pc.trellis != 0u) idx = bits_at((n - 1u - i) * k) & 4095u;
+        else if (k == 8u) idx = u8_at(codes_base + i);
+        else if (k == 4u) idx = (u8_at(codes_base + (i >> 1)) >> ((i & 1u) << 2)) & 15u;
+        else if (k == 6u) {
+            uint at = codes_base + 3u * (i >> 2);
+            uint v = u8_at(at) | (u8_at(at + 1u) << 8) | (u8_at(at + 2u) << 16);
+            idx = (v >> (6u * (i & 3u))) & 63u;
+        } else idx = bits_at(i * 5u) & 31u;
+        acc += x[i] * lut[pc.lut_off + idx] * row_sc;
+    }
+
+    red[lid] = acc;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s) red[lid] += red[lid + s];
+        barrier();
+    }
+    if (lid == 0u) {
+        float v = red[0];
+        if (pc.has_row_scale != 0u) v *= row_scale[pc.row_scale_off + row];
+        y[row] = v;
+    }
+}

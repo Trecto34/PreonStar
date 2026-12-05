@@ -1,0 +1,67 @@
+#version 460
+
+/* LookAtMyQuant nvfp4r GEMV: 4-bit E2M1 weights under one E4M3 block scale per
+ * 16 weights and a single f32 outer scale, decoded from the resident image.
+ * The input has already been rotated by the block-16 Hadamard (lamq_rht mode 2).
+ *
+ * Dispatch: (m, 1, 1), 256 threads.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(set = 0, binding = 1) readonly buffer Codes { uint words[]; };
+layout(set = 0, binding = 2) readonly buffer BlockScales { uint bs_words[]; };
+layout(set = 0, binding = 3) readonly buffer Tables { float tables[]; }; /* 16 E2M1 then 256 E4M3 */
+layout(set = 0, binding = 4) readonly buffer RowScale { float row_scale[]; };
+layout(set = 0, binding = 5) writeonly buffer Y { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint m;
+    uint n;
+    uint codes_off;      /* bytes, 4-byte aligned */
+    uint block_scales_off;
+    uint row_scale_off;  /* elements into the aux arena */
+    uint has_row_scale;
+    float outer;
+} pc;
+
+shared float red[256];
+
+uint u8_at(uint byte_abs) {
+    uint w = words[byte_abs >> 2];
+    uint sh = (byte_abs & 3u) << 3;
+    if (sh == 0u) return w & 0xFFu;
+    uint w1 = words[(byte_abs >> 2) + 1u];
+    return ((w >> sh) | (w1 << (32u - sh))) & 0xFFu;
+}
+
+void main(void) {
+    const uint row = gl_WorkGroupID.x;
+    const uint lid = gl_LocalInvocationID.x;
+    const uint n = pc.n;
+    if (row >= pc.m) return;
+
+    const uint codes_base = pc.codes_off + row * (n / 2u);       /* one nibble per weight */
+    const uint bs_base = pc.block_scales_off + row * (n / 16u);  /* one byte per 16 weights */
+
+    float acc = 0.0;
+    for (uint i = lid; i < n; i += 256u) {
+        uint nib = u8_at(codes_base + (i >> 1));
+        float w = tables[(nib >> ((i & 1u) << 2)) & 15u];
+        float bs = tables[16u + u8_at(bs_base + (i >> 4))];
+        acc += x[i] * w * bs;
+    }
+
+    red[lid] = acc;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s) red[lid] += red[lid + s];
+        barrier();
+    }
+    if (lid == 0u) {
+        float v = red[0] * pc.outer;
+        if (pc.has_row_scale != 0u) v *= row_scale[pc.row_scale_off + row];
+        y[row] = v;
+    }
+}
