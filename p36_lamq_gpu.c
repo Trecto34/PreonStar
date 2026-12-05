@@ -227,6 +227,25 @@ typedef struct {
     uint8_t f32;
 } steer_pick;
 
+/* Qwen4 RMSNorm weights apply as x * (1 + w): the reference model.py computes
+ * `out * (1.0 + weight)` for these keys.  The container stores the raw w (the
+ * indexer q_layernorm is stored down to -1.0, which 1 + w would zero), and the
+ * GGUF path folded the +1 in at convert time.  Gated linear_attn.norm is plain
+ * w (reference qwen4_rms_norm_gated), so it is deliberately not listed. */
+static bool norm_is_one_plus(const char *key) {
+    static const char *const suffix[] = {
+        ".hc_norm.weight", ".ple.norm_key.weight", ".ple.norm_query.weight",
+        ".ple.norm_conv.weight", ".self_attn.q_norm.weight", ".self_attn.k_norm.weight",
+        ".self_attn.indexer.q_layernorm.weight", ".self_attn.indexer.k_layernorm.weight",
+    };
+    const size_t klen = strlen(key);
+    for (size_t i = 0; i < sizeof(suffix) / sizeof(suffix[0]); i++) {
+        const size_t slen = strlen(suffix[i]);
+        if (klen >= slen && strcmp(key + klen - slen, suffix[i]) == 0) return true;
+    }
+    return false;
+}
+
 static bool steer_add(const p36_lamq *m, const p36_lamq_op *op, uint32_t layer,
                       steer_pick *picks, uint32_t *n_picks, uint32_t cap,
                       char *err, size_t errlen) {
@@ -236,6 +255,10 @@ static bool steer_add(const p36_lamq *m, const p36_lamq_op *op, uint32_t layer,
     const p36_lamq_tensor *t = p36_lamq_steering_find(m, key);
     if (!t) return gpu_fail(err, errlen, "L%02u %s: steering %s missing", layer, op->op, key);
     const bool want_f32 = op->from == P36_LAMQ_FROM_STEER_F32;
+    /* The +1 is folded into the f32 copy, so a norm bound as raw bf16 would
+     * silently skip it. Refuse rather than run with the wrong convention. */
+    if (norm_is_one_plus(key) && !want_f32)
+        return gpu_fail(err, errlen, "L%02u %s: 1+w norm %s is bound as bf16", layer, op->op, key);
     for (uint32_t i = 0; i < *n_picks; i++) {
         if (picks[i].t != t) continue;
         /* Same tensor read both ways: the widened copy serves both. */
@@ -314,7 +337,9 @@ static bool upload_steering(p36_lamq_gpu *g, uint64_t *bytes, char *err, size_t 
         const p36_lamq_tensor *t = picks[i].t;
         const uint32_t esz = p36_lamq_dtype_size(t->dtype);
         const uint32_t elems = (uint32_t)(t->nbytes / esz);
-        const bool widen = picks[i].f32 && t->dtype != P36_LAMQ_DT_F32;
+        const bool plus_one = norm_is_one_plus(picks[i].key);
+        /* An f32 norm still takes the widen path so the +1 lands in the copy. */
+        const bool widen = picks[i].f32 && (t->dtype != P36_LAMQ_DT_F32 || plus_one);
         if (widen && elems > widest) {
             float *grown = realloc(wide, (size_t)elems * sizeof(float));
             if (!grown) {
@@ -327,10 +352,16 @@ static bool upload_steering(p36_lamq_gpu *g, uint64_t *bytes, char *err, size_t 
         const void *src = t->data;
         uint64_t bytes = t->nbytes;
         if (widen) {
-            const uint16_t *h = (const uint16_t *)t->data;
-            for (uint32_t j = 0; j < elems; j++)
-                wide[j] = t->dtype == P36_LAMQ_DT_BF16 ? bf16_bits_to_f32(h[j])
-                                                       : f16_bits_to_f32(h[j]);
+            if (t->dtype == P36_LAMQ_DT_F32) {
+                memcpy(wide, t->data, (size_t)elems * sizeof(float));
+            } else {
+                const uint16_t *h = (const uint16_t *)t->data;
+                for (uint32_t j = 0; j < elems; j++)
+                    wide[j] = t->dtype == P36_LAMQ_DT_BF16 ? bf16_bits_to_f32(h[j])
+                                                           : f16_bits_to_f32(h[j]);
+            }
+            if (plus_one)
+                for (uint32_t j = 0; j < elems; j++) wide[j] += 1.0f;
             src = wide;
             bytes = (uint64_t)elems * 4u;
         }

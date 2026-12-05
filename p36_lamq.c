@@ -1192,7 +1192,8 @@ bool p36_lamq_config_load(p36_lamq_config *cfg, const char *dir, char *err, size
     const jv *sec = jget(rp, "mrope_section");
     for (uint32_t i = 0; sec && i < 3 && i < sec->n; i++)
         cfg->mrope_section[i] = (uint32_t)jint(jat(sec, i));
-    cfg->norm_topk_prob = jget(tc, "norm_topk_prob") && jget(tc, "norm_topk_prob")->b;
+    /* The reference defaults this to True when the key is absent (codec.py). */
+    cfg->norm_topk_prob = jget(tc, "norm_topk_prob") ? jget(tc, "norm_topk_prob")->b : true;
     cfg->tie_word_embeddings = jget(tc, "tie_word_embeddings") && jget(tc, "tie_word_embeddings")->b;
     const jv *pl = jget(tc, "ple_layer_ids");
     if (pl && pl->n) {

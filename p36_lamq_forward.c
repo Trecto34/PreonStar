@@ -151,7 +151,9 @@ static bool host_weight(const p36_lamq_session *s, const char *key, host_w *w,
         return fail(err, errlen, "%s outside the steering buffer", key);
     w->data = map + st->offset;
     w->bytes = st->bytes;
-    w->dtype = t->dtype;
+    /* A widened entry holds f32 bytes; reporting the pack's bf16 here made
+     * host_matvec read every other half-word (router and output mixer). */
+    w->dtype = st->f32 ? P36_LAMQ_DT_F32 : t->dtype;
     w->rows = t->ndim >= 1 ? t->shape[0] : 0;
     w->cols = t->ndim >= 2 ? t->shape[1] : 0;
     /* A 1-D weight is a single output row. */
@@ -337,7 +339,7 @@ static bool gdn_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
                                         (uint64_t)2u * Q4_DT_RANK * 4u, 0,
                                         (uint64_t)Q4_DT_RANK * 4u, Q4_DT_RANK, 1))
         return fail(err, errlen, "L%02u delta gates failed", layer);
-    if (!p36_gpu_delta_qkv_l2_norm_tensor(s->q, s->k, s->v, s->conv, Q4_DT_RANK, Q4_GROUP,
+    if (!p36_gpu_delta_qkv_l2_norm_interleaved_tensor(s->q, s->k, s->v, s->conv, Q4_DT_RANK, Q4_GROUP,
                                           Q4_STATE, Q4_CONV_DIM, 1, Q4_EPS))
         return fail(err, errlen, "L%02u delta qkv norm failed", layer);
     if (!p36_gpu_delta_net_decode_tensor(s->gdn_state[layer], s->q, s->k, s->v, s->gb,
@@ -416,12 +418,18 @@ static bool ple_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
     const uint32_t per_gram = Q4_PLE_HEADS / (Q4_PLE_NGRAM - 1u);
     float emb[(Q4_PLE_HEADS) * (Q4_PLE_DIM)];
     for (uint32_t n = 2; n <= Q4_PLE_NGRAM; n++) {
-        uint64_t mixed = ctx[0] * (uint64_t)s->ple_mult[0];
+        /* Signed 64-bit like the reference (torch/numpy int64): the XOR can go
+         * negative, and the modulo must then land in [0, vocab), not wrap as
+         * unsigned. Multiply and XOR wrap the same in both views. */
+        uint64_t hm = ctx[0] * (uint64_t)s->ple_mult[0];
         for (uint32_t j = 1; j < n; j++)
-            mixed ^= ctx[j] * (uint64_t)s->ple_mult[j];
+            hm ^= ctx[j] * (uint64_t)s->ple_mult[j];
+        const int64_t mixed = (int64_t)hm;
         for (uint32_t gg = 0; gg < per_gram; gg++) {
             const uint32_t h = (n - 2u) * per_gram + gg;
-            const uint64_t row = mixed % (uint64_t)s->ple_vocab[h] + (uint64_t)s->ple_off[h];
+            int64_t r = mixed % (int64_t)s->ple_vocab[h];
+            if (r < 0) r += (int64_t)s->ple_vocab[h];
+            const uint64_t row = (uint64_t)r + (uint64_t)s->ple_off[h];
             /* pread from NVMe + decode + rotate: the 6.25 GiB table for one
              * token's 16 rows. */
             if (!p36_lamq_ref_ple_row(s->m, row, s->ple_raw, 1u << 16,
@@ -954,7 +962,6 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
         return fail(err, errlen, "logit read failed");
     p36_gpu_synchronize();
     s->stats.stage_ms[P36_LAMQ_STAGE_HEAD] += now_ms() - t0;
-
     /* History for the PLE hashes: current id first, then the two before it. */
     s->hist[2] = s->hist[1];
     s->hist[1] = s->hist[0];
