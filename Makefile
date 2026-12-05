@@ -1087,6 +1087,11 @@ tests/lamq_vk_parity: tests/lamq_vk_parity.c $(LAMQ_GPU_DEPS) p36_ssd.o p36_prom
 tests/lamq_head: tests/lamq_head.c $(LAMQ_GPU_DEPS) p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ tests/lamq_head.c p36_lamq.c p36_lamq_model.c p36_lamq_ref.c p36_lamq_gpu.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
+# Step-3 gate, part 4: every dense linear of a layer, dispatched by graph op name
+# the way the layer loop will call it.
+tests/lamq_layer: tests/lamq_layer.c $(LAMQ_GPU_DEPS) p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
+	$(CC) $(GPU_CFLAGS) -o $@ tests/lamq_layer.c p36_lamq.c p36_lamq_model.c p36_lamq_ref.c p36_lamq_gpu.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
+
 # Qwen4 greedy parity probe against the llama.cpp reference (tests/qwen4_parity.py).
 tests/qwen4_parity: tests/qwen4_parity.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/qwen4_parity.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)

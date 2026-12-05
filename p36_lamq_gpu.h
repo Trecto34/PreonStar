@@ -145,6 +145,18 @@ int p36_lamq_gpu_apply_expert(const p36_lamq_gpu *g, uint32_t layer, uint32_t ex
  * reads the widened copy or the raw BF16 bytes. */
 const p36_lamq_gpu_steer *p36_lamq_gpu_steer_find(const p36_lamq_gpu *g, const char *key);
 
+/* The dispatch seam the qwen4exp loop calls instead of a GGUF tensor matmul:
+ * `op` is the graph-side name from the bind table ("qkv", "hc_attn_down",
+ * "shared_gate", ...) and the container resolves it, so the loop never has to
+ * know container sub-names or which heap a tensor landed on.
+ *
+ *   1  applied: y = op(x) through the codec kernels (packed linear)
+ *   0  the op is a steering tensor, not a matmul: read it with
+ *      p36_lamq_gpu_steer_find() and feed whatever kernel the graph uses
+ *  -1  the layer does not define this op (a wiring bug, not a data condition) */
+int p36_lamq_gpu_apply_op(const p36_lamq_gpu *g, uint32_t layer, const char *op,
+                          const p36_gpu_tensor *x, p36_gpu_tensor *y);
+
 /* logits[vocab] = row(vocab) . x over every head bucket, written in vocabulary
  * order: the bucket row maps are inverted at upload, so the GEMV scatters
  * straight into the caller's persistent logits buffer. */

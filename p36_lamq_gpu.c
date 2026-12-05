@@ -623,6 +623,21 @@ int p36_lamq_gpu_apply_expert(const p36_lamq_gpu *g, uint32_t layer, uint32_t ex
     return ok;
 }
 
+int p36_lamq_gpu_apply_op(const p36_lamq_gpu *g, uint32_t layer, const char *op,
+                          const p36_gpu_tensor *x, p36_gpu_tensor *y) {
+    if (!g || !op || layer >= g->m->n_layers) return -1;
+    uint32_t n_ops = 0;
+    const p36_lamq_op *ops = p36_lamq_layer_ops(g->m, layer, &n_ops);
+    for (uint32_t i = 0; i < n_ops; i++) {
+        if (strcmp(ops[i].op, op)) continue;
+        if (ops[i].from != P36_LAMQ_FROM_LINEAR) return 0;
+        const int idx = p36_lamq_gpu_find_linear(g, layer, ops[i].key);
+        if (idx < 0) return -1;
+        return p36_lamq_gpu_apply_linear(g, layer, (uint32_t)idx, x, y);
+    }
+    return -1;
+}
+
 bool p36_lamq_gpu_head_local_to_vocab(const p36_lamq_gpu *g, uint32_t bucket, uint32_t local,
                                       uint32_t *vocab) {
     if (!g || !g->head_l2v_host || bucket >= g->m->head.n_buckets) return false;
