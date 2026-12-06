@@ -118,7 +118,22 @@ void main(void) {
 
     if (row_ok) {
         if (k == 8u) {
-            if (g_align_bits == 0u && (n & 255u) == 0u) {
+            if (g_align_bits == 0u && (n & 511u) == 0u) {
+                for (uint i = tid * 4u; i < n; i += 512u) {
+                    uint lo0 = word_raw(g_word0 + (i >> 2u));
+                    uint lo1 = word_raw(g_word0 + ((i + 256u) >> 2u));
+                    vec4 xv0 = x4[i >> 2u];
+                    vec4 xv1 = x4[(i + 256u) >> 2u];
+                    a0 += xv0.x * sh_lut[lo0 & 255u];
+                    a1 += xv0.y * sh_lut[(lo0 >> 8u) & 255u];
+                    a2 += xv0.z * sh_lut[(lo0 >> 16u) & 255u];
+                    a3 += xv0.w * sh_lut[lo0 >> 24u];
+                    a0 += xv1.x * sh_lut[lo1 & 255u];
+                    a1 += xv1.y * sh_lut[(lo1 >> 8u) & 255u];
+                    a2 += xv1.z * sh_lut[(lo1 >> 16u) & 255u];
+                    a3 += xv1.w * sh_lut[lo1 >> 24u];
+                }
+            } else if (g_align_bits == 0u && (n & 255u) == 0u) {
                 for (uint i = tid * 4u; i < n; i += 256u) {
                     uint lo = word_raw(g_word0 + (i >> 2u));
                     vec4 xv = x4[i >> 2u];
@@ -148,17 +163,42 @@ void main(void) {
                 const uint wi = b3 >> 2u;
                 const uint off = (b3 & 3u) << 3u;
                 const uint wi1 = min(wi + 1u, 47u);
-                for (uint base = 0u; base < n; base += 256u) {
-                    uint wbase = (base >> 8u) * 48u;
-                    uint w_in = (tid < 48u) ? word_raw(g_word0 + wbase + tid) : 0u;
-                    uint w0 = subgroupShuffle(w_in, wi);
-                    uint w1 = subgroupShuffle(w_in, wi1);
-                    uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
-                    vec4 xv = x4[(base >> 2u) + tid];
-                    a0 += xv.x * sh_lut[lo & 63u];
-                    a1 += xv.y * sh_lut[(lo >> 6u) & 63u];
-                    a2 += xv.z * sh_lut[(lo >> 12u) & 63u];
-                    a3 += xv.w * sh_lut[(lo >> 18u) & 63u];
+                if ((n & 511u) == 0u) {
+                    for (uint base = 0u; base < n; base += 512u) {
+                        uint wbase0 = (base >> 8u) * 48u;
+                        uint wbase1 = wbase0 + 48u;
+                        uint w_in0 = (tid < 48u) ? word_raw(g_word0 + wbase0 + tid) : 0u;
+                        uint w_in1 = (tid < 48u) ? word_raw(g_word0 + wbase1 + tid) : 0u;
+                        vec4 xv0 = x4[(base >> 2u) + tid];
+                        vec4 xv1 = x4[((base + 256u) >> 2u) + tid];
+                        uint w0 = subgroupShuffle(w_in0, wi);
+                        uint w1 = subgroupShuffle(w_in0, wi1);
+                        uint lo0 = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                        a0 += xv0.x * sh_lut[lo0 & 63u];
+                        a1 += xv0.y * sh_lut[(lo0 >> 6u) & 63u];
+                        a2 += xv0.z * sh_lut[(lo0 >> 12u) & 63u];
+                        a3 += xv0.w * sh_lut[(lo0 >> 18u) & 63u];
+                        uint w2 = subgroupShuffle(w_in1, wi);
+                        uint w3 = subgroupShuffle(w_in1, wi1);
+                        uint lo1 = (off == 0u) ? w2 : ((w2 >> off) | (w3 << (32u - off)));
+                        a0 += xv1.x * sh_lut[lo1 & 63u];
+                        a1 += xv1.y * sh_lut[(lo1 >> 6u) & 63u];
+                        a2 += xv1.z * sh_lut[(lo1 >> 12u) & 63u];
+                        a3 += xv1.w * sh_lut[(lo1 >> 18u) & 63u];
+                    }
+                } else {
+                    for (uint base = 0u; base < n; base += 256u) {
+                        uint wbase = (base >> 8u) * 48u;
+                        uint w_in = (tid < 48u) ? word_raw(g_word0 + wbase + tid) : 0u;
+                        uint w0 = subgroupShuffle(w_in, wi);
+                        uint w1 = subgroupShuffle(w_in, wi1);
+                        uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                        vec4 xv = x4[(base >> 2u) + tid];
+                        a0 += xv.x * sh_lut[lo & 63u];
+                        a1 += xv.y * sh_lut[(lo >> 6u) & 63u];
+                        a2 += xv.z * sh_lut[(lo >> 12u) & 63u];
+                        a3 += xv.w * sh_lut[(lo >> 18u) & 63u];
+                    }
                 }
             } else {
                 uint i = tid * 4u;
@@ -183,17 +223,42 @@ void main(void) {
                 const uint wi = bpos >> 5u;
                 const uint off = bpos & 31u;
                 const uint wi1 = min(wi + 1u, 39u);
-                for (uint base = 0u; base < n; base += 256u) {
-                    uint wbase = (base >> 8u) * 40u;
-                    uint w_in = (tid < 40u) ? word_raw(g_word0 + wbase + tid) : 0u;
-                    uint w0 = subgroupShuffle(w_in, wi);
-                    uint w1 = subgroupShuffle(w_in, wi1);
-                    uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
-                    vec4 xv = x4[(base >> 2u) + tid];
-                    a0 += xv.x * sh_lut[lo & 31u];
-                    a1 += xv.y * sh_lut[(lo >> 5u) & 31u];
-                    a2 += xv.z * sh_lut[(lo >> 10u) & 31u];
-                    a3 += xv.w * sh_lut[(lo >> 15u) & 31u];
+                if ((n & 511u) == 0u) {
+                    for (uint base = 0u; base < n; base += 512u) {
+                        uint wbase0 = (base >> 8u) * 40u;
+                        uint wbase1 = wbase0 + 40u;
+                        uint w_in0 = (tid < 40u) ? word_raw(g_word0 + wbase0 + tid) : 0u;
+                        uint w_in1 = (tid < 40u) ? word_raw(g_word0 + wbase1 + tid) : 0u;
+                        vec4 xv0 = x4[(base >> 2u) + tid];
+                        vec4 xv1 = x4[((base + 256u) >> 2u) + tid];
+                        uint w0 = subgroupShuffle(w_in0, wi);
+                        uint w1 = subgroupShuffle(w_in0, wi1);
+                        uint lo0 = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                        a0 += xv0.x * sh_lut[lo0 & 31u];
+                        a1 += xv0.y * sh_lut[(lo0 >> 5u) & 31u];
+                        a2 += xv0.z * sh_lut[(lo0 >> 10u) & 31u];
+                        a3 += xv0.w * sh_lut[(lo0 >> 15u) & 31u];
+                        uint w2 = subgroupShuffle(w_in1, wi);
+                        uint w3 = subgroupShuffle(w_in1, wi1);
+                        uint lo1 = (off == 0u) ? w2 : ((w2 >> off) | (w3 << (32u - off)));
+                        a0 += xv1.x * sh_lut[lo1 & 31u];
+                        a1 += xv1.y * sh_lut[(lo1 >> 5u) & 31u];
+                        a2 += xv1.z * sh_lut[(lo1 >> 10u) & 31u];
+                        a3 += xv1.w * sh_lut[(lo1 >> 15u) & 31u];
+                    }
+                } else {
+                    for (uint base = 0u; base < n; base += 256u) {
+                        uint wbase = (base >> 8u) * 40u;
+                        uint w_in = (tid < 40u) ? word_raw(g_word0 + wbase + tid) : 0u;
+                        uint w0 = subgroupShuffle(w_in, wi);
+                        uint w1 = subgroupShuffle(w_in, wi1);
+                        uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                        vec4 xv = x4[(base >> 2u) + tid];
+                        a0 += xv.x * sh_lut[lo & 31u];
+                        a1 += xv.y * sh_lut[(lo >> 5u) & 31u];
+                        a2 += xv.z * sh_lut[(lo >> 10u) & 31u];
+                        a3 += xv.w * sh_lut[(lo >> 15u) & 31u];
+                    }
                 }
             } else {
                 uint i = tid * 4u;
