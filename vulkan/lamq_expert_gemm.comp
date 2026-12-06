@@ -105,9 +105,9 @@ void main(void) {
 
     const uint nw = (n * kbits) / 32u;
     const uint row_bytes = nw * 4u;
-    const uint base_row = gl_WorkGroupID.x * 16u;
+    const uint base_row = gl_WorkGroupID.x * 32u;
 
-    for (uint pass = 0u; pass < 16u; pass += 4u) {
+    for (uint pass = 0u; pass < 32u; pass += 4u) {
         const uint row = base_row + pass + rloc;
         const bool row_ok = row < m;
         float row_sc = 0.0;

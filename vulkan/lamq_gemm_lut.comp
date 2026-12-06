@@ -5,10 +5,10 @@
 /* Batched M>1 LookAtMyQuant trellis (rtr1/2/3/4) GEMM: Y[n_tok, m] = X[n_tok, n] @ W^T.
  *
  * Stages the 16 KiB 4096-entry trellis LUT once per WG across 16 output rows x
- * BM=8 tokens (128 dot products per WG) and decodes each weight ONCE across all
- * 8 tokens in registers.
+ * BM=16 tokens (256 dot products per WG) and decodes each weight ONCE across all
+ * 16 tokens in registers.
  *
- * Dispatch: (ceil(m / 16), ceil(n_tok / 8), 1), 64x4 threads.
+ * Dispatch: (ceil(m / 16), ceil(n_tok / 16), 1), 64x4 threads.
  */
 
 layout(local_size_x = 64, local_size_y = 4, local_size_z = 1) in;
@@ -70,15 +70,33 @@ uint u8_at(uint byte_abs) {
 
 uint u16_at(uint byte_abs) { return u8_at(byte_abs) | (u8_at(byte_abs + 1u) << 8); }
 
+#define ACC16_2(idx0, idx1, wv0, wv1) \
+    acc[0]  += dot(x4[xb0 +  0u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  0u * n4 + (idx1)], (wv1)); \
+    acc[1]  += dot(x4[xb0 +  1u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  1u * n4 + (idx1)], (wv1)); \
+    acc[2]  += dot(x4[xb0 +  2u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  2u * n4 + (idx1)], (wv1)); \
+    acc[3]  += dot(x4[xb0 +  3u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  3u * n4 + (idx1)], (wv1)); \
+    acc[4]  += dot(x4[xb0 +  4u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  4u * n4 + (idx1)], (wv1)); \
+    acc[5]  += dot(x4[xb0 +  5u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  5u * n4 + (idx1)], (wv1)); \
+    acc[6]  += dot(x4[xb0 +  6u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  6u * n4 + (idx1)], (wv1)); \
+    acc[7]  += dot(x4[xb0 +  7u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  7u * n4 + (idx1)], (wv1)); \
+    acc[8]  += dot(x4[xb0 +  8u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  8u * n4 + (idx1)], (wv1)); \
+    acc[9]  += dot(x4[xb0 +  9u * n4 + (idx0)], (wv0)) + dot(x4[xb0 +  9u * n4 + (idx1)], (wv1)); \
+    acc[10] += dot(x4[xb0 + 10u * n4 + (idx0)], (wv0)) + dot(x4[xb0 + 10u * n4 + (idx1)], (wv1)); \
+    acc[11] += dot(x4[xb0 + 11u * n4 + (idx0)], (wv0)) + dot(x4[xb0 + 11u * n4 + (idx1)], (wv1)); \
+    acc[12] += dot(x4[xb0 + 12u * n4 + (idx0)], (wv0)) + dot(x4[xb0 + 12u * n4 + (idx1)], (wv1)); \
+    acc[13] += dot(x4[xb0 + 13u * n4 + (idx0)], (wv0)) + dot(x4[xb0 + 13u * n4 + (idx1)], (wv1)); \
+    acc[14] += dot(x4[xb0 + 14u * n4 + (idx0)], (wv0)) + dot(x4[xb0 + 14u * n4 + (idx1)], (wv1)); \
+    acc[15] += dot(x4[xb0 + 15u * n4 + (idx0)], (wv0)) + dot(x4[xb0 + 15u * n4 + (idx1)], (wv1))
+
 void main(void) {
     const uint tid = gl_LocalInvocationID.x;
     const uint rloc = gl_LocalInvocationID.y;
     const uint lid = rloc * 64u + tid;
-    const uint t0 = gl_WorkGroupID.y * 8u;
+    const uint t0 = gl_WorkGroupID.y * 16u;
     const uint n = pc.n;
     const uint n4 = n >> 2u;
     const uint k = pc.k;
-    const uint nt = min(8u, pc.n_tok - t0);
+    const uint nt = min(16u, pc.n_tok - t0);
 
     for (uint idx = lid; idx < 4096u; idx += 256u) {
         sh_lut[idx] = lut[pc.lut_off + idx];
@@ -103,8 +121,8 @@ void main(void) {
             if (pc.has_row_scale != 0u) row_sc *= row_scale[pc.row_scale_off + row];
         }
 
-        float acc[8];
-        for (uint b = 0u; b < 8u; b++) acc[b] = 0.0;
+        float acc[16];
+        for (uint b = 0u; b < 16u; b++) acc[b] = 0.0;
 
         if (row_ok) {
             if (k == 2u) {
@@ -134,15 +152,8 @@ void main(void) {
                         uint i0 = n - 1u - (base + tid * 8u);
                         uint idx0 = (i0 - 3u) >> 2u;
                         uint idx1 = (i0 - 7u) >> 2u;
-                        if (nt == 8u) {
-                            acc[0] += dot(x4[xb0 + 0u * n4 + idx0], wv0) + dot(x4[xb0 + 0u * n4 + idx1], wv1);
-                            acc[1] += dot(x4[xb0 + 1u * n4 + idx0], wv0) + dot(x4[xb0 + 1u * n4 + idx1], wv1);
-                            acc[2] += dot(x4[xb0 + 2u * n4 + idx0], wv0) + dot(x4[xb0 + 2u * n4 + idx1], wv1);
-                            acc[3] += dot(x4[xb0 + 3u * n4 + idx0], wv0) + dot(x4[xb0 + 3u * n4 + idx1], wv1);
-                            acc[4] += dot(x4[xb0 + 4u * n4 + idx0], wv0) + dot(x4[xb0 + 4u * n4 + idx1], wv1);
-                            acc[5] += dot(x4[xb0 + 5u * n4 + idx0], wv0) + dot(x4[xb0 + 5u * n4 + idx1], wv1);
-                            acc[6] += dot(x4[xb0 + 6u * n4 + idx0], wv0) + dot(x4[xb0 + 6u * n4 + idx1], wv1);
-                            acc[7] += dot(x4[xb0 + 7u * n4 + idx0], wv0) + dot(x4[xb0 + 7u * n4 + idx1], wv1);
+                        if (nt == 16u) {
+                            ACC16_2(idx0, idx1, wv0, wv1);
                         } else {
                             for (uint b = 0u; b < nt; b++)
                                 acc[b] += dot(x4[xb0 + b * n4 + idx0], wv0) + dot(x4[xb0 + b * n4 + idx1], wv1);
@@ -181,15 +192,8 @@ void main(void) {
                         uint i0 = n - 1u - (base + tid * 8u);
                         uint idx0 = (i0 - 3u) >> 2u;
                         uint idx1 = (i0 - 7u) >> 2u;
-                        if (nt == 8u) {
-                            acc[0] += dot(x4[xb0 + 0u * n4 + idx0], wv0) + dot(x4[xb0 + 0u * n4 + idx1], wv1);
-                            acc[1] += dot(x4[xb0 + 1u * n4 + idx0], wv0) + dot(x4[xb0 + 1u * n4 + idx1], wv1);
-                            acc[2] += dot(x4[xb0 + 2u * n4 + idx0], wv0) + dot(x4[xb0 + 2u * n4 + idx1], wv1);
-                            acc[3] += dot(x4[xb0 + 3u * n4 + idx0], wv0) + dot(x4[xb0 + 3u * n4 + idx1], wv1);
-                            acc[4] += dot(x4[xb0 + 4u * n4 + idx0], wv0) + dot(x4[xb0 + 4u * n4 + idx1], wv1);
-                            acc[5] += dot(x4[xb0 + 5u * n4 + idx0], wv0) + dot(x4[xb0 + 5u * n4 + idx1], wv1);
-                            acc[6] += dot(x4[xb0 + 6u * n4 + idx0], wv0) + dot(x4[xb0 + 6u * n4 + idx1], wv1);
-                            acc[7] += dot(x4[xb0 + 7u * n4 + idx0], wv0) + dot(x4[xb0 + 7u * n4 + idx1], wv1);
+                        if (nt == 16u) {
+                            ACC16_2(idx0, idx1, wv0, wv1);
                         } else {
                             for (uint b = 0u; b < nt; b++)
                                 acc[b] += dot(x4[xb0 + b * n4 + idx0], wv0) + dot(x4[xb0 + b * n4 + idx1], wv1);
@@ -223,15 +227,8 @@ void main(void) {
                         uint i0 = n - 1u - (base + tid * 8u);
                         uint idx0 = (i0 - 3u) >> 2u;
                         uint idx1 = (i0 - 7u) >> 2u;
-                        if (nt == 8u) {
-                            acc[0] += dot(x4[xb0 + 0u * n4 + idx0], wv0) + dot(x4[xb0 + 0u * n4 + idx1], wv1);
-                            acc[1] += dot(x4[xb0 + 1u * n4 + idx0], wv0) + dot(x4[xb0 + 1u * n4 + idx1], wv1);
-                            acc[2] += dot(x4[xb0 + 2u * n4 + idx0], wv0) + dot(x4[xb0 + 2u * n4 + idx1], wv1);
-                            acc[3] += dot(x4[xb0 + 3u * n4 + idx0], wv0) + dot(x4[xb0 + 3u * n4 + idx1], wv1);
-                            acc[4] += dot(x4[xb0 + 4u * n4 + idx0], wv0) + dot(x4[xb0 + 4u * n4 + idx1], wv1);
-                            acc[5] += dot(x4[xb0 + 5u * n4 + idx0], wv0) + dot(x4[xb0 + 5u * n4 + idx1], wv1);
-                            acc[6] += dot(x4[xb0 + 6u * n4 + idx0], wv0) + dot(x4[xb0 + 6u * n4 + idx1], wv1);
-                            acc[7] += dot(x4[xb0 + 7u * n4 + idx0], wv0) + dot(x4[xb0 + 7u * n4 + idx1], wv1);
+                        if (nt == 16u) {
+                            ACC16_2(idx0, idx1, wv0, wv1);
                         } else {
                             for (uint b = 0u; b < nt; b++)
                                 acc[b] += dot(x4[xb0 + b * n4 + idx0], wv0) + dot(x4[xb0 + b * n4 + idx1], wv1);
