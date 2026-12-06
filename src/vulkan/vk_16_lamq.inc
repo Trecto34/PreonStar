@@ -54,6 +54,8 @@ int p36_gpu_lamq_rotate(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
 
 int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w) {
     if (!w || !w->m || !w->n) return 0;
+    /* The shader stages one row's words into 2176 words of LDS. */
+    if ((uint64_t)w->n * w->k / 32u + 2u > 2176u) return 0;
     /* No alignment requirement on the caller: the shader addresses rows by
      * absolute bit position, because the LM-head pack stores rows as U8 arrays
      * that can start mid-word. */
@@ -148,7 +150,8 @@ int p36_gpu_lamq_lora(const p36_gpu_tensor *x, const p36_gpu_tensor *aux, p36_gp
     if (ok) p36_vk_lamq_init_kernels_unlocked();
     if (ok) {
         const p36_gpu_tensor *b[3] = { x, aux, y };
-        ok = p36_vk_run_unlocked("lamq_lora", &p36_vk_lamq_lora, b, &pc, sizeof(pc), 1, 1, 1);
+        ok = p36_vk_run_unlocked("lamq_lora", &p36_vk_lamq_lora, b, &pc, sizeof(pc),
+                                 (m + 255u) / 256u, 1, 1);
     }
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;

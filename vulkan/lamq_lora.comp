@@ -5,17 +5,18 @@
  * *unrotated* input and after the row scale, which the caller has already done
  * (the row scale rides in the GEMV).
  *
- * One workgroup: reduce n -> rank in shared memory, then scatter rank -> m.
- * At decode shapes (rank 16, m <= 8192) this is a few thousand MACs per thread.
+ * Each workgroup reduces n -> rank for itself (cheap: rank * n MACs), then
+ * scatters rank -> 256 rows.  The reduction is repeated per workgroup instead
+ * of shared across them, so the dispatch needs no ordering between groups.
  *
- * Dispatch: (1, 1, 1), 256 threads.
+ * Dispatch: (ceil(m / 256), 1, 1), 256 threads.
  */
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) readonly buffer X { float x[]; };
 layout(set = 0, binding = 1) readonly buffer Arena { float arena[]; };
-layout(set = 0, binding = 2) writeonly buffer Y { float y[]; };
+layout(set = 0, binding = 2) buffer Y { float y[]; };
 
 layout(push_constant) uniform Push {
     uint m;
@@ -26,27 +27,40 @@ layout(push_constant) uniform Push {
 } pc;
 
 shared float dx[32];
-shared float red[256];
+shared float part[32 * 256];   /* per-thread partial sums, one row per rank */
 
 void main(void) {
     const uint lid = gl_LocalInvocationID.x;
     const uint rank = pc.rank;
 
+    /* All ranks at once: the same 256-way tree per rank as a serial loop
+     * would run, but 10 barriers in total instead of 10 per rank. */
     for (uint r = 0u; r < rank; r++) {
-        float acc = 0.0;
+        /* Four independent loads per step: the reads are latency-bound. */
+        float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
         const uint arow = pc.a_off + r * pc.n;
-        for (uint i = lid; i < pc.n; i += 256u) acc += x[i] * arena[arow + i];
-        red[lid] = acc;
-        barrier();
-        for (uint s = 128u; s > 0u; s >>= 1u) {
-            if (lid < s) red[lid] += red[lid + s];
-            barrier();
+        uint i = lid;
+        for (; i + 768u < pc.n; i += 1024u) {
+            a0 += x[i] * arena[arow + i];
+            a1 += x[i + 256u] * arena[arow + i + 256u];
+            a2 += x[i + 512u] * arena[arow + i + 512u];
+            a3 += x[i + 768u] * arena[arow + i + 768u];
         }
-        if (lid == 0u) dx[r] = red[0];
+        for (; i < pc.n; i += 256u) a0 += x[i] * arena[arow + i];
+        part[r * 256u + lid] = (a0 + a1) + (a2 + a3);
+    }
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (lid < s) {
+            for (uint r = 0u; r < rank; r++) part[r * 256u + lid] += part[r * 256u + lid + s];
+        }
         barrier();
     }
+    if (lid < rank) dx[lid] = part[lid * 256u];
+    barrier();
 
-    for (uint i = lid; i < pc.m; i += 256u) {
+    const uint i = gl_WorkGroupID.x * 256u + lid;
+    if (i < pc.m) {
         const uint brow = pc.b_off + i * rank;
         float acc = 0.0;
         for (uint r = 0u; r < rank; r++) acc += dx[r] * arena[brow + r];

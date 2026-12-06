@@ -53,6 +53,9 @@ layout(push_constant) uniform Push {
 } pc;
 
 shared float red[256];
+/* The row's words, staged once per workgroup: 2176 words = 8.5 KiB covers a
+ * 65536-bit row (n = 8192 at 8 bits), the widest shape in the container. */
+shared uint sh_words[2176];
 
 /* Per-row addressing state, filled once per workgroup. */
 uint g_word0;      /* first word-aligned word of the row */
@@ -75,25 +78,43 @@ float f16_to_f32(uint h) {
     return uintBitsToFloat(sign | ((e + 112u) << 23) | (m << 13));
 }
 
-/* Byte at an absolute offset in the chosen image. */
+/* Bits are read from the staged row: word indices are relative to g_word0,
+ * and a window that would run past the row reads zero, as before. */
+uint bits_at(uint bit_pos) {
+    uint pos = bit_pos + g_align_bits;
+    uint wi = pos >> 5u;
+    uint off = pos & 31u;
+    uint w0 = sh_words[wi];
+    uint w1 = (wi + 1u < g_row_words) ? sh_words[wi + 1u] : 0u;
+    uint lo = off == 0u ? w0 : (w0 >> off);
+    uint hi = off == 0u ? 0u : (w1 << (32u - off));
+    return lo | hi;
+}
+
+/* Byte `b` of the row (row-relative). Byte boundaries are multiples of 8 bits
+ * from the row start, so one staged word always holds the byte. */
+uint row_byte(uint b) {
+    uint pos = b * 8u + g_align_bits;
+    return (sh_words[pos >> 5u] >> (pos & 31u)) & 0xFFu;
+}
+
+/* Index of weight i for the codec: the same formulas as before, read from the
+ * staged row. */
+uint weight_index(uint i, uint n, uint k) {
+    if (pc.trellis != 0u) return bits_at((n - 1u - i) * k) & 4095u;
+    if (k == 8u) return row_byte(i);
+    if (k == 4u) return (row_byte(i >> 1u) >> ((i & 1u) << 2u)) & 15u;
+    if (k == 6u) return (bits_at((3u * (i >> 2u)) * 8u) & 0xFFFFFFu) >> (6u * (i & 3u)) & 63u;
+    return bits_at(i * 5u) & 31u;
+}
+
+/* Byte at an absolute offset in the chosen image (the row scales). */
 uint u8_at(uint byte_abs) {
     uint w = word_raw(byte_abs >> 2);
     uint sh = (byte_abs & 3u) << 3;
     if (sh == 0u) return w & 0xFFu;
     uint w1 = word_raw((byte_abs >> 2) + 1u);
     return ((w >> sh) | (w1 << (32u - sh))) & 0xFFu;
-}
-
-/* Up to 32 bits at `bit_pos`, counted from the start of the row's bitstream. */
-uint bits_at(uint bit_pos) {
-    uint pos = bit_pos + g_align_bits;
-    uint wi = g_word0 + (pos >> 5u);
-    uint off = pos & 31u;
-    uint w0 = word_raw(wi);
-    uint w1 = ((pos >> 5u) + 1u < g_row_words) ? word_raw(wi + 1u) : 0u;
-    uint lo = off == 0u ? w0 : (w0 >> off);
-    uint hi = off == 0u ? 0u : (w1 << (32u - off));
-    return lo | hi;
 }
 
 uint u16_at(uint byte_abs) { return u8_at(byte_abs) | (u8_at(byte_abs + 1u) << 8); }
@@ -113,36 +134,32 @@ void main(void) {
     g_row_words = (row_bytes * 8u + g_align_bits + 31u) >> 5u;
     const float row_sc = f16_to_f32(u16_at(pc.scales_off + row * 2u));
 
+    for (uint w = lid; w < g_row_words; w += 256u) sh_words[w] = word_raw(g_word0 + w);
+    barrier();
+
     /* Row decode (LM-head / embedding rows): same unpacking, no reduction. */
     if (pc.decode_only != 0u) {
-        for (uint i = lid; i < n; i += 256u) {
-            uint idx;
-            if (pc.trellis != 0u) idx = bits_at((n - 1u - i) * k) & 4095u;
-            else if (k == 8u) idx = u8_at(codes_base + i);
-            else if (k == 4u) idx = (u8_at(codes_base + (i >> 1)) >> ((i & 1u) << 2)) & 15u;
-            else if (k == 6u) {
-                uint at = codes_base + 3u * (i >> 2);
-                uint v = u8_at(at) | (u8_at(at + 1u) << 8) | (u8_at(at + 2u) << 16);
-                idx = (v >> (6u * (i & 3u))) & 63u;
-            } else idx = bits_at(i * 5u) & 31u;
-            y[row * n + i] = lut[pc.lut_off + idx] * row_sc;
-        }
+        for (uint i = lid; i < n; i += 256u)
+            y[row * n + i] = lut[pc.lut_off + weight_index(i, n, k)] * row_sc;
         return;
     }
 
-    float acc = 0.0;
-    for (uint i = lid; i < n; i += 256u) {
-        uint idx;
-        if (pc.trellis != 0u) idx = bits_at((n - 1u - i) * k) & 4095u;
-        else if (k == 8u) idx = u8_at(codes_base + i);
-        else if (k == 4u) idx = (u8_at(codes_base + (i >> 1)) >> ((i & 1u) << 2)) & 15u;
-        else if (k == 6u) {
-            uint at = codes_base + 3u * (i >> 2);
-            uint v = u8_at(at) | (u8_at(at + 1u) << 8) | (u8_at(at + 2u) << 16);
-            idx = (v >> (6u * (i & 3u))) & 63u;
-        } else idx = bits_at(i * 5u) & 31u;
-        acc += x[i] * lut[pc.lut_off + idx] * row_sc;
+    /* Four weights per step with independent LUT loads: each LUT read is a
+     * dependent global load, so one weight at a time is latency-bound. */
+    float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+    uint i = lid;
+    for (; i + 768u < n; i += 1024u) {
+        const float l0 = lut[pc.lut_off + weight_index(i, n, k)];
+        const float l1 = lut[pc.lut_off + weight_index(i + 256u, n, k)];
+        const float l2 = lut[pc.lut_off + weight_index(i + 512u, n, k)];
+        const float l3 = lut[pc.lut_off + weight_index(i + 768u, n, k)];
+        a0 += x[i] * l0;
+        a1 += x[i + 256u] * l1;
+        a2 += x[i + 512u] * l2;
+        a3 += x[i + 768u] * l3;
     }
+    for (; i < n; i += 256u) a0 += x[i] * lut[pc.lut_off + weight_index(i, n, k)];
+    const float acc = ((a0 + a1) + (a2 + a3)) * row_sc;
 
     red[lid] = acc;
     barrier();
