@@ -1289,6 +1289,9 @@ rax.o: rax.c rax.h rax_malloc.h
 vulkan/%.spv: vulkan/%.comp
 	$(GLSLC) -O -o $@ $<
 
+vulkan/lamq_gemv.spv: vulkan/lamq_gemv.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
 vulkan/hadamard_prepare.spv: vulkan/hadamard_prepare.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 

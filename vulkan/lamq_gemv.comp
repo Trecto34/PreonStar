@@ -1,4 +1,5 @@
 #version 460
+#extension GL_KHR_shader_subgroup_arithmetic : require
 
 /* LookAtMyQuant packed decode: y = W @ x (or, with decode_only, the decoded
  * row itself) for one quantized matrix, reading the resident container bytes.
@@ -52,7 +53,7 @@ layout(push_constant) uniform Push {
     uint scatter;       /* 1 = y[row_map[row]] instead of y[row] */
 } pc;
 
-shared float red[256];
+shared float red[8];
 /* The row's words, staged once per workgroup: 2176 words = 8.5 KiB covers a
  * 65536-bit row (n = 8192 at 8 bits), the widest shape in the container. */
 shared uint sh_words[2176];
@@ -161,14 +162,13 @@ void main(void) {
     for (; i < n; i += 256u) a0 += x[i] * lut[pc.lut_off + weight_index(i, n, k)];
     const float acc = ((a0 + a1) + (a2 + a3)) * row_sc;
 
-    red[lid] = acc;
+    /* One reduction per wave, then the four wave partials: one barrier
+     * instead of eight. Wave64 on this part, so 256 threads = 4 waves. */
+    const float wave_sum = subgroupAdd(acc);
+    if (gl_SubgroupInvocationID == 0u) red[gl_SubgroupID] = wave_sum;
     barrier();
-    for (uint s = 128u; s > 0u; s >>= 1u) {
-        if (lid < s) red[lid] += red[lid + s];
-        barrier();
-    }
     if (lid == 0u) {
-        float v = red[0];
+        float v = (red[0] + red[1]) + (red[2] + red[3]);
         if (pc.has_row_scale != 0u) v *= row_scale[pc.row_scale_off + row];
         /* The LM-head buckets are stored bucket-local; the row map puts the
          * logit back in vocabulary order so the argmax needs no gather. */
