@@ -205,6 +205,16 @@ static bool host_matvec(const host_w *w, const float *x, float *y, uint32_t rows
     return false;
 }
 
+/* Per-stage timers wait for the GPU so each bucket covers its own work.
+ * Every wait is a submit + fence round trip (about 0.5-0.8 ms), so the
+ * default run skips them and reports the real decode rate; the stage split
+ * is only meaningful with P36_LAMQ_STAGE_SYNC set. */
+static void stage_sync(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("P36_LAMQ_STAGE_SYNC") != NULL;
+    if (on) p36_gpu_synchronize();
+}
+
 /* ---- trap 4 ------------------------------------------------------------ */
 static void stage_report(p36_lamq_session *s, uint32_t slot, const char *tag,
                          const p36_gpu_tensor *t, uint32_t n) {
@@ -933,7 +943,7 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
     if (!p36_gpu_qwen4_hc_combine_tensor(s->x, s->emb, NULL, 1))
         return fail(err, errlen, "residual init failed");
     stage_tensor(s, P36_LAMQ_STAGE_EMBED, "embedding", s->emb, Q4_HIDDEN, trace);
-    p36_gpu_synchronize();
+    stage_sync();
     s->stats.stage_ms[P36_LAMQ_STAGE_EMBED] += now_ms() - t0;
 
     /* History for the PLE hashes, pushed before the layers run: hist[0] is the
@@ -950,7 +960,7 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
         if (il == s->ple_layer && !getenv("P36_LAMQ_NO_PLE")) {
             t0 = now_ms();
             if (!ple_block(s, il, show, err, errlen)) return false;
-            p36_gpu_synchronize();
+            stage_sync();
             s->stats.stage_ms[P36_LAMQ_STAGE_PLE] += now_ms() - t0;
         }
 
@@ -960,7 +970,7 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
         t0 = now_ms();
         if (!hc_mix(s, il, norm_key, "hc_attn_down", "hc_attn_up", true, err, errlen))
             return false;
-        p36_gpu_synchronize();
+        stage_sync();
         s->stats.stage_ms[P36_LAMQ_STAGE_MIX] += now_ms() - t0;
         if (show) stage_report(s, P36_LAMQ_STAGE_MIX, "hc mix (attn)", s->norm, Q4_HIDDEN);
 
@@ -969,7 +979,7 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
         if (!(full ? attn_block(s, il, pos, show, err, errlen)
                    : gdn_block(s, il, show, err, errlen)))
             return false;
-        p36_gpu_synchronize();
+        stage_sync();
         s->stats.stage_ms[full ? P36_LAMQ_STAGE_ATTN : P36_LAMQ_STAGE_GDN] += now_ms() - t0;
         if (getenv("P36_LAMQ_UNIT_INJ")) {
             float bx[Q4_HC_DIM], bb[Q4_HIDDEN];
@@ -989,13 +999,13 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
         t0 = now_ms();
         if (!hc_mix(s, il, norm_key, "hc_ffn_down", "hc_ffn_up", true, err, errlen))
             return false;
-        p36_gpu_synchronize();
+        stage_sync();
         s->stats.stage_ms[P36_LAMQ_STAGE_MIX] += now_ms() - t0;
         if (show) stage_report(s, P36_LAMQ_STAGE_MIX, "hc mix (ffn)", s->norm, Q4_HIDDEN);
 
         t0 = now_ms();
         if (!moe_block(s, il, show, err, errlen)) return false;
-        p36_gpu_synchronize();
+        stage_sync();
         s->stats.stage_ms[P36_LAMQ_STAGE_MOE] += now_ms() - t0;
         if (getenv("P36_LAMQ_UNIT_INJ")) {
             float bx[Q4_HC_DIM], bb[Q4_HIDDEN];
@@ -1013,7 +1023,7 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
 
     t0 = now_ms();
     if (!hc_mix_output(s, err, errlen)) return false;
-    p36_gpu_synchronize();
+    stage_sync();
     s->stats.stage_ms[P36_LAMQ_STAGE_MIX] += now_ms() - t0;
     if (trace) stage_report(s, P36_LAMQ_STAGE_MIX, "final norm", s->norm, Q4_HIDDEN);
 
@@ -1023,7 +1033,7 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
     if (!p36_gpu_tensor_read(s->logits, 0, s->logits_host,
                              (uint64_t)s->m->vocab_size * 4u))
         return fail(err, errlen, "logit read failed");
-    p36_gpu_synchronize();
+    stage_sync();
     s->stats.stage_ms[P36_LAMQ_STAGE_HEAD] += now_ms() - t0;
     s->stats.steps++;
     return true;
