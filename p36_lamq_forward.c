@@ -250,22 +250,29 @@ static void stage_tensor(p36_lamq_session *s, uint32_t slot, const char *tag,
     if (trace) stage_report(s, slot, tag, t, n);
 }
 
-/* ---- GDN alpha/beta from the steering mirror --------------------------- */
-static bool gdn_alphas(p36_lamq_session *s, uint32_t layer, const float *xnorm,
-                       char *err, size_t errlen) {
-    char key[512];
+/* y[rows] = W @ x for a steering matrix, on the GPU; y is a view the caller owns. */
+static bool steer_matvec(const p36_lamq_session *s, const char *key, p36_gpu_tensor *y,
+                         const p36_gpu_tensor *x, uint32_t rows, uint32_t cols, char *err,
+                         size_t errlen) {
     host_w w;
-    float beta[Q4_DT_RANK], alpha[Q4_DT_RANK];
+    if (!host_weight(s, key, &w, err, errlen)) return false;
+    if (w.rows < rows || w.cols != cols) return fail(err, errlen, "%s is %ux%u", key, w.rows, w.cols);
+    const uint8_t *map;
+    uint64_t map_bytes, off, bytes;
+    if (!steer_view(s, key, &map, &map_bytes, &off, &bytes, err, errlen)) return false;
+    const int ok = w.dtype == P36_LAMQ_DT_F32
+        ? p36_gpu_matmul_f32_tensor(y, map, map_bytes, off, cols, rows, x, 1)
+        : p36_gpu_matmul_bf16_scaled_tensor(y, map, map_bytes, off, cols, rows, x, 1, 1.0f);
+    return ok || fail(err, errlen, "%s matmul failed", key);
+}
+
+/* ---- GDN alpha/beta from the steering mirror --------------------------- */
+static bool gdn_alphas(p36_lamq_session *s, uint32_t layer, char *err, size_t errlen) {
+    char key[512];
     snprintf(key, sizeof(key), "model.language_model.layers.%u.linear_attn.in_proj_b.weight", layer);
-    if (!host_weight(s, key, &w, err, errlen)) return false;
-    if (!host_matvec(&w, xnorm, beta, Q4_DT_RANK, Q4_HIDDEN))
-        return fail(err, errlen, "L%02u in_proj_b shape %ux%u", layer, w.rows, w.cols);
+    if (!steer_matvec(s, key, s->beta, s->norm, Q4_DT_RANK, Q4_HIDDEN, err, errlen)) return false;
     snprintf(key, sizeof(key), "model.language_model.layers.%u.linear_attn.in_proj_a.weight", layer);
-    if (!host_weight(s, key, &w, err, errlen)) return false;
-    if (!host_matvec(&w, xnorm, alpha, Q4_DT_RANK, Q4_HIDDEN))
-        return fail(err, errlen, "L%02u in_proj_a shape %ux%u", layer, w.rows, w.cols);
-    return p36_gpu_tensor_write(s->beta, 0, beta, sizeof(beta)) &&
-           p36_gpu_tensor_write(s->alpha, 0, alpha, sizeof(alpha));
+    return steer_matvec(s, key, s->alpha, s->norm, Q4_DT_RANK, Q4_HIDDEN, err, errlen);
 }
 
 /* ---- hyper-connection mix --------------------------------------------- */
@@ -331,15 +338,11 @@ static bool hc_mix(p36_lamq_session *s, uint32_t layer, const char *norm_key,
 /* ---- GDN (gated delta net) block -------------------------------------- */
 static bool gdn_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err,
                       size_t errlen) {
-    float xnorm[Q4_HIDDEN];
-    if (!p36_gpu_tensor_read(s->norm, 0, xnorm, sizeof(xnorm)))
-        return fail(err, errlen, "L%02u norm read", layer);
-
     int rc = p36_lamq_gpu_apply_op(s->g, layer, "qkv", s->norm, s->qkv);
     if (rc != 1) return fail(err, errlen, "L%02u qkv -> %d", layer, rc);
     rc = p36_lamq_gpu_apply_op(s->g, layer, "z", s->norm, s->zg);
     if (rc != 1) return fail(err, errlen, "L%02u z -> %d", layer, rc);
-    if (!gdn_alphas(s, layer, xnorm, err, errlen)) return false;
+    if (!gdn_alphas(s, layer, err, errlen)) return false;
     stage_tensor(s, P36_LAMQ_STAGE_GDN, "gdn projections", s->qkv, Q4_CONV_DIM, trace);
 
     host_w w;
@@ -486,22 +489,6 @@ static bool ple_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
 }
 
 /* ---- MoE block -------------------------------------------------------- */
-/* y[rows] = W @ x for a steering matrix, on the GPU; y is a view the caller owns. */
-static bool steer_matvec(const p36_lamq_session *s, const char *key, p36_gpu_tensor *y,
-                         const p36_gpu_tensor *x, uint32_t rows, uint32_t cols, char *err,
-                         size_t errlen) {
-    host_w w;
-    if (!host_weight(s, key, &w, err, errlen)) return false;
-    if (w.rows < rows || w.cols != cols) return fail(err, errlen, "%s is %ux%u", key, w.rows, w.cols);
-    const uint8_t *map;
-    uint64_t map_bytes, off, bytes;
-    if (!steer_view(s, key, &map, &map_bytes, &off, &bytes, err, errlen)) return false;
-    const int ok = w.dtype == P36_LAMQ_DT_F32
-        ? p36_gpu_matmul_f32_tensor(y, map, map_bytes, off, cols, rows, x, 1)
-        : p36_gpu_matmul_bf16_scaled_tensor(y, map, map_bytes, off, cols, rows, x, 1, 1.0f);
-    return ok || fail(err, errlen, "%s matmul failed", key);
-}
-
 static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err,
                       size_t errlen) {
     char key[512];

@@ -22,6 +22,7 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 - [x] Decode 11.0-11.2 tok/s (89-91 ms/token); ranks 4373, 0, 4, 0 and greedy unchanged; parity max rel 1e-6 (gate 1e-4)
 - [x] GEMV: one subgroupAdd per wave plus one barrier, instead of an 8-step LDS tree. Candidate 421-435 ms per 7 steps, control 474-476 in the same session (~10%). Ranks and greedy unchanged; parity rel 9e-7. Decode 11.3-12.6 tok/s (80-89 ms/token). Makefile: lamq_gemv.spv built with --target-env=vulkan1.1
 - [x] Rotation (lamq_rht): two butterfly stages per barrier. Candidate 152-154 ms per 7 steps, control 236-239 in the same session (~35%). Bit-for-bit the same arithmetic per element; ranks and greedy unchanged. Decode 12.2-12.6 tok/s (79-82 ms/token)
+- [x] GDN alpha/beta: steering matmuls on the GPU, removing the per-GDN-layer norm readback and host matvecs. Control 90.5-90.8 ms/token vs candidate 75-77 ms/token (same session, ~16%). Ranks and greedy unchanged
 - [ ] M>1 prefill self-consistency: not runnable, `p36_lamq_step` is M=1 only and there is no batched prefill path yet
 - [x] M=1 baseline (untraced, 16 tokens after a 5-token prompt, 2 runs): 5.81 and 5.91 tok/s, 172 and 169 ms/token. Per stage (ms/token): embed 1.2-1.3, ple 6.3-6.6, hc mix 37.7-43.2, gdn 33.6-33.9, attn 10.7, moe 95.2-95.8, head 8.8-8.9. Stage syncs add overhead, so the stages sum above the total. hc mix and moe are next
 
