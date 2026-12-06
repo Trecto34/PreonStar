@@ -1,19 +1,20 @@
 #version 460
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 
 /* Batched device-indexed LookAtMyQuant MoE expert GEMV.
  *
  * Runs all `topk` selected experts in a single dispatch: gl_WorkGroupID.y picks
  * expert slot `k`, reads `eid = route[k]`, looks up `p36_lamq_gpu_side` from
  * `aux[aux_experts_u32 + eid * 16 + side * 8]`, and computes 4 output rows per
- * workgroup (one wave64 per row on RDNA, register-window bit extraction).
+ * workgroup with vec4 x loads and coalesced subgroupShuffle word sharing.
  *
  * Dispatch: (ceil(m / 4), topk, 1), 64x4 threads.
  */
 
 layout(local_size_x = 64, local_size_y = 4, local_size_z = 1) in;
 
-layout(set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(set = 0, binding = 0) readonly buffer X { vec4 x4[]; };
 layout(set = 0, binding = 1) readonly buffer PackedCodes { uint packed_words[]; };
 layout(set = 0, binding = 2) readonly buffer ColdCodes { uint cold_words[]; };
 layout(set = 0, binding = 3) readonly buffer Aux { uint aux_u32[]; };
@@ -35,6 +36,8 @@ uint g_buf_id;
 uint g_word0;
 uint g_align_bits;
 uint g_row_words;
+
+float x_at(uint idx) { return x4[idx >> 2u][idx & 3u]; }
 
 uint word_raw(uint wi) { return g_buf_id == 0u ? packed_words[wi] : cold_words[wi]; }
 uint row_word(uint wi) { return wi < g_row_words ? word_raw(g_word0 + wi) : 0u; }
@@ -62,11 +65,6 @@ uint bits_at(uint bit_pos) {
     if (off == 0u) return w0;
     uint w1 = row_word(wi + 1u);
     return (w0 >> off) | (w1 << (32u - off));
-}
-
-uint row_byte(uint b) {
-    uint pos = b * 8u + g_align_bits;
-    return (row_word(pos >> 5u) >> (pos & 31u)) & 0xFFu;
 }
 
 uint u8_at(uint byte_abs) {
@@ -104,7 +102,7 @@ void main(void) {
     else kbits = 8u;
 
     const uint lut_off = pc.lut_offs[fmt & 7u];
-    const uint xbase = (pc.side == 0u) ? 0u : (kslot * n);
+    const uint xbase4 = (pc.side == 0u) ? 0u : ((kslot * n) >> 2u);
 
     float row_sc = 0.0;
     if (row_ok) {
@@ -122,34 +120,61 @@ void main(void) {
     if (row_ok) {
         if (trellis) {
             if (kbits == 2u) {
-                uint j = tid * 8u;
-                for (; j + 7u < n; j += 512u) {
-                    uint pos = j * 2u + g_align_bits;
-                    uint wi = pos >> 5u;
-                    uint off = pos & 31u;
-                    uint w0 = row_word(wi);
-                    uint lo = (off == 0u) ? w0 : ((w0 >> off) | (row_word(wi + 1u) << (32u - off)));
-                    uint i0 = xbase + (n - 1u - j);
-                    float l0 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
-                    float l1 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
-                    float l2 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
-                    float l3 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
-                    a0 += x[i0]      * l0;
-                    a1 += x[i0 - 1u] * l1;
-                    a2 += x[i0 - 2u] * l2;
-                    a3 += x[i0 - 3u] * l3;
-                    float l4 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
-                    float l5 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
-                    float l6 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
-                    float l7 = lut[lut_off + (lo & 4095u)];
-                    a0 += x[i0 - 4u] * l4;
-                    a1 += x[i0 - 5u] * l5;
-                    a2 += x[i0 - 6u] * l6;
-                    a3 += x[i0 - 7u] * l7;
-                }
-                for (; j < n; j += 512u) {
-                    for (uint t = j; t < n && t < j + 8u; t++)
-                        a0 += x[xbase + n - 1u - t] * lut[lut_off + (bits_at(t * 2u) & 4095u)];
+                if (gl_SubgroupSize == 64u && g_align_bits == 0u && (n & 511u) == 0u) {
+                    for (uint base = 0u; base < n; base += 512u) {
+                        uint wbase = base >> 4u;
+                        uint w_in = (tid <= 32u) ? row_word(wbase + tid) : 0u;
+                        uint w0 = subgroupShuffle(w_in, tid >> 1u);
+                        uint w1 = subgroupShuffle(w_in, (tid >> 1u) + 1u);
+                        uint lo = ((tid & 1u) == 0u) ? w0 : ((w0 >> 16u) | (w1 << 16u));
+                        uint i0 = n - 1u - (base + tid * 8u);
+                        vec4 xv0 = x4[xbase4 + ((i0 - 3u) >> 2u)];
+                        vec4 xv1 = x4[xbase4 + ((i0 - 7u) >> 2u)];
+                        float l0 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l1 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l2 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l3 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        a0 += xv0.w * l0;
+                        a1 += xv0.z * l1;
+                        a2 += xv0.y * l2;
+                        a3 += xv0.x * l3;
+                        float l4 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l5 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l6 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l7 = lut[lut_off + (lo & 4095u)];
+                        a0 += xv1.w * l4;
+                        a1 += xv1.z * l5;
+                        a2 += xv1.y * l6;
+                        a3 += xv1.x * l7;
+                    }
+                } else {
+                    uint j = tid * 8u;
+                    for (; j + 7u < n; j += 512u) {
+                        uint pos = j * 2u + g_align_bits;
+                        uint wi = pos >> 5u;
+                        uint off = pos & 31u;
+                        uint w0 = row_word(wi);
+                        uint lo = (off == 0u) ? w0 : ((w0 >> off) | (row_word(wi + 1u) << (32u - off)));
+                        uint i0 = n - 1u - j;
+                        vec4 xv0 = x4[xbase4 + ((i0 - 3u) >> 2u)];
+                        vec4 xv1 = x4[xbase4 + ((i0 - 7u) >> 2u)];
+                        float l0 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l1 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l2 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l3 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        a0 += xv0.w * l0;
+                        a1 += xv0.z * l1;
+                        a2 += xv0.y * l2;
+                        a3 += xv0.x * l3;
+                        float l4 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l5 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l6 = lut[lut_off + (lo & 4095u)]; lo >>= 2u;
+                        float l7 = lut[lut_off + (lo & 4095u)];
+                        a0 += xv1.w * l4;
+                        a1 += xv1.z * l5;
+                        a2 += xv1.y * l6;
+                        a3 += xv1.x * l7;
+                    }
                 }
             } else if (kbits == 3u) {
                 uint j = tid * 8u;
@@ -161,49 +186,56 @@ void main(void) {
                     uint w1 = row_word(wi + 1u);
                     uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
                     uint hi = (off == 0u) ? w1 : (w1 >> off);
-                    uint i0 = xbase + (n - 1u - j);
+                    uint i0 = n - 1u - j;
+                    vec4 xv0 = x4[xbase4 + ((i0 - 3u) >> 2u)];
+                    vec4 xv1 = x4[xbase4 + ((i0 - 7u) >> 2u)];
                     float l0 = lut[lut_off + (lo & 4095u)]; lo >>= 3u;
                     float l1 = lut[lut_off + (lo & 4095u)]; lo >>= 3u;
                     float l2 = lut[lut_off + (lo & 4095u)]; lo >>= 3u;
                     float l3 = lut[lut_off + (lo & 4095u)]; lo >>= 3u;
-                    a0 += x[i0]      * l0;
-                    a1 += x[i0 - 1u] * l1;
-                    a2 += x[i0 - 2u] * l2;
-                    a3 += x[i0 - 3u] * l3;
+                    a0 += xv0.w * l0;
+                    a1 += xv0.z * l1;
+                    a2 += xv0.y * l2;
+                    a3 += xv0.x * l3;
                     float l4 = lut[lut_off + (lo & 4095u)]; lo >>= 3u;
                     float l5 = lut[lut_off + (lo & 4095u)]; lo >>= 3u;
                     float l6 = lut[lut_off + (lo & 4095u)]; lo >>= 3u;
                     float l7 = lut[lut_off + ((lo | (hi << 11u)) & 4095u)];
-                    a0 += x[i0 - 4u] * l4;
-                    a1 += x[i0 - 5u] * l5;
-                    a2 += x[i0 - 6u] * l6;
-                    a3 += x[i0 - 7u] * l7;
-                }
-                for (; j < n; j += 512u) {
-                    for (uint t = j; t < n && t < j + 8u; t++)
-                        a0 += x[xbase + n - 1u - t] * lut[lut_off + (bits_at(t * 3u) & 4095u)];
+                    a0 += xv1.w * l4;
+                    a1 += xv1.z * l5;
+                    a2 += xv1.y * l6;
+                    a3 += xv1.x * l7;
                 }
             } else if (kbits == 4u) {
-                uint j = tid * 4u;
-                for (; j + 3u < n; j += 256u) {
+                uint j = tid * 8u;
+                for (; j + 7u < n; j += 512u) {
                     uint pos = j * 4u + g_align_bits;
                     uint wi = pos >> 5u;
                     uint off = pos & 31u;
                     uint w0 = row_word(wi);
-                    uint lo = (off == 0u) ? w0 : ((w0 >> off) | (row_word(wi + 1u) << (32u - off)));
-                    uint i0 = xbase + (n - 1u - j);
+                    uint w1 = row_word(wi + 1u);
+                    uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                    uint hi = (off == 0u) ? w1 : ((w1 >> off) | (row_word(wi + 2u) << (32u - off)));
+                    uint i0 = n - 1u - j;
+                    vec4 xv0 = x4[xbase4 + ((i0 - 3u) >> 2u)];
+                    vec4 xv1 = x4[xbase4 + ((i0 - 7u) >> 2u)];
                     float l0 = lut[lut_off + (lo & 4095u)]; lo >>= 4u;
                     float l1 = lut[lut_off + (lo & 4095u)]; lo >>= 4u;
                     float l2 = lut[lut_off + (lo & 4095u)]; lo >>= 4u;
-                    float l3 = lut[lut_off + (lo & 4095u)];
-                    a0 += x[i0]      * l0;
-                    a1 += x[i0 - 1u] * l1;
-                    a2 += x[i0 - 2u] * l2;
-                    a3 += x[i0 - 3u] * l3;
-                }
-                for (; j < n; j += 256u) {
-                    for (uint t = j; t < n && t < j + 4u; t++)
-                        a0 += x[xbase + n - 1u - t] * lut[lut_off + (bits_at(t * 4u) & 4095u)];
+                    float l3 = lut[lut_off + (lo & 4095u)]; lo >>= 4u;
+                    a0 += xv0.w * l0;
+                    a1 += xv0.z * l1;
+                    a2 += xv0.y * l2;
+                    a3 += xv0.x * l3;
+                    uint lo2 = lo | (hi << 16u);
+                    float l4 = lut[lut_off + (lo2 & 4095u)]; lo2 >>= 4u;
+                    float l5 = lut[lut_off + (lo2 & 4095u)]; lo2 >>= 4u;
+                    float l6 = lut[lut_off + (lo2 & 4095u)]; lo2 >>= 4u;
+                    float l7 = lut[lut_off + (lo2 & 4095u)];
+                    a0 += xv1.w * l4;
+                    a1 += xv1.z * l5;
+                    a2 += xv1.y * l6;
+                    a3 += xv1.x * l7;
                 }
             } else {
                 uint j = tid * 8u;
@@ -213,68 +245,71 @@ void main(void) {
                     uint off = pos & 31u;
                     uint w0 = row_word(wi);
                     uint lo = (off == 0u) ? w0 : ((w0 >> off) | (row_word(wi + 1u) << (32u - off)));
-                    uint i0 = xbase + (n - 1u - j);
+                    uint i0 = n - 1u - j;
+                    vec4 xv0 = x4[xbase4 + ((i0 - 3u) >> 2u)];
+                    vec4 xv1 = x4[xbase4 + ((i0 - 7u) >> 2u)];
                     float l0 = lut[lut_off + (lo & 4095u)]; lo >>= 1u;
                     float l1 = lut[lut_off + (lo & 4095u)]; lo >>= 1u;
                     float l2 = lut[lut_off + (lo & 4095u)]; lo >>= 1u;
                     float l3 = lut[lut_off + (lo & 4095u)]; lo >>= 1u;
-                    a0 += x[i0]      * l0;
-                    a1 += x[i0 - 1u] * l1;
-                    a2 += x[i0 - 2u] * l2;
-                    a3 += x[i0 - 3u] * l3;
+                    a0 += xv0.w * l0;
+                    a1 += xv0.z * l1;
+                    a2 += xv0.y * l2;
+                    a3 += xv0.x * l3;
                     float l4 = lut[lut_off + (lo & 4095u)]; lo >>= 1u;
                     float l5 = lut[lut_off + (lo & 4095u)]; lo >>= 1u;
                     float l6 = lut[lut_off + (lo & 4095u)]; lo >>= 1u;
                     float l7 = lut[lut_off + (lo & 4095u)];
-                    a0 += x[i0 - 4u] * l4;
-                    a1 += x[i0 - 5u] * l5;
-                    a2 += x[i0 - 6u] * l6;
-                    a3 += x[i0 - 7u] * l7;
-                }
-                for (; j < n; j += 512u) {
-                    for (uint t = j; t < n && t < j + 8u; t++)
-                        a0 += x[xbase + n - 1u - t] * lut[lut_off + (bits_at(t) & 4095u)];
+                    a0 += xv1.w * l4;
+                    a1 += xv1.z * l5;
+                    a2 += xv1.y * l6;
+                    a3 += xv1.x * l7;
                 }
             }
         } else if (kbits == 8u) {
             uint i = tid * 4u;
             for (; i + 3u < n; i += 256u) {
                 uint lo = bits_at(i * 8u);
-                a0 += x[xbase + i]      * lut[lut_off + (lo & 255u)];
-                a1 += x[xbase + i + 1u] * lut[lut_off + ((lo >> 8u) & 255u)];
-                a2 += x[xbase + i + 2u] * lut[lut_off + ((lo >> 16u) & 255u)];
-                a3 += x[xbase + i + 3u] * lut[lut_off + (lo >> 24u)];
+                vec4 xv = x4[xbase4 + (i >> 2u)];
+                a0 += xv.x * lut[lut_off + (lo & 255u)];
+                a1 += xv.y * lut[lut_off + ((lo >> 8u) & 255u)];
+                a2 += xv.z * lut[lut_off + ((lo >> 16u) & 255u)];
+                a3 += xv.w * lut[lut_off + (lo >> 24u)];
             }
         } else if (kbits == 4u) {
             uint i = tid * 8u;
             for (; i + 7u < n; i += 512u) {
                 uint lo = bits_at(i * 4u);
-                a0 += x[xbase + i]      * lut[lut_off + (lo & 15u)]; lo >>= 4u;
-                a1 += x[xbase + i + 1u] * lut[lut_off + (lo & 15u)]; lo >>= 4u;
-                a2 += x[xbase + i + 2u] * lut[lut_off + (lo & 15u)]; lo >>= 4u;
-                a3 += x[xbase + i + 3u] * lut[lut_off + (lo & 15u)]; lo >>= 4u;
-                a0 += x[xbase + i + 4u] * lut[lut_off + (lo & 15u)]; lo >>= 4u;
-                a1 += x[xbase + i + 5u] * lut[lut_off + (lo & 15u)]; lo >>= 4u;
-                a2 += x[xbase + i + 6u] * lut[lut_off + (lo & 15u)]; lo >>= 4u;
-                a3 += x[xbase + i + 7u] * lut[lut_off + (lo & 15u)];
+                vec4 xv0 = x4[xbase4 + (i >> 2u)];
+                vec4 xv1 = x4[xbase4 + (i >> 2u) + 1u];
+                a0 += xv0.x * lut[lut_off + (lo & 15u)]; lo >>= 4u;
+                a1 += xv0.y * lut[lut_off + (lo & 15u)]; lo >>= 4u;
+                a2 += xv0.z * lut[lut_off + (lo & 15u)]; lo >>= 4u;
+                a3 += xv0.w * lut[lut_off + (lo & 15u)]; lo >>= 4u;
+                a0 += xv1.x * lut[lut_off + (lo & 15u)]; lo >>= 4u;
+                a1 += xv1.y * lut[lut_off + (lo & 15u)]; lo >>= 4u;
+                a2 += xv1.z * lut[lut_off + (lo & 15u)]; lo >>= 4u;
+                a3 += xv1.w * lut[lut_off + (lo & 15u)];
             }
         } else if (kbits == 6u) {
             uint i = tid * 4u;
             for (; i + 3u < n; i += 256u) {
                 uint lo = bits_at((3u * (i >> 2u)) * 8u);
-                a0 += x[xbase + i]      * lut[lut_off + (lo & 63u)];
-                a1 += x[xbase + i + 1u] * lut[lut_off + ((lo >> 6u) & 63u)];
-                a2 += x[xbase + i + 2u] * lut[lut_off + ((lo >> 12u) & 63u)];
-                a3 += x[xbase + i + 3u] * lut[lut_off + ((lo >> 18u) & 63u)];
+                vec4 xv = x4[xbase4 + (i >> 2u)];
+                a0 += xv.x * lut[lut_off + (lo & 63u)];
+                a1 += xv.y * lut[lut_off + ((lo >> 6u) & 63u)];
+                a2 += xv.z * lut[lut_off + ((lo >> 12u) & 63u)];
+                a3 += xv.w * lut[lut_off + ((lo >> 18u) & 63u)];
             }
         } else {
             uint i = tid * 4u;
             for (; i + 3u < n; i += 256u) {
                 uint lo = bits_at(i * 5u);
-                a0 += x[xbase + i]      * lut[lut_off + (lo & 31u)];
-                a1 += x[xbase + i + 1u] * lut[lut_off + ((lo >> 5u) & 31u)];
-                a2 += x[xbase + i + 2u] * lut[lut_off + ((lo >> 10u) & 31u)];
-                a3 += x[xbase + i + 3u] * lut[lut_off + ((lo >> 15u) & 31u)];
+                vec4 xv = x4[xbase4 + (i >> 2u)];
+                a0 += xv.x * lut[lut_off + (lo & 31u)];
+                a1 += xv.y * lut[lut_off + ((lo >> 5u) & 31u)];
+                a2 += xv.z * lut[lut_off + ((lo >> 10u) & 31u)];
+                a3 += xv.w * lut[lut_off + ((lo >> 15u) & 31u)];
             }
         }
     }
