@@ -95,7 +95,7 @@ struct p36_lamq_session {
     /* PLE */
     p36_gpu_tensor *ple_stage, *ple_gate, *ple_value, *ple_gated, *ple_seq, *ple_state;
     /* MoE */
-    p36_gpu_tensor *gu_out, *dn_all, *mid;
+    p36_gpu_tensor *gu_out, *dn_all, *hd, *mid;
     /* head */
     p36_gpu_tensor *logits;
     float *logits_host;
@@ -476,42 +476,67 @@ static bool ple_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
 }
 
 /* ---- MoE block -------------------------------------------------------- */
+/* y[rows] = W @ x for a steering matrix, on the GPU; y is a view the caller owns. */
+static bool steer_matvec(const p36_lamq_session *s, const char *key, p36_gpu_tensor *y,
+                         const p36_gpu_tensor *x, uint32_t rows, uint32_t cols, char *err,
+                         size_t errlen) {
+    host_w w;
+    if (!host_weight(s, key, &w, err, errlen)) return false;
+    if (w.rows < rows || w.cols != cols) return fail(err, errlen, "%s is %ux%u", key, w.rows, w.cols);
+    const uint8_t *map;
+    uint64_t map_bytes, off, bytes;
+    if (!steer_view(s, key, &map, &map_bytes, &off, &bytes, err, errlen)) return false;
+    const int ok = w.dtype == P36_LAMQ_DT_F32
+        ? p36_gpu_matmul_f32_tensor(y, map, map_bytes, off, cols, rows, x, 1)
+        : p36_gpu_matmul_bf16_scaled_tensor(y, map, map_bytes, off, cols, rows, x, 1, 1.0f);
+    return ok || fail(err, errlen, "%s matmul failed", key);
+}
+
 static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err,
                       size_t errlen) {
-    host_w w;
     char key[512];
-    float xnorm[Q4_HIDDEN];
-    if (!p36_gpu_tensor_read(s->norm, 0, xnorm, sizeof(xnorm)))
-        return fail(err, errlen, "L%02u norm read", layer);
-
-    /* Shared expert first, exactly as the reference orders it:
-     * down(silu(gate(x)) * up(x)) * sigmoid(shared_gate(x)). */
+    /* Layout of dn_all: slots 0..7 are the routed down projections, slot 8 is
+     * the shared expert's (ungated). hd holds the 256 router logits then the
+     * shared gate scalar; the one readback of hd is the only sync before the
+     * expert loop. */
+    p36_gpu_tensor *shared_slot = p36_gpu_tensor_view(s->dn_all, Q4_TOP_K * Q4_HIDDEN * 4u,
+                                                      Q4_HIDDEN * 4u);
+    p36_gpu_tensor *router_v = p36_gpu_tensor_view(s->hd, 0, Q4_EXPERT * 4u);
+    p36_gpu_tensor *sgate_v = p36_gpu_tensor_view(s->hd, Q4_EXPERT * 4u, 4u);
+    if (!shared_slot || !router_v || !sgate_v) {
+        p36_gpu_tensor_free(shared_slot);
+        p36_gpu_tensor_free(router_v);
+        p36_gpu_tensor_free(sgate_v);
+        return fail(err, errlen, "L%02u moe view failed", layer);
+    }
     int rc = p36_lamq_gpu_apply_op(s->g, layer, "shared_gate", s->norm, s->gate);
     if (rc != 1) return fail(err, errlen, "L%02u shared_gate -> %d", layer, rc);
     rc = p36_lamq_gpu_apply_op(s->g, layer, "shared_up", s->norm, s->mid);
     if (rc != 1) return fail(err, errlen, "L%02u shared_up -> %d", layer, rc);
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.mlp.gate.weight", layer);
+    bool ok = steer_matvec(s, key, router_v, s->norm, Q4_EXPERT, Q4_HIDDEN, err, errlen);
     snprintf(key, sizeof(key), "model.language_model.layers.%u.mlp.shared_expert_gate.weight",
              layer);
-    if (!host_weight(s, key, &w, err, errlen)) return false;
-    float scalar = 0.0f;
-    if (!host_matvec(&w, xnorm, &scalar, 1, Q4_HIDDEN))
-        return fail(err, errlen, "L%02u shared gate scalar", layer);
+    ok = ok && steer_matvec(s, key, sgate_v, s->norm, 1, Q4_HIDDEN, err, errlen);
     /* swiglu writes silu(gate) * up in place-of-gate; keep the two halves. */
-    if (!p36_gpu_swiglu_tensor(s->gate, s->gate, s->mid, Q4_FF_EXP, 0.0f, 1.0f))
-        return fail(err, errlen, "L%02u shared swiglu failed", layer);
-    rc = p36_lamq_gpu_apply_op(s->g, layer, "shared_down", s->gate, s->blk);
-    if (rc != 1) return fail(err, errlen, "L%02u shared_down -> %d", layer, rc);
-    if (!p36_gpu_tensor_read(s->blk, 0, s->hmoe, (uint64_t)Q4_HIDDEN * 4u))
-        return fail(err, errlen, "L%02u shared read", layer);
-    const float sg = 1.0f / (1.0f + expf(-scalar));
-    for (uint32_t i = 0; i < Q4_HIDDEN; i++) s->hmoe[i] = sg * s->hmoe[i];
+    ok = ok && p36_gpu_swiglu_tensor(s->gate, s->gate, s->mid, Q4_FF_EXP, 0.0f, 1.0f);
+    rc = ok ? p36_lamq_gpu_apply_op(s->g, layer, "shared_down", s->gate, shared_slot) : 0;
+    if (!ok || rc != 1) {
+        p36_gpu_tensor_free(shared_slot);
+        p36_gpu_tensor_free(router_v);
+        p36_gpu_tensor_free(sgate_v);
+        return fail(err, errlen, "L%02u shared expert/router dispatch failed", layer);
+    }
+    p36_gpu_tensor_free(router_v);
+    p36_gpu_tensor_free(sgate_v);
+    p36_gpu_tensor_free(shared_slot);
 
-    /* Router on the host: softmax over 256, top-8, renormalise. */
-    snprintf(key, sizeof(key), "model.language_model.layers.%u.mlp.gate.weight", layer);
-    if (!host_weight(s, key, &w, err, errlen)) return false;
+    float hd[Q4_EXPERT + 1];
+    if (!p36_gpu_tensor_read(s->hd, 0, hd, sizeof(hd)))
+        return fail(err, errlen, "L%02u router read", layer);
+    const float scalar = hd[Q4_EXPERT];
     float probs[Q4_EXPERT];
-    if (!host_matvec(&w, xnorm, probs, Q4_EXPERT, Q4_HIDDEN))
-        return fail(err, errlen, "L%02u router shape %ux%u", layer, w.rows, w.cols);
+    memcpy(probs, hd, sizeof(probs));
     {
         float pmax = probs[0];
         for (uint32_t e = 1; e < Q4_EXPERT; e++) if (probs[e] > pmax) pmax = probs[e];
@@ -547,20 +572,20 @@ static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
     }
 
     /* Routed experts stay on the GPU: silu(gate)*up into mid, and each down
-     * projection lands in its own slot of dn_all, so the weighted sum is one
-     * readback per layer. clamp 0 and weight 1 make swiglu plain silu(g)*u. */
-    float dn_all[Q4_TOP_K * Q4_HIDDEN];
+     * projection lands in its own slot of dn_all. clamp 0 and weight 1 make
+     * swiglu plain silu(g)*u. */
+    float dn_all[(Q4_TOP_K + 1) * Q4_HIDDEN];
     for (uint32_t k = 0; k < Q4_TOP_K; k++) {
         const int g1 = p36_lamq_gpu_apply_expert(s->g, layer, sel[k], 0, s->norm, s->gu_out);
         if (g1 != 1) return fail(err, errlen, "L%02u expert %u gu -> %d", layer, sel[k], g1);
         p36_gpu_tensor *gate_v = p36_gpu_tensor_view(s->gu_out, 0, Q4_FF_EXP * 4u);
         p36_gpu_tensor *up_v = p36_gpu_tensor_view(s->gu_out, Q4_FF_EXP * 4u, Q4_FF_EXP * 4u);
         p36_gpu_tensor *slot = p36_gpu_tensor_view(s->dn_all, k * Q4_HIDDEN * 4u, Q4_HIDDEN * 4u);
-        int ok = gate_v && up_v && slot &&
-                 p36_gpu_swiglu_tensor(s->mid, gate_v, up_v, Q4_FF_EXP, 0.0f, 1.0f);
+        int sok = gate_v && up_v && slot &&
+                  p36_gpu_swiglu_tensor(s->mid, gate_v, up_v, Q4_FF_EXP, 0.0f, 1.0f);
         p36_gpu_tensor_free(gate_v);
         p36_gpu_tensor_free(up_v);
-        if (!ok) {
+        if (!sok) {
             p36_gpu_tensor_free(slot);
             return fail(err, errlen, "L%02u expert %u swiglu failed", layer, sel[k]);
         }
@@ -570,6 +595,12 @@ static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
     }
     if (!p36_gpu_tensor_read(s->dn_all, 0, dn_all, sizeof(dn_all)))
         return fail(err, errlen, "L%02u expert dn read", layer);
+
+    /* Same order as before: shared first, scaled by its gate, then the routed
+     * experts in top-k order. */
+    const float sg = 1.0f / (1.0f + expf(-scalar));
+    for (uint32_t i = 0; i < Q4_HIDDEN; i++)
+        s->hmoe[i] = sg * dn_all[Q4_TOP_K * Q4_HIDDEN + i];
     for (uint32_t k = 0; k < Q4_TOP_K; k++)
         for (uint32_t i = 0; i < Q4_HIDDEN; i++)
             s->hmoe[i] += wts[k] * dn_all[k * Q4_HIDDEN + i];
@@ -706,7 +737,8 @@ bool p36_lamq_session_open(p36_lamq_session **out, p36_lamq_gpu *g, uint32_t kv_
     s->ple_seq = alloc_f32((Q4_PLE_HIST + 1u) * Q4_HC_DIM, "ple_seq");
     s->ple_state = alloc_f32(Q4_PLE_HIST * Q4_HC_DIM, "ple_state");
     s->gu_out = alloc_f32(2u * Q4_FF_EXP, "gu_out");
-    s->dn_all = alloc_f32(Q4_TOP_K * Q4_HIDDEN, "dn_all");
+    s->dn_all = alloc_f32((Q4_TOP_K + 1) * Q4_HIDDEN, "dn_all");
+    s->hd = alloc_f32(Q4_EXPERT + 1, "hd");
     s->mid = alloc_f32(Q4_FF_EXP, "mid");
     s->logits = alloc_f32(s->m->vocab_size, "logits");
     for (uint32_t i = 0; i < s->n_layers && ok; i++) {
@@ -732,7 +764,7 @@ bool p36_lamq_session_open(p36_lamq_session **out, p36_lamq_gpu *g, uint32_t kv_
          s->emb && s->qkv && s->zg && s->beta && s->alpha && s->conv && s->q && s->k && s->v &&
          s->gb && s->proj && s->qg && s->ak && s->av && s->aq && s->aout && s->scores &&
          s->ple_stage && s->ple_gate && s->ple_value && s->ple_gated && s->ple_seq &&
-         s->ple_state && s->gu_out && s->dn_all && s->mid && s->logits && s->logits_host &&
+         s->ple_state && s->gu_out && s->dn_all && s->hd && s->mid && s->logits && s->logits_host &&
          s->hx && s->hxn && s->hgate && s->hmoe && s->he && s->hmid && s->ple_raw;
     if (!ok) {
         p36_lamq_session_free(s);
@@ -862,7 +894,7 @@ void p36_lamq_session_free(p36_lamq_session *s) {
     free_tensor(&s->aout); free_tensor(&s->scores);
     free_tensor(&s->ple_stage); free_tensor(&s->ple_gate); free_tensor(&s->ple_value);
     free_tensor(&s->ple_gated); free_tensor(&s->ple_seq); free_tensor(&s->ple_state);
-    free_tensor(&s->gu_out); free_tensor(&s->dn_all); free_tensor(&s->mid);
+    free_tensor(&s->gu_out); free_tensor(&s->dn_all); free_tensor(&s->hd); free_tensor(&s->mid);
     free_tensor(&s->logits);
     for (uint32_t i = 0; i < P36_LAMQ_MAX_LAYERS; i++) {
         free_tensor(&s->gdn_conv[i]);
