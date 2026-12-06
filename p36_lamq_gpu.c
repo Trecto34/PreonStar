@@ -17,10 +17,17 @@
 
 #include "p36_lamq_gpu.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "p36_lamq_model.h"   /* the op tables say which steering tensors the graph binds */
 #include "p36_lamq_ref.h"     /* E2M1/E4M3 tables are format constants, not weights */
@@ -68,6 +75,127 @@ static p36_gpu_tensor *upload_image(const void *src, uint64_t bytes, int placeme
         return NULL;
     }
     return t;
+}
+
+typedef struct {
+    uint8_t *dst;
+    const uint8_t *src;
+    int fd;
+    uint64_t file_off;
+    uint64_t bytes;
+    bool drop_src_pages;
+} upload_chunk;
+
+typedef struct {
+    upload_chunk *chunks;
+    uint32_t count;
+    uint32_t cap;
+    _Atomic uint32_t next;
+    _Atomic int failed;
+} upload_queue;
+
+static bool upload_queue_push(upload_queue *q, uint8_t *dst, const uint8_t *src, int fd,
+                              uint64_t bytes, bool drop_src_pages) {
+    const uint64_t chunk_sz = 16ull << 20; /* 16 MiB, page-aligned */
+    if (fd >= 0) {
+        (void)posix_fadvise(fd, 0, (off_t)bytes, POSIX_FADV_SEQUENTIAL);
+    } else if (drop_src_pages && bytes >= 4096u && (((uintptr_t)src & 4095u) == 0u)) {
+        (void)madvise((void *)src, (size_t)bytes, MADV_SEQUENTIAL);
+    }
+    for (uint64_t off = 0; off < bytes; off += chunk_sz) {
+        uint64_t n = (bytes - off > chunk_sz) ? chunk_sz : (bytes - off);
+        if (q->count == q->cap) {
+            uint32_t ncap = q->cap ? q->cap * 2u : 256u;
+            upload_chunk *nc = realloc(q->chunks, (size_t)ncap * sizeof(*nc));
+            if (!nc) return false;
+            q->chunks = nc;
+            q->cap = ncap;
+        }
+        q->chunks[q->count++] = (upload_chunk){
+            .dst = dst + off,
+            .src = src + off,
+            .fd = fd,
+            .file_off = off,
+            .bytes = n,
+            .drop_src_pages = drop_src_pages,
+        };
+    }
+    return true;
+}
+
+static p36_gpu_tensor *upload_image_queued(upload_queue *q, const void *src, int fd,
+                                           uint64_t bytes, int placement, bool drop_src_pages) {
+    if (!bytes) return NULL;
+    p36_gpu_tensor *t = p36_gpu_tensor_alloc_weights(bytes, placement);
+    if (!t) return NULL;
+    uint8_t *dst = p36_gpu_tensor_contents(t);
+    if (!dst || !upload_queue_push(q, dst, (const uint8_t *)src, fd, bytes, drop_src_pages)) {
+        p36_gpu_tensor_free(t);
+        return NULL;
+    }
+    return t;
+}
+
+static void *upload_worker(void *arg) {
+    upload_queue *q = arg;
+    const size_t buf_cap = 2u << 20; /* 2 MiB cached staging buffer -> fast WC memcpy */
+    uint8_t *buf = malloc(buf_cap);
+    for (;;) {
+        uint32_t idx = atomic_fetch_add_explicit(&q->next, 1u, memory_order_relaxed);
+        if (idx >= q->count) break;
+        const upload_chunk *c = &q->chunks[idx];
+        if (c->fd >= 0 && buf) {
+            uint64_t done = 0;
+            bool ok = true;
+            while (done < c->bytes) {
+                size_t want = (c->bytes - done > buf_cap) ? buf_cap : (size_t)(c->bytes - done);
+                ssize_t got = pread(c->fd, buf, want, (off_t)(c->file_off + done));
+                if (got < 0 && errno == EINTR) continue;
+                if (got <= 0) { ok = false; break; }
+                memcpy(c->dst + done, buf, (size_t)got);
+                done += (uint64_t)got;
+            }
+            if (!ok) {
+                memcpy(c->dst + done, c->src + done, (size_t)(c->bytes - done));
+            }
+            if (c->drop_src_pages) {
+                (void)posix_fadvise(c->fd, (off_t)c->file_off, (off_t)c->bytes,
+                                    POSIX_FADV_DONTNEED);
+            }
+        } else {
+            memcpy(c->dst, c->src, (size_t)c->bytes);
+            if (c->drop_src_pages && (((uintptr_t)c->src & 4095u) == 0u)) {
+                size_t drop = (size_t)(c->bytes & ~4095ull);
+                if (drop) (void)madvise((void *)c->src, drop, MADV_DONTNEED);
+            }
+        }
+    }
+    free(buf);
+    return NULL;
+}
+
+static void upload_queue_run(upload_queue *q) {
+    if (!q->count) return;
+    atomic_init(&q->next, 0u);
+    atomic_init(&q->failed, 0);
+    uint32_t n_threads = 16u;
+    const char *env = getenv("P36_LAMQ_UPLOAD_THREADS");
+    if (env && atoi(env) > 0) n_threads = (uint32_t)atoi(env);
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu > 0 && n_threads > (uint32_t)ncpu) n_threads = (uint32_t)ncpu;
+    if (n_threads > q->count) n_threads = q->count;
+    if (n_threads > 16u) n_threads = 16u;
+    if (n_threads <= 1u) {
+        upload_worker(q);
+        return;
+    }
+    pthread_t th[16];
+    uint32_t spawned = 0;
+    for (uint32_t i = 0; i < n_threads - 1u; i++) {
+        if (pthread_create(&th[spawned], NULL, upload_worker, q) == 0) spawned++;
+    }
+    upload_worker(q);
+    for (uint32_t i = 0; i < spawned; i++) pthread_join(th[i], NULL);
 }
 
 uint64_t p36_lamq_gpu_dense_fp16_bytes(const p36_lamq *m) {
@@ -158,7 +286,7 @@ static void build_linears(const p36_lamq_layer *l, uint32_t arena_base,
 }
 
 static bool build_layer(p36_lamq_gpu *g, p36_lamq_gpu_layer *gl, const p36_lamq_layer *l,
-                        bool verbose, char *err, size_t errlen) {
+                        upload_queue *q, bool verbose, char *err, size_t errlen) {
     gl->n_linears = l->n_linears;
     gl->aux_signs = 0;
     gl->aux_arena = align16(l->experts.signs_bytes);
@@ -196,9 +324,11 @@ static bool build_layer(p36_lamq_gpu *g, p36_lamq_gpu_layer *gl, const p36_lamq_
     memcpy(aux + gl->aux_linears, gl->linear_host,
            (size_t)l->n_linears * sizeof(p36_lamq_gpu_linear));
 
-    gl->packed = upload_image(l->packed, l->packed_bytes, P36_GPU_PLACE_HOST);
+    gl->packed = upload_image_queued(q, l->packed, l->packed_fd, l->packed_bytes,
+                                     P36_GPU_PLACE_HOST, true);
     gl->packed_bytes = l->packed_bytes;
-    gl->cold = upload_image(l->cold, l->cold_bytes, P36_GPU_PLACE_DEVICE);
+    gl->cold = upload_image_queued(q, l->cold, l->cold_fd, l->cold_bytes,
+                                   P36_GPU_PLACE_DEVICE, true);
     gl->cold_bytes = l->cold_bytes;
     gl->aux = upload_image(aux, gl->aux_bytes, P36_GPU_PLACE_DEVICE);
     free(aux);
@@ -444,9 +574,11 @@ bool p36_lamq_gpu_upload(p36_lamq_gpu **out, const p36_lamq *m, uint32_t max_lay
     if (!g) return gpu_fail(err, errlen, "out of memory");
     g->m = m;
 
+    upload_queue q = {0};
     uint32_t n = max_layers && max_layers < m->n_layers ? max_layers : m->n_layers;
     for (uint32_t i = 0; i < n; i++) {
-        if (!build_layer(g, &g->layer[i], &m->layer[i], verbose, err, errlen)) {
+        if (!build_layer(g, &g->layer[i], &m->layer[i], &q, verbose, err, errlen)) {
+            free(q.chunks);
             p36_lamq_gpu_free(g);
             return false;
         }
@@ -454,6 +586,7 @@ bool p36_lamq_gpu_upload(p36_lamq_gpu **out, const p36_lamq *m, uint32_t max_lay
         /* Fail before the driver does: both heaps are shared with activations. */
         if (g->device_bytes > device_size || g->host_bytes > host_size) {
             uint64_t dev = g->device_bytes, host = g->host_bytes;
+            free(q.chunks);
             p36_lamq_gpu_free(g);
             return gpu_fail(err, errlen, "resident set does not fit after layer %u: "
                             "device %llu/%llu host %llu/%llu", i,
@@ -472,12 +605,24 @@ bool p36_lamq_gpu_upload(p36_lamq_gpu **out, const p36_lamq *m, uint32_t max_lay
     g->nv_tables = upload_image(tables, g->nv_bytes, P36_GPU_PLACE_DEVICE);
     g->luts = upload_image(m->luts, m->lut_bytes, P36_GPU_PLACE_DEVICE);
     g->lut_bytes = m->lut_bytes;
-    g->head = upload_image(m->head.file, m->head.file_bytes, P36_GPU_PLACE_HOST);
+    g->head = upload_image_queued(&q, m->head.file, m->head.file_fd, m->head.file_bytes,
+                                  P36_GPU_PLACE_HOST, true);
     g->head_bytes = m->head.file_bytes;
     if (!g->luts || !g->head || !g->nv_tables) {
+        free(q.chunks);
         p36_lamq_gpu_free(g);
         return gpu_fail(err, errlen, "LUT/table/head upload failed");
     }
+    struct timespec ts0, ts1;
+    clock_gettime(CLOCK_MONOTONIC, &ts0);
+    upload_queue_run(&q);
+    clock_gettime(CLOCK_MONOTONIC, &ts1);
+    if (getenv("P36_LAMQ_LOAD_TIMING")) {
+        double copy_ms = ((double)(ts1.tv_sec - ts0.tv_sec) * 1e3) +
+                         ((double)(ts1.tv_nsec - ts0.tv_nsec) / 1e6);
+        fprintf(stderr, "lamq_upload: parallel copy %.0f ms (%u chunks)\n", copy_ms, q.count);
+    }
+    free(q.chunks);
     g->device_bytes += g->lut_bytes + g->nv_bytes;
     g->host_bytes += g->head_bytes;
     g->resident_bytes += g->lut_bytes + g->nv_bytes + g->head_bytes;

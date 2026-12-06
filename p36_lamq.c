@@ -27,7 +27,9 @@ static bool lamq_fail(char *err, size_t errlen, const char *fmt, ...) {
     return false;
 }
 
-static void *lamq_map(const char *path, uint64_t *size, char *err, size_t errlen) {
+static void *lamq_map_fd(const char *path, uint64_t *size, int *out_fd,
+                         char *err, size_t errlen) {
+    if (out_fd) *out_fd = -1;
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
         lamq_fail(err, errlen, "open %s: %s", path, strerror(errno));
@@ -40,13 +42,19 @@ static void *lamq_map(const char *path, uint64_t *size, char *err, size_t errlen
         return NULL;
     }
     void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
     if (p == MAP_FAILED) {
+        close(fd);
         lamq_fail(err, errlen, "mmap %s: %s", path, strerror(errno));
         return NULL;
     }
+    if (out_fd) *out_fd = fd;
+    else close(fd);
     *size = (uint64_t)st.st_size;
     return p;
+}
+
+static void *lamq_map(const char *path, uint64_t *size, char *err, size_t errlen) {
+    return lamq_map_fd(path, size, NULL, err, errlen);
 }
 
 static char *lamq_read_text(const char *path, char *err, size_t errlen) {
@@ -675,7 +683,7 @@ static bool layer_build_experts(p36_lamq *m, p36_lamq_layer *l, const jv *meta,
     snprintf(path, sizeof(path), "%s/%s", m->dir, cold_file);
     uint64_t cold_bytes = 0;
     if (!l->cold) {
-        l->cold = lamq_map(path, &cold_bytes, err, errlen);
+        l->cold = lamq_map_fd(path, &cold_bytes, &l->cold_fd, err, errlen);
         if (!l->cold) { free(signs); return false; }
         l->cold_bytes = cold_bytes;
     }
@@ -806,7 +814,7 @@ static bool rows_build(p36_lamq_rows *r, const char *meta_path, const char *pack
     r->n = (uint32_t)jint(jat(shape, 1));
 
     uint64_t size = 0;
-    const uint8_t *base = lamq_map(pack_path, &size, err, errlen);
+    const uint8_t *base = lamq_map_fd(pack_path, &size, &r->file_fd, err, errlen);
     if (!base) { jv_free(meta); return false; }
     r->file = base;
     r->file_bytes = size;
@@ -1002,6 +1010,12 @@ bool p36_lamq_open(p36_lamq **out, const char *dir, char *err, size_t errlen) {
     p36_lamq *m = calloc(1, sizeof(*m));
     if (!m) return lamq_fail(err, errlen, "out of memory");
     m->ple.bin_fd = -1;
+    m->embed.file_fd = -1;
+    m->head.file_fd = -1;
+    for (uint32_t i = 0; i < P36_LAMQ_MAX_LAYERS; i++) {
+        m->layer[i].packed_fd = -1;
+        m->layer[i].cold_fd = -1;
+    }
     m->dir = strdup(dir);
     if (!m->dir) { free(m); return lamq_fail(err, errlen, "out of memory"); }
 
@@ -1054,7 +1068,7 @@ bool p36_lamq_open(p36_lamq **out, const char *dir, char *err, size_t errlen) {
         if (!meta) { lamq_fail(err, errlen, "%s: malformed JSON", path); goto fail; }
 
         snprintf(path, sizeof(path), "%s/layer_%02u_packed.safetensors", dir, i);
-        l->packed = lamq_map(path, &l->packed_bytes, err, errlen);
+        l->packed = lamq_map_fd(path, &l->packed_bytes, &l->packed_fd, err, errlen);
         if (!l->packed) { jv_free(meta); goto fail; }
         if (!st_parse(l->tensor, P36_LAMQ_MAX_TENSORS, &l->n_tensors, l->packed,
                       l->packed_bytes, path, err, errlen)) { jv_free(meta); goto fail; }
@@ -1089,13 +1103,17 @@ void p36_lamq_close(p36_lamq *m) {
         free((void *)l->experts.signs);
         free(l->arena);
         if (l->packed) munmap((void *)l->packed, (size_t)l->packed_bytes);
+        if (l->packed_fd >= 0) close(l->packed_fd);
         if (l->cold) munmap((void *)l->cold, (size_t)l->cold_bytes);
+        if (l->cold_fd >= 0) close(l->cold_fd);
     }
     for (uint32_t i = 0; i < m->n_steering_tensors; i++) free(m->steering_tensor[i].name);
     free(m->steering_tensor);
     if (m->steering) munmap((void *)m->steering, (size_t)m->steering_bytes);
     if (m->embed.file) munmap((void *)m->embed.file, (size_t)m->embed.file_bytes);
+    if (m->embed.file_fd >= 0) close(m->embed.file_fd);
     if (m->head.file) munmap((void *)m->head.file, (size_t)m->head.file_bytes);
+    if (m->head.file_fd >= 0) close(m->head.file_fd);
     free(m->luts);
     if (m->ple.bucket_ids) munmap((void *)m->ple.bucket_ids, (size_t)m->ple.index_bytes);
     if (m->ple.bin_fd >= 0) close(m->ple.bin_fd);

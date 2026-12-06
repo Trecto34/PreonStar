@@ -141,6 +141,7 @@ typedef struct {
     const uint8_t *dense;     /* bucket 0 fp16/BF16 rows, when present */
     const uint8_t *file;      /* whole pack image; buckets are offsets into it */
     uint64_t file_bytes;
+    int file_fd;
 } p36_lamq_rows;
 
 typedef struct {
@@ -159,8 +160,10 @@ typedef struct {
     int index;
     const uint8_t *packed;
     uint64_t packed_bytes;
+    int packed_fd;
     const uint8_t *cold;
     uint64_t cold_bytes;
+    int cold_fd;
     p36_lamq_tensor tensor[P36_LAMQ_MAX_TENSORS];
     uint32_t n_tensors;
     p36_lamq_linear linear[P36_LAMQ_MAX_LINEARS];
