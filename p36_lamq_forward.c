@@ -571,7 +571,6 @@ static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
     /* Routed experts stay on the GPU: silu(gate)*up into mid, and each down
      * projection lands in its own slot of dn_all. clamp 0 and weight 1 make
      * swiglu plain silu(g)*u. */
-    float dn_all[(Q4_TOP_K + 1) * Q4_HIDDEN];
     for (uint32_t k = 0; k < Q4_TOP_K; k++) {
         const int g1 = p36_lamq_gpu_apply_expert(s->g, layer, sel[k], 0, s->norm, s->gu_out);
         if (g1 != 1) return fail(err, errlen, "L%02u expert %u gu -> %d", layer, sel[k], g1);
@@ -590,19 +589,13 @@ static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
         p36_gpu_tensor_free(slot);
         if (d1 != 1) return fail(err, errlen, "L%02u expert %u dn -> %d", layer, sel[k], d1);
     }
-    if (!p36_gpu_tensor_read(s->dn_all, 0, dn_all, sizeof(dn_all)))
-        return fail(err, errlen, "L%02u expert dn read", layer);
 
-    /* Same order as before: shared first, scaled by its gate, then the routed
-     * experts in top-k order. */
-    const float sg = 1.0f / (1.0f + expf(-scalar));
-    for (uint32_t i = 0; i < Q4_HIDDEN; i++)
-        s->hmoe[i] = sg * dn_all[Q4_TOP_K * Q4_HIDDEN + i];
-    for (uint32_t k = 0; k < Q4_TOP_K; k++)
-        for (uint32_t i = 0; i < Q4_HIDDEN; i++)
-            s->hmoe[i] += wts[k] * dn_all[k * Q4_HIDDEN + i];
-    if (!p36_gpu_tensor_write(s->blk, 0, s->hmoe, (uint64_t)Q4_HIDDEN * 4u))
-        return fail(err, errlen, "L%02u moe write", layer);
+    /* Weighted combine on the GPU: removes one full GPU flush per layer. */
+    float combine_w[Q4_TOP_K + 1];
+    for (uint32_t k = 0; k < Q4_TOP_K; k++) combine_w[k] = wts[k];
+    combine_w[Q4_TOP_K] = 1.0f / (1.0f + expf(-scalar));
+    if (!p36_gpu_lamq_moe_sum(s->dn_all, s->blk, Q4_HIDDEN, Q4_TOP_K, combine_w))
+        return fail(err, errlen, "L%02u moe sum failed", layer);
     stage_tensor(s, P36_LAMQ_STAGE_MOE, "moe out", s->blk, Q4_HIDDEN, trace);
     return true;
 }
@@ -611,26 +604,24 @@ static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
  * hc_mean composition, but its down/up live in steering as bf16 (256 rows, no
  * inject) instead of in the packed layer image. */
 static bool hc_mix_output(p36_lamq_session *s, char *err, size_t errlen) {
-    host_w norm_w, down, up;
+    host_w norm_w;
     if (!host_weight(s, "model.language_model.hyper_connection_mixer.hc_norm.weight", &norm_w,
                      err, errlen)) return false;
-    if (!host_weight(s, "model.language_model.hyper_connection_mixer.input_mix_weight_down.weight",
-                     &down, err, errlen)) return false;
-    if (!host_weight(s, "model.language_model.hyper_connection_mixer.input_mix_weight_up.weight",
-                     &up, err, errlen)) return false;
     if (!p36_gpu_qwen4_hc_norm_tensor(s->xn, s->x, norm_w.data, norm_w.bytes, 0, 1, Q4_EPS))
         return fail(err, errlen, "output hc_norm failed");
-    float xn[Q4_HC_DIM], li[256], lo[256], gt[Q4_HC_DIM];
-    if (!p36_gpu_tensor_read(s->xn, 0, xn, sizeof(xn))) return fail(err, errlen, "xn read");
-    if (!host_matvec(&down, xn, li, 256, Q4_HC_DIM))
-        return fail(err, errlen, "output mixer down shape %ux%u", down.rows, down.cols);
-    if (!p36_gpu_tensor_write(s->li, 0, li, sizeof(li))) return fail(err, errlen, "li write");
+    p36_gpu_tensor *li_hi = p36_gpu_tensor_view(s->li, 0, 256u * 4u);
+    if (!li_hi) return fail(err, errlen, "output li view");
+    const bool dok = steer_matvec(s,
+        "model.language_model.hyper_connection_mixer.input_mix_weight_down.weight",
+        li_hi, s->xn, 256, Q4_HC_DIM, err, errlen);
+    p36_gpu_tensor_free(li_hi);
+    if (!dok) return false;
     if (!p36_gpu_qwen4_hc_lo_tensor(s->lo, NULL, s->li, 256, 1))
         return fail(err, errlen, "output hc_lo failed");
-    if (!p36_gpu_tensor_read(s->lo, 0, lo, sizeof(lo))) return fail(err, errlen, "lo read");
-    if (!host_matvec(&up, lo, gt, Q4_HC_DIM, 256))
-        return fail(err, errlen, "output mixer up shape %ux%u", up.rows, up.cols);
-    if (!p36_gpu_tensor_write(s->gate, 0, gt, sizeof(gt))) return fail(err, errlen, "gate write");
+    if (!steer_matvec(s,
+        "model.language_model.hyper_connection_mixer.input_mix_weight_up.weight",
+        s->gate, s->lo, Q4_HC_DIM, 256, err, errlen))
+        return false;
     if (!p36_gpu_qwen4_hc_mean_tensor(s->norm, s->xn, s->gate, 1))
         return fail(err, errlen, "output hc_mean failed");
     return true;

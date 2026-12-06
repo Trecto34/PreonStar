@@ -1,0 +1,29 @@
+#version 460
+
+/* Weighted sum of the shared expert (slot topk) plus the routed experts
+ * (slots 0..topk-1) in the exact same order as the host reference:
+ *   y[i] = w[topk] * dn[topk * hidden + i] + sum_{k=0..topk-1} w[k] * dn[k * hidden + i]
+ *
+ * Dispatch: (ceil(hidden / 256), 1, 1), 256 threads.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer Dn { float dn[]; };
+layout(set = 0, binding = 1) writeonly buffer Y { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint hidden;
+    uint topk;      /* <= 8 */
+    float w[9];     /* 0..topk-1 routed weights, w[topk] shared gate */
+} pc;
+
+void main(void) {
+    const uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
+    if (i >= pc.hidden) return;
+    float acc = pc.w[pc.topk] * dn[pc.topk * pc.hidden + i];
+    for (uint k = 0u; k < pc.topk; k++) {
+        acc += pc.w[k] * dn[k * pc.hidden + i];
+    }
+    y[i] = acc;
+}

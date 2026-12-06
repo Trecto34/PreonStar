@@ -43,6 +43,7 @@ VULKAN_SHADERS := \
 	vulkan/lamq_nvfp4_gemv.spv \
 	vulkan/lamq_lora.spv \
 	vulkan/lamq_rowdot.spv \
+	vulkan/lamq_moe_sum.spv \
 	vulkan/gdn_front.spv \
 	vulkan/matmul_f16.spv \
 	vulkan/matmul_bf16.spv \
