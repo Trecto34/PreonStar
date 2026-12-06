@@ -198,7 +198,7 @@ int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w) {
         const p36_gpu_tensor *b[9] = { w->x, w->packed, w->cold, w->packed, w->cold,
                                        w->luts, w->row_scale, w->y,
                                        w->row_map ? w->row_map : w->packed };
-        if (w->trellis && !w->decode_row && w->m >= 2048u && w->n >= 1024u && (w->n & 511u) == 0u) {
+        if (w->trellis && !w->decode_row && w->m >= 1024u && w->n >= 512u && (w->n & 511u) == 0u) {
             ok = p36_vk_run_unlocked("lamq_gemv_lut", &p36_vk_lamq_gemv_lut, b, &pc, sizeof(pc),
                                      (w->m + 31u) / 32u, 1, 1);
         } else {
