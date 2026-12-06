@@ -292,13 +292,12 @@ int p36_gpu_lamq_gemm(const p36_gpu_lamq_gemv_req *w, uint32_t n_tok) {
     if (ok) {
         const p36_gpu_tensor *b[8] = { w->x, w->packed, w->cold, w->packed, w->cold,
                                        w->luts, w->row_scale, w->y };
-        const uint32_t gy = (n_tok + 15u) / 16u;
         if (w->trellis) {
             ok = p36_vk_run_unlocked("lamq_gemm_lut", &p36_vk_lamq_gemm_lut, b, &pc, sizeof(pc),
-                                     (w->m + 15u) / 16u, gy, 1);
+                                     (w->m + 15u) / 16u, (n_tok + 15u) / 16u, 1);
         } else {
             ok = p36_vk_run_unlocked("lamq_gemm_lm", &p36_vk_lamq_gemm_lm, b, &pc, sizeof(pc),
-                                     (w->m + 3u) / 4u, gy, 1);
+                                     (w->m + 7u) / 8u, (n_tok + 15u) / 16u, 1);
         }
     }
     pthread_mutex_unlock(&p36_vk_mu);

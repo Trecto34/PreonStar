@@ -4,10 +4,12 @@
 
 /* Batched M>1 LookAtMyQuant lm4/5/6/8 GEMM: Y[n_tok, m] = X[n_tok, n] @ W^T.
  *
- * Decodes each packed weight row ONCE and accumulates BM=16 tokens simultaneously
- * in registers, amortizing weight reads, bit-unpacking, and LDS LUT lookups 16x.
+ * 2D register tiling: each wave64 computes NR=2 output rows x BM=16 tokens
+ * (32 scalar accumulators, zero array indexing). Each vec4 of X is loaded ONCE
+ * and reused across both rows (2x fewer X loads per FMA), and each weight is
+ * decoded ONCE and reused across all 16 tokens.
  *
- * Dispatch: (ceil(m / 4), ceil(n_tok / 16), 1), 64x4 threads (4 wave64s, 1 row/wave).
+ * Dispatch: (ceil(m / 8), ceil(n_tok / 16), 1), 64x4 threads (8 rows/WG).
  */
 
 layout(local_size_x = 64, local_size_y = 4, local_size_z = 1) in;
@@ -37,12 +39,11 @@ layout(push_constant) uniform Push {
 shared float red32[4][2];
 shared float sh_lut[256];
 
-uint g_word0;
 uint g_align_bits;
 uint g_row_words;
 
 uint word_raw(uint wi) { return pc.buffer_id == 0u ? packed_words[wi] : cold_words[wi]; }
-uint row_word(uint wi) { return wi < g_row_words ? word_raw(g_word0 + wi) : 0u; }
+uint row_word(uint w0, uint wi) { return wi < g_row_words ? word_raw(w0 + wi) : 0u; }
 
 float f16_to_f32(uint h) {
     uint sign = (h & 0x8000u) << 16;
@@ -59,14 +60,14 @@ float f16_to_f32(uint h) {
     return uintBitsToFloat(sign | ((e + 112u) << 23) | (m << 13));
 }
 
-uint bits_at(uint bit_pos) {
+uint bits_at(uint w0, uint bit_pos) {
     uint pos = bit_pos + g_align_bits;
     uint wi = pos >> 5u;
     uint off = pos & 31u;
-    uint w0 = row_word(wi);
-    if (off == 0u) return w0;
-    uint w1 = row_word(wi + 1u);
-    return (w0 >> off) | (w1 << (32u - off));
+    uint v0 = row_word(w0, wi);
+    if (off == 0u) return v0;
+    uint v1 = row_word(w0, wi + 1u);
+    return (v0 >> off) | (v1 << (32u - off));
 }
 
 uint u8_at(uint byte_abs) {
@@ -79,29 +80,54 @@ uint u8_at(uint byte_abs) {
 
 uint u16_at(uint byte_abs) { return u8_at(byte_abs) | (u8_at(byte_abs + 1u) << 8); }
 
-#define ACC16(idx4, wv) \
-    acc[0]  += dot(x4[xb0 +  0u * n4 + (idx4)], (wv)); \
-    acc[1]  += dot(x4[xb0 +  1u * n4 + (idx4)], (wv)); \
-    acc[2]  += dot(x4[xb0 +  2u * n4 + (idx4)], (wv)); \
-    acc[3]  += dot(x4[xb0 +  3u * n4 + (idx4)], (wv)); \
-    acc[4]  += dot(x4[xb0 +  4u * n4 + (idx4)], (wv)); \
-    acc[5]  += dot(x4[xb0 +  5u * n4 + (idx4)], (wv)); \
-    acc[6]  += dot(x4[xb0 +  6u * n4 + (idx4)], (wv)); \
-    acc[7]  += dot(x4[xb0 +  7u * n4 + (idx4)], (wv)); \
-    acc[8]  += dot(x4[xb0 +  8u * n4 + (idx4)], (wv)); \
-    acc[9]  += dot(x4[xb0 +  9u * n4 + (idx4)], (wv)); \
-    acc[10] += dot(x4[xb0 + 10u * n4 + (idx4)], (wv)); \
-    acc[11] += dot(x4[xb0 + 11u * n4 + (idx4)], (wv)); \
-    acc[12] += dot(x4[xb0 + 12u * n4 + (idx4)], (wv)); \
-    acc[13] += dot(x4[xb0 + 13u * n4 + (idx4)], (wv)); \
-    acc[14] += dot(x4[xb0 + 14u * n4 + (idx4)], (wv)); \
-    acc[15] += dot(x4[xb0 + 15u * n4 + (idx4)], (wv))
+float load_row_scale(uint r) {
+    if (r >= pc.m) return 0.0;
+    float sc = f16_to_f32(u16_at(pc.scales_off + r * 2u));
+    if (pc.has_row_scale != 0u) sc *= row_scale[pc.row_scale_off + r];
+    return sc;
+}
+
+#define ACC_2X16_ONE(b, idx4, wv0, wv1) \
+    { \
+        vec4 xv = x4[xb0 + (b) * n4 + (idx4)]; \
+        a0_##b += dot(xv, (wv0)); \
+        a1_##b += dot(xv, (wv1)); \
+    }
+
+#define ACC_2X16(idx4, wv0, wv1) \
+    if (nt == 16u) { \
+        ACC_2X16_ONE(0, idx4, wv0, wv1);  ACC_2X16_ONE(1, idx4, wv0, wv1); \
+        ACC_2X16_ONE(2, idx4, wv0, wv1);  ACC_2X16_ONE(3, idx4, wv0, wv1); \
+        ACC_2X16_ONE(4, idx4, wv0, wv1);  ACC_2X16_ONE(5, idx4, wv0, wv1); \
+        ACC_2X16_ONE(6, idx4, wv0, wv1);  ACC_2X16_ONE(7, idx4, wv0, wv1); \
+        ACC_2X16_ONE(8, idx4, wv0, wv1);  ACC_2X16_ONE(9, idx4, wv0, wv1); \
+        ACC_2X16_ONE(10, idx4, wv0, wv1); ACC_2X16_ONE(11, idx4, wv0, wv1); \
+        ACC_2X16_ONE(12, idx4, wv0, wv1); ACC_2X16_ONE(13, idx4, wv0, wv1); \
+        ACC_2X16_ONE(14, idx4, wv0, wv1); ACC_2X16_ONE(15, idx4, wv0, wv1); \
+    } else { \
+        ACC_2X16_ONE(0, idx4, wv0, wv1); \
+        if (nt > 1u)  { ACC_2X16_ONE(1, idx4, wv0, wv1); \
+        if (nt > 2u)  { ACC_2X16_ONE(2, idx4, wv0, wv1); \
+        if (nt > 3u)  { ACC_2X16_ONE(3, idx4, wv0, wv1); \
+        if (nt > 4u)  { ACC_2X16_ONE(4, idx4, wv0, wv1); \
+        if (nt > 5u)  { ACC_2X16_ONE(5, idx4, wv0, wv1); \
+        if (nt > 6u)  { ACC_2X16_ONE(6, idx4, wv0, wv1); \
+        if (nt > 7u)  { ACC_2X16_ONE(7, idx4, wv0, wv1); \
+        if (nt > 8u)  { ACC_2X16_ONE(8, idx4, wv0, wv1); \
+        if (nt > 9u)  { ACC_2X16_ONE(9, idx4, wv0, wv1); \
+        if (nt > 10u) { ACC_2X16_ONE(10, idx4, wv0, wv1); \
+        if (nt > 11u) { ACC_2X16_ONE(11, idx4, wv0, wv1); \
+        if (nt > 12u) { ACC_2X16_ONE(12, idx4, wv0, wv1); \
+        if (nt > 13u) { ACC_2X16_ONE(13, idx4, wv0, wv1); \
+        if (nt > 14u) { ACC_2X16_ONE(14, idx4, wv0, wv1); \
+        }}}}}}}}}}}}}} \
+    }
 
 void main(void) {
     const uint tid = gl_LocalInvocationID.x;
     const uint rloc = gl_LocalInvocationID.y;
     const uint lid = rloc * 64u + tid;
-    const uint row = gl_WorkGroupID.x * 4u + rloc;
+    const uint r0 = gl_WorkGroupID.x * 8u + rloc * 2u;
     const uint t0 = gl_WorkGroupID.y * 16u;
     const uint n = pc.n;
     const uint n4 = n >> 2u;
@@ -112,37 +138,42 @@ void main(void) {
     if (lid < lut_len) sh_lut[lid] = lut[pc.lut_off + lid];
     barrier();
 
-    const bool row_ok = row < pc.m;
-    float row_sc = 0.0;
-    if (row_ok) {
-        const uint nw = (n * k) / 32u;
-        const uint row_bytes = nw * 4u;
-        const uint codes_base = pc.codes_off + row * row_bytes;
-        g_word0 = codes_base >> 2u;
-        g_align_bits = (codes_base & 3u) * 8u;
-        g_row_words = (row_bytes * 8u + g_align_bits + 31u) >> 5u;
-        row_sc = f16_to_f32(u16_at(pc.scales_off + row * 2u));
-        if (pc.has_row_scale != 0u) row_sc *= row_scale[pc.row_scale_off + row];
-    }
+    const uint nw = (n * k) / 32u;
+    const uint row_bytes = nw * 4u;
+    const bool ok0 = (r0 + 0u) < pc.m;
+    const bool ok1 = (r0 + 1u) < pc.m;
 
-    float acc[16];
-    for (uint b = 0u; b < 16u; b++) acc[b] = 0.0;
+    const uint codes_base0 = pc.codes_off + r0 * row_bytes;
+    const uint w0_0 = codes_base0 >> 2u;
+    const uint w0_1 = ok1 ? (w0_0 + nw) : w0_0;
+    g_align_bits = (codes_base0 & 3u) * 8u;
+    g_row_words = (row_bytes * 8u + g_align_bits + 31u) >> 5u;
 
-    if (row_ok) {
+    const float sc0 = load_row_scale(r0 + 0u);
+    const float sc1 = load_row_scale(r0 + 1u);
+
+    float a0_0 = 0.0, a0_1 = 0.0, a0_2 = 0.0, a0_3 = 0.0, a0_4 = 0.0, a0_5 = 0.0, a0_6 = 0.0, a0_7 = 0.0;
+    float a0_8 = 0.0, a0_9 = 0.0, a0_10 = 0.0, a0_11 = 0.0, a0_12 = 0.0, a0_13 = 0.0, a0_14 = 0.0, a0_15 = 0.0;
+    float a1_0 = 0.0, a1_1 = 0.0, a1_2 = 0.0, a1_3 = 0.0, a1_4 = 0.0, a1_5 = 0.0, a1_6 = 0.0, a1_7 = 0.0;
+    float a1_8 = 0.0, a1_9 = 0.0, a1_10 = 0.0, a1_11 = 0.0, a1_12 = 0.0, a1_13 = 0.0, a1_14 = 0.0, a1_15 = 0.0;
+
+    if (ok0) {
         const uint xb0 = t0 * n4;
         if (k == 8u) {
             for (uint base = 0u; base < n; base += 256u) {
                 uint idx4 = (base >> 2u) + tid;
-                uint lo = (g_align_bits == 0u) ? word_raw(g_word0 + idx4) : bits_at((base + tid * 4u) * 8u);
-                vec4 wv = vec4(sh_lut[lo & 255u],
-                               sh_lut[(lo >> 8u) & 255u],
-                               sh_lut[(lo >> 16u) & 255u],
-                               sh_lut[lo >> 24u]);
-                if (nt == 16u) {
-                    ACC16(idx4, wv);
+                uint lo0, lo1;
+                if (g_align_bits == 0u) {
+                    lo0 = word_raw(w0_0 + idx4);
+                    lo1 = word_raw(w0_1 + idx4);
                 } else {
-                    for (uint b = 0u; b < nt; b++) acc[b] += dot(x4[xb0 + b * n4 + idx4], wv);
+                    uint bp = (base + tid * 4u) * 8u;
+                    lo0 = bits_at(w0_0, bp);
+                    lo1 = bits_at(w0_1, bp);
                 }
+                vec4 wv0 = vec4(sh_lut[lo0 & 255u], sh_lut[(lo0 >> 8u) & 255u], sh_lut[(lo0 >> 16u) & 255u], sh_lut[lo0 >> 24u]);
+                vec4 wv1 = vec4(sh_lut[lo1 & 255u], sh_lut[(lo1 >> 8u) & 255u], sh_lut[(lo1 >> 16u) & 255u], sh_lut[lo1 >> 24u]);
+                ACC_2X16(idx4, wv0, wv1);
             }
         } else if (k == 6u) {
             const uint b3 = tid * 3u;
@@ -150,26 +181,24 @@ void main(void) {
             const uint off = (b3 & 3u) << 3u;
             const uint wi1 = min(wi + 1u, 47u);
             for (uint base = 0u; base < n; base += 256u) {
-                uint lo;
+                uint lo0, lo1;
                 if (gl_SubgroupSize == 64u && g_align_bits == 0u) {
                     uint wbase = (base >> 8u) * 48u;
-                    uint w_in = (tid < 48u) ? word_raw(g_word0 + wbase + tid) : 0u;
-                    uint w0 = subgroupShuffle(w_in, wi);
-                    uint w1 = subgroupShuffle(w_in, wi1);
-                    lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                    uint in0 = (tid < 48u) ? word_raw(w0_0 + wbase + tid) : 0u;
+                    uint in1 = (tid < 48u) ? word_raw(w0_1 + wbase + tid) : 0u;
+                    uint p0 = subgroupShuffle(in0, wi), q0 = subgroupShuffle(in0, wi1);
+                    uint p1 = subgroupShuffle(in1, wi), q1 = subgroupShuffle(in1, wi1);
+                    lo0 = (off == 0u) ? p0 : ((p0 >> off) | (q0 << (32u - off)));
+                    lo1 = (off == 0u) ? p1 : ((p1 >> off) | (q1 << (32u - off)));
                 } else {
-                    lo = bits_at((3u * ((base >> 2u) + tid)) * 8u);
+                    uint bp = (3u * ((base >> 2u) + tid)) * 8u;
+                    lo0 = bits_at(w0_0, bp);
+                    lo1 = bits_at(w0_1, bp);
                 }
-                vec4 wv = vec4(sh_lut[lo & 63u],
-                               sh_lut[(lo >> 6u) & 63u],
-                               sh_lut[(lo >> 12u) & 63u],
-                               sh_lut[(lo >> 18u) & 63u]);
+                vec4 wv0 = vec4(sh_lut[lo0 & 63u], sh_lut[(lo0 >> 6u) & 63u], sh_lut[(lo0 >> 12u) & 63u], sh_lut[(lo0 >> 18u) & 63u]);
+                vec4 wv1 = vec4(sh_lut[lo1 & 63u], sh_lut[(lo1 >> 6u) & 63u], sh_lut[(lo1 >> 12u) & 63u], sh_lut[(lo1 >> 18u) & 63u]);
                 uint idx4 = (base >> 2u) + tid;
-                if (nt == 16u) {
-                    ACC16(idx4, wv);
-                } else {
-                    for (uint b = 0u; b < nt; b++) acc[b] += dot(x4[xb0 + b * n4 + idx4], wv);
-                }
+                ACC_2X16(idx4, wv0, wv1);
             }
         } else if (k == 5u) {
             const uint bpos = tid * 20u;
@@ -177,64 +206,80 @@ void main(void) {
             const uint off = bpos & 31u;
             const uint wi1 = min(wi + 1u, 39u);
             for (uint base = 0u; base < n; base += 256u) {
-                uint lo;
+                uint lo0, lo1;
                 if (gl_SubgroupSize == 64u && g_align_bits == 0u) {
                     uint wbase = (base >> 8u) * 40u;
-                    uint w_in = (tid < 40u) ? word_raw(g_word0 + wbase + tid) : 0u;
-                    uint w0 = subgroupShuffle(w_in, wi);
-                    uint w1 = subgroupShuffle(w_in, wi1);
-                    lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                    uint in0 = (tid < 40u) ? word_raw(w0_0 + wbase + tid) : 0u;
+                    uint in1 = (tid < 40u) ? word_raw(w0_1 + wbase + tid) : 0u;
+                    uint p0 = subgroupShuffle(in0, wi), q0 = subgroupShuffle(in0, wi1);
+                    uint p1 = subgroupShuffle(in1, wi), q1 = subgroupShuffle(in1, wi1);
+                    lo0 = (off == 0u) ? p0 : ((p0 >> off) | (q0 << (32u - off)));
+                    lo1 = (off == 0u) ? p1 : ((p1 >> off) | (q1 << (32u - off)));
                 } else {
-                    lo = bits_at((base + tid * 4u) * 5u);
+                    uint bp = (base + tid * 4u) * 5u;
+                    lo0 = bits_at(w0_0, bp);
+                    lo1 = bits_at(w0_1, bp);
                 }
-                vec4 wv = vec4(sh_lut[lo & 31u],
-                               sh_lut[(lo >> 5u) & 31u],
-                               sh_lut[(lo >> 10u) & 31u],
-                               sh_lut[(lo >> 15u) & 31u]);
+                vec4 wv0 = vec4(sh_lut[lo0 & 31u], sh_lut[(lo0 >> 5u) & 31u], sh_lut[(lo0 >> 10u) & 31u], sh_lut[(lo0 >> 15u) & 31u]);
+                vec4 wv1 = vec4(sh_lut[lo1 & 31u], sh_lut[(lo1 >> 5u) & 31u], sh_lut[(lo1 >> 10u) & 31u], sh_lut[(lo1 >> 15u) & 31u]);
                 uint idx4 = (base >> 2u) + tid;
-                if (nt == 16u) {
-                    ACC16(idx4, wv);
-                } else {
-                    for (uint b = 0u; b < nt; b++) acc[b] += dot(x4[xb0 + b * n4 + idx4], wv);
-                }
+                ACC_2X16(idx4, wv0, wv1);
             }
         } else {
             const uint wi = tid >> 1u;
             const uint hi_half = (tid & 1u) << 4u;
             for (uint base = 0u; base < n; base += 256u) {
-                uint lo;
+                uint lo0, lo1;
                 if (gl_SubgroupSize == 64u && g_align_bits == 0u) {
-                    uint w_in = (tid < 32u) ? word_raw(g_word0 + (base >> 3u) + tid) : 0u;
-                    lo = subgroupShuffle(w_in, wi) >> hi_half;
+                    uint wb = base >> 3u;
+                    uint in0 = (tid < 32u) ? word_raw(w0_0 + wb + tid) : 0u;
+                    uint in1 = (tid < 32u) ? word_raw(w0_1 + wb + tid) : 0u;
+                    lo0 = subgroupShuffle(in0, wi) >> hi_half;
+                    lo1 = subgroupShuffle(in1, wi) >> hi_half;
                 } else {
-                    lo = bits_at((base + tid * 4u) * 4u);
+                    uint bp = (base + tid * 4u) * 4u;
+                    lo0 = bits_at(w0_0, bp);
+                    lo1 = bits_at(w0_1, bp);
                 }
-                vec4 wv = vec4(sh_lut[lo & 15u],
-                               sh_lut[(lo >> 4u) & 15u],
-                               sh_lut[(lo >> 8u) & 15u],
-                               sh_lut[(lo >> 12u) & 15u]);
+                vec4 wv0 = vec4(sh_lut[lo0 & 15u], sh_lut[(lo0 >> 4u) & 15u], sh_lut[(lo0 >> 8u) & 15u], sh_lut[(lo0 >> 12u) & 15u]);
+                vec4 wv1 = vec4(sh_lut[lo1 & 15u], sh_lut[(lo1 >> 4u) & 15u], sh_lut[(lo1 >> 8u) & 15u], sh_lut[(lo1 >> 12u) & 15u]);
                 uint idx4 = (base >> 2u) + tid;
-                if (nt == 16u) {
-                    ACC16(idx4, wv);
-                } else {
-                    for (uint b = 0u; b < nt; b++) acc[b] += dot(x4[xb0 + b * n4 + idx4], wv);
-                }
+                ACC_2X16(idx4, wv0, wv1);
             }
         }
     }
 
-    if (gl_SubgroupSize == 64u) {
-        for (uint b = 0u; b < nt; b++) {
-            float v = subgroupAdd(acc[b] * row_sc);
-            if (row_ok && tid == 0u) y[(t0 + b) * pc.m + row] = v;
-        }
-    } else {
-        for (uint b = 0u; b < nt; b++) {
-            float ws = subgroupAdd(acc[b] * row_sc);
-            if ((tid & 31u) == 0u) red32[rloc][tid >> 5u] = ws;
-            barrier();
-            if (row_ok && tid == 0u) y[(t0 + b) * pc.m + row] = red32[rloc][0] + red32[rloc][1];
-            barrier();
-        }
+#define RED_ROW_ONE(acc_v, sc_v, ok_v, row_v, b) \
+    if (gl_SubgroupSize == 64u) { \
+        float v = subgroupAdd((acc_v) * (sc_v)); \
+        if ((ok_v) && tid == 0u) y[(t0 + (b)) * pc.m + (row_v)] = v; \
+    } else { \
+        float ws = subgroupAdd((acc_v) * (sc_v)); \
+        if ((tid & 31u) == 0u) red32[rloc][tid >> 5u] = ws; \
+        barrier(); \
+        if ((ok_v) && tid == 0u) y[(t0 + (b)) * pc.m + (row_v)] = red32[rloc][0] + red32[rloc][1]; \
+        barrier(); \
     }
+
+#define RED_2ROWS(b) \
+    RED_ROW_ONE(a0_##b, sc0, ok0, r0 + 0u, b); \
+    RED_ROW_ONE(a1_##b, sc1, ok1, r0 + 1u, b);
+
+    RED_2ROWS(0);
+    if (nt > 1u)  { RED_2ROWS(1);
+    if (nt > 2u)  { RED_2ROWS(2);
+    if (nt > 3u)  { RED_2ROWS(3);
+    if (nt > 4u)  { RED_2ROWS(4);
+    if (nt > 5u)  { RED_2ROWS(5);
+    if (nt > 6u)  { RED_2ROWS(6);
+    if (nt > 7u)  { RED_2ROWS(7);
+    if (nt > 8u)  { RED_2ROWS(8);
+    if (nt > 9u)  { RED_2ROWS(9);
+    if (nt > 10u) { RED_2ROWS(10);
+    if (nt > 11u) { RED_2ROWS(11);
+    if (nt > 12u) { RED_2ROWS(12);
+    if (nt > 13u) { RED_2ROWS(13);
+    if (nt > 14u) { RED_2ROWS(14);
+    if (nt > 15u) { RED_2ROWS(15);
+    }}}}}}}}}}}}}}}
 }
