@@ -250,20 +250,30 @@ static void stage_tensor(p36_lamq_session *s, uint32_t slot, const char *tag,
     if (trace) stage_report(s, slot, tag, t, n);
 }
 
-/* y[rows] = W @ x for a steering matrix, on the GPU; y is a view the caller owns. */
-static bool steer_matvec(const p36_lamq_session *s, const char *key, p36_gpu_tensor *y,
-                         const p36_gpu_tensor *x, uint32_t rows, uint32_t cols, char *err,
-                         size_t errlen) {
+/* y[n_tok, rows] = W[rows, cols] @ x[n_tok, cols] for a steering matrix. */
+static bool steer_matvec_batch(const p36_lamq_session *s, const char *key, p36_gpu_tensor *y,
+                               const p36_gpu_tensor *x, uint32_t rows, uint32_t cols,
+                               uint32_t n_tok, float scale, char *err, size_t errlen) {
     host_w w;
     if (!host_weight(s, key, &w, err, errlen)) return false;
     if (w.rows < rows || w.cols != cols) return fail(err, errlen, "%s is %ux%u", key, w.rows, w.cols);
     const uint8_t *map;
     uint64_t map_bytes, off, bytes;
     if (!steer_view(s, key, &map, &map_bytes, &off, &bytes, err, errlen)) return false;
-    const int ok = w.dtype == P36_LAMQ_DT_F32
-        ? p36_gpu_matmul_f32_tensor(y, map, map_bytes, off, cols, rows, x, 1)
-        : p36_gpu_matmul_bf16_scaled_tensor(y, map, map_bytes, off, cols, rows, x, 1, 1.0f);
-    return ok || fail(err, errlen, "%s matmul failed", key);
+    if (w.dtype == P36_LAMQ_DT_F32) {
+        if (scale != 1.0f) return fail(err, errlen, "%s f32 scaled batch unsupported", key);
+        return p36_gpu_matmul_f32_tensor(y, map, map_bytes, off, cols, rows, x, n_tok) ||
+               fail(err, errlen, "%s matmul failed", key);
+    }
+    return p36_gpu_matmul_bf16_scaled_tensor(y, map, map_bytes, off, cols, rows, x, n_tok, scale) ||
+           fail(err, errlen, "%s matmul failed", key);
+}
+
+/* y[rows] = W @ x for a steering matrix, on the GPU; y is a view the caller owns. */
+static bool steer_matvec(const p36_lamq_session *s, const char *key, p36_gpu_tensor *y,
+                         const p36_gpu_tensor *x, uint32_t rows, uint32_t cols, char *err,
+                         size_t errlen) {
+    return steer_matvec_batch(s, key, y, x, rows, cols, 1u, 1.0f, err, errlen);
 }
 
 /* ---- GDN alpha/beta from the steering mirror --------------------------- */
@@ -950,4 +960,374 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
     s->stats.stage_ms[P36_LAMQ_STAGE_HEAD] += now_ms() - t0;
     s->stats.steps++;
     return true;
+}
+
+/* ---- Batched M>1 prefill ---------------------------------------------- */
+
+typedef struct {
+    p36_gpu_tensor *x, *xn, *li, *lo, *inj, *gate, *norm, *blk, *emb;
+    p36_gpu_tensor *qkv, *zg, *beta, *alpha, *conv, *q, *k, *v, *gb, *proj;
+    p36_gpu_tensor *qg, *ak, *av, *aq, *aout, *scores;
+    p36_gpu_tensor *ple_stage, *ple_gate, *ple_value, *ple_gated, *ple_seq;
+    p36_gpu_tensor *sh_gate, *sh_up, *sh_out, *rtr_logits, *sgate_out;
+} prefill_bufs;
+
+static void prefill_bufs_free(prefill_bufs *b) {
+    free_tensor(&b->x); free_tensor(&b->xn); free_tensor(&b->li); free_tensor(&b->lo);
+    free_tensor(&b->inj); free_tensor(&b->gate); free_tensor(&b->norm); free_tensor(&b->blk);
+    free_tensor(&b->emb); free_tensor(&b->qkv); free_tensor(&b->zg); free_tensor(&b->beta);
+    free_tensor(&b->alpha); free_tensor(&b->conv); free_tensor(&b->q); free_tensor(&b->k);
+    free_tensor(&b->v); free_tensor(&b->gb); free_tensor(&b->proj); free_tensor(&b->qg);
+    free_tensor(&b->ak); free_tensor(&b->av); free_tensor(&b->aq); free_tensor(&b->aout);
+    free_tensor(&b->scores); free_tensor(&b->ple_stage); free_tensor(&b->ple_gate);
+    free_tensor(&b->ple_value); free_tensor(&b->ple_gated); free_tensor(&b->ple_seq);
+    free_tensor(&b->sh_gate); free_tensor(&b->sh_up); free_tensor(&b->sh_out);
+    free_tensor(&b->rtr_logits); free_tensor(&b->sgate_out);
+}
+
+static bool prefill_bufs_alloc(prefill_bufs *b, uint32_t nt, uint32_t kv_cap) {
+    memset(b, 0, sizeof(*b));
+    b->x          = alloc_f32(nt * Q4_HC_DIM, "pf x");
+    b->xn         = alloc_f32(nt * Q4_HC_DIM, "pf xn");
+    b->li         = alloc_f32(nt * 256u, "pf li");
+    b->lo         = alloc_f32(nt * 256u, "pf lo");
+    b->inj        = alloc_f32(nt * Q4_HC, "pf inj");
+    b->gate       = alloc_f32(nt * Q4_HC_DIM, "pf gate");
+    b->norm       = alloc_f32(nt * Q4_HIDDEN, "pf norm");
+    b->blk        = alloc_f32(nt * Q4_HIDDEN, "pf blk");
+    b->emb        = alloc_f32(nt * Q4_HIDDEN, "pf emb");
+    b->qkv        = alloc_f32(nt * Q4_CONV_DIM, "pf qkv");
+    b->zg         = alloc_f32(nt * Q4_INNER, "pf zg");
+    b->beta       = alloc_f32(nt * Q4_DT_RANK, "pf beta");
+    b->alpha      = alloc_f32(nt * Q4_DT_RANK, "pf alpha");
+    b->conv       = alloc_f32(nt * Q4_CONV_DIM, "pf conv");
+    b->q          = alloc_f32(nt * Q4_INNER, "pf q");
+    b->k          = alloc_f32(nt * Q4_INNER, "pf k");
+    b->v          = alloc_f32(nt * Q4_INNER, "pf v");
+    b->gb         = alloc_f32(nt * (2u * Q4_DT_RANK), "pf gb");
+    b->proj       = alloc_f32(nt * Q4_INNER, "pf proj");
+    b->qg         = alloc_f32(nt * (Q4_HEAD * Q4_HEAD_DIM * 2u), "pf qg");
+    b->ak         = alloc_f32(nt * (Q4_KV_HEAD * Q4_HEAD_DIM), "pf ak");
+    b->av         = alloc_f32(nt * (Q4_KV_HEAD * Q4_VALUE_DIM), "pf av");
+    b->aq         = alloc_f32(nt * (Q4_HEAD * Q4_HEAD_DIM), "pf aq");
+    b->aout       = alloc_f32(nt * Q4_INNER, "pf aout");
+    b->scores     = alloc_f32(nt * Q4_HEAD * kv_cap, "pf scores");
+    b->ple_stage  = alloc_f32(nt * Q4_PLE_HEADS * Q4_PLE_DIM, "pf ple_stage");
+    b->ple_gate   = alloc_f32(nt * Q4_HC_DIM, "pf ple_gate");
+    b->ple_value  = alloc_f32(nt * Q4_HIDDEN, "pf ple_value");
+    b->ple_gated  = alloc_f32(nt * Q4_HC_DIM, "pf ple_gated");
+    b->ple_seq    = alloc_f32((nt + Q4_PLE_HIST) * Q4_HC_DIM, "pf ple_seq");
+    b->sh_gate    = alloc_f32(nt * Q4_FF_EXP, "pf sh_gate");
+    b->sh_up      = alloc_f32(nt * Q4_FF_EXP, "pf sh_up");
+    b->sh_out     = alloc_f32(nt * Q4_HIDDEN, "pf sh_out");
+    b->rtr_logits = alloc_f32(nt * Q4_EXPERT, "pf rtr_logits");
+    b->sgate_out  = alloc_f32(nt, "pf sgate_out");
+    if (!b->x || !b->xn || !b->li || !b->lo || !b->inj || !b->gate || !b->norm ||
+        !b->blk || !b->emb || !b->qkv || !b->zg || !b->beta || !b->alpha || !b->conv ||
+        !b->q || !b->k || !b->v || !b->gb || !b->proj || !b->qg || !b->ak || !b->av ||
+        !b->aq || !b->aout || !b->scores || !b->ple_stage || !b->ple_gate || !b->ple_value ||
+        !b->ple_gated || !b->ple_seq || !b->sh_gate || !b->sh_up || !b->sh_out ||
+        !b->rtr_logits || !b->sgate_out) {
+        prefill_bufs_free(b);
+        return false;
+    }
+    return true;
+}
+
+static bool hc_mix_batch(p36_lamq_session *s, prefill_bufs *b, uint32_t layer,
+                         const char *norm_key, const char *down_op, const char *up_op,
+                         uint32_t nt, char *err, size_t errlen) {
+    host_w w;
+    if (!host_weight(s, norm_key, &w, err, errlen)) return false;
+    if (!p36_gpu_qwen4_hc_norm_tensor(b->xn, b->x, w.data, w.bytes, 0, nt, Q4_EPS))
+        return fail(err, errlen, "%s: hc_norm batch failed", norm_key);
+    if (p36_lamq_gpu_apply_op_batch(s->g, layer, down_op, b->xn, b->li, nt) != 1)
+        return fail(err, errlen, "%s: apply_op_batch failed", down_op);
+    char key[512];
+    snprintf(key, sizeof(key),
+             "model.language_model.layers.%u.%s.block_inject_weight.weight", layer,
+             strstr(norm_key, "mlp_hyper") ? "mlp_hyper_connection" : "attn_hyper_connection");
+    if (!steer_matvec_batch(s, key, b->inj, b->xn, Q4_HC, Q4_HC_DIM, nt, 0.25f, err, errlen))
+        return false;
+    if (!p36_gpu_qwen4_hc_lo_tensor(b->lo, NULL, b->li, 256u, nt))
+        return fail(err, errlen, "L%02u hc_lo batch failed", layer);
+    if (p36_lamq_gpu_apply_op_batch(s->g, layer, up_op, b->lo, b->gate, nt) != 1)
+        return fail(err, errlen, "%s: apply_op_batch failed", up_op);
+    if (!p36_gpu_qwen4_hc_mean_tensor(b->norm, b->xn, b->gate, nt))
+        return fail(err, errlen, "L%02u hc_mean batch failed", layer);
+    return true;
+}
+
+static bool ple_block_batch(p36_lamq_session *s, prefill_bufs *b, uint32_t layer,
+                            const uint32_t *tokens, uint32_t nt, char *err, size_t errlen) {
+    const uint32_t e_dim = Q4_PLE_HEADS * Q4_PLE_DIM;
+    const uint32_t per_gram = Q4_PLE_HEADS / (Q4_PLE_NGRAM - 1u);
+    float *emb = malloc((size_t)nt * e_dim * sizeof(float));
+    if (!emb) return fail(err, errlen, "PLE batch emb OOM");
+    for (uint32_t t = 0; t < nt; t++) {
+        s->hist[2] = s->hist[1];
+        s->hist[1] = s->hist[0];
+        s->hist[0] = tokens[t];
+        s->hist_valid = true;
+        uint64_t ctx[Q4_PLE_NGRAM];
+        bool cut = false;
+        ctx[0] = s->hist[0];
+        for (uint32_t k = 1; k < Q4_PLE_NGRAM; k++) {
+            const bool have = s->hist_valid && s->hist[k] != UINT32_MAX;
+            const uint32_t id = have ? s->hist[k] : s->ple_eos;
+            cut = cut || !have || id == s->ple_eos;
+            ctx[k] = cut ? s->ple_eos : id;
+        }
+        for (uint32_t n = 2; n <= Q4_PLE_NGRAM; n++) {
+            uint64_t hm = ctx[0] * (uint64_t)s->ple_mult[0];
+            for (uint32_t j = 1; j < n; j++) hm ^= ctx[j] * (uint64_t)s->ple_mult[j];
+            const int64_t mixed = (int64_t)hm;
+            for (uint32_t gg = 0; gg < per_gram; gg++) {
+                const uint32_t h = (n - 2u) * per_gram + gg;
+                int64_t r = mixed % (int64_t)s->ple_vocab[h];
+                if (r < 0) r += (int64_t)s->ple_vocab[h];
+                const uint64_t row = (uint64_t)r + (uint64_t)s->ple_off[h];
+                if (!p36_lamq_ref_ple_row(s->m, row, s->ple_raw, 1u << 16,
+                                          emb + (size_t)t * e_dim + h * Q4_PLE_DIM)) {
+                    free(emb);
+                    return fail(err, errlen, "PLE batch row %llu failed", (unsigned long long)row);
+                }
+            }
+        }
+    }
+    const bool wok = p36_gpu_tensor_write(b->ple_stage, 0, emb, (uint64_t)nt * e_dim * sizeof(float));
+    free(emb);
+    if (!wok) return fail(err, errlen, "PLE batch stage write");
+    if (p36_lamq_gpu_apply_op_batch(s->g, layer, "ple_key", b->ple_stage, b->ple_gate, nt) != 1 ||
+        p36_lamq_gpu_apply_op_batch(s->g, layer, "ple_value", b->ple_stage, b->ple_value, nt) != 1)
+        return fail(err, errlen, "L%02u ple_key/value batch failed", layer);
+    const uint8_t *map = NULL;
+    uint64_t map_bytes = 0, nk_off = 0, nk_b = 0, nq_off = 0, nq_b = 0, nc_off = 0, nc_b = 0,
+             cw_off = 0, cw_b = 0;
+    char key[512];
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.ple.norm_key.weight", layer);
+    if (!steer_view(s, key, &map, &map_bytes, &nk_off, &nk_b, err, errlen)) return false;
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.ple.norm_query.weight", layer);
+    if (!steer_view(s, key, &map, &map_bytes, &nq_off, &nq_b, err, errlen)) return false;
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.ple.norm_conv.weight", layer);
+    if (!steer_view(s, key, &map, &map_bytes, &nc_off, &nc_b, err, errlen)) return false;
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.ple.conv1d.weight", layer);
+    if (!steer_view(s, key, &map, &map_bytes, &cw_off, &cw_b, err, errlen)) return false;
+    if (!p36_gpu_qwen4_ple_tensor(b->x, b->ple_gate, b->ple_value, b->ple_gated, b->ple_seq,
+                                  s->ple_state, map, map_bytes, nk_off, nq_off, nc_off, cw_off,
+                                  nt, Q4_EPS))
+        return fail(err, errlen, "L%02u ple batch failed", layer);
+    return true;
+}
+
+static bool gdn_block_batch(p36_lamq_session *s, prefill_bufs *b, uint32_t layer,
+                            uint32_t nt, char *err, size_t errlen) {
+    char key[512];
+    if (p36_lamq_gpu_apply_op_batch(s->g, layer, "qkv", b->norm, b->qkv, nt) != 1 ||
+        p36_lamq_gpu_apply_op_batch(s->g, layer, "z", b->norm, b->zg, nt) != 1)
+        return fail(err, errlen, "L%02u gdn qkv/z batch failed", layer);
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.linear_attn.in_proj_b.weight", layer);
+    if (!steer_matvec_batch(s, key, b->beta, b->norm, Q4_DT_RANK, Q4_HIDDEN, nt, 1.0f, err, errlen))
+        return false;
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.linear_attn.in_proj_a.weight", layer);
+    if (!steer_matvec_batch(s, key, b->alpha, b->norm, Q4_DT_RANK, Q4_HIDDEN, nt, 1.0f, err, errlen))
+        return false;
+    if (!p36_gpu_recurrent_conv_silu_tensor(s->gdn_conv[layer], b->qkv, b->conv,
+                                            s->conv_w[layer],
+                                            (uint64_t)Q4_CONV_DIM * Q4_CONV * 4u, 0,
+                                            Q4_CONV_DIM, Q4_CONV, nt))
+        return fail(err, errlen, "L%02u conv_silu batch failed", layer);
+    if (!p36_gpu_delta_net_gates_tensor(b->gb, b->alpha, b->beta, s->gates_w[layer],
+                                        (uint64_t)2u * Q4_DT_RANK * 4u, 0,
+                                        (uint64_t)Q4_DT_RANK * 4u, Q4_DT_RANK, nt))
+        return fail(err, errlen, "L%02u delta gates batch failed", layer);
+    if (!p36_gpu_delta_qkv_l2_norm_interleaved_tensor(b->q, b->k, b->v, b->conv, Q4_DT_RANK,
+                                                      Q4_GROUP, Q4_STATE, Q4_CONV_DIM, nt, Q4_EPS))
+        return fail(err, errlen, "L%02u delta qkv batch failed", layer);
+    if (!p36_gpu_delta_net_decode_tensor(s->gdn_state[layer], b->q, b->k, b->v, b->gb,
+                                         b->proj, Q4_DT_RANK, Q4_STATE, nt))
+        return fail(err, errlen, "L%02u delta decode batch failed", layer);
+    host_w w;
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.linear_attn.norm.weight", layer);
+    if (!host_weight(s, key, &w, err, errlen)) return false;
+    if (!p36_gpu_rms_norm_weight_rows_tensor(b->proj, b->proj, w.data, w.bytes, 0, Q4_STATE,
+                                             nt * Q4_DT_RANK, Q4_EPS))
+        return fail(err, errlen, "L%02u ssm norm batch failed", layer);
+    if (!p36_gpu_qwen4_sigmoid_mul_tensor(b->proj, b->proj, b->zg, nt * Q4_INNER))
+        return fail(err, errlen, "L%02u gdn gate batch failed", layer);
+    if (p36_lamq_gpu_apply_op_batch(s->g, layer, "ssm_out", b->proj, b->blk, nt) != 1)
+        return fail(err, errlen, "L%02u ssm_out batch failed", layer);
+    return true;
+}
+
+static bool attn_block_batch(p36_lamq_session *s, prefill_bufs *b, uint32_t layer,
+                             uint32_t pos0, uint32_t nt, char *err, size_t errlen) {
+    host_w w;
+    char key[512];
+    if (p36_lamq_gpu_apply_op_batch(s->g, layer, "attn_q", b->norm, b->qg, nt) != 1 ||
+        p36_lamq_gpu_apply_op_batch(s->g, layer, "attn_k", b->norm, b->ak, nt) != 1 ||
+        p36_lamq_gpu_apply_op_batch(s->g, layer, "attn_v", b->norm, b->av, nt) != 1)
+        return fail(err, errlen, "L%02u attn qkv batch failed", layer);
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.self_attn.q_norm.weight", layer);
+    if (!host_weight(s, key, &w, err, errlen)) return false;
+    if (!p36_gpu_rms_norm_rope_qwen_rows_tensor(b->aq, b->qg, w.data, w.bytes, 0,
+                                                Q4_HEAD_DIM * 2u, Q4_HEAD, pos0, nt, Q4_EPS))
+        return fail(err, errlen, "L%02u q norm+rope batch failed", layer);
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.self_attn.k_norm.weight", layer);
+    if (!host_weight(s, key, &w, err, errlen)) return false;
+    if (!p36_gpu_rms_norm_rope_qwen_rows_tensor(b->ak, b->ak, w.data, w.bytes, 0, Q4_HEAD_DIM,
+                                                Q4_KV_HEAD, pos0, nt, Q4_EPS))
+        return fail(err, errlen, "L%02u k norm+rope batch failed", layer);
+    if (!p36_gpu_attn_kv_store_tensor(s->k_cache[layer], s->v_cache[layer], b->ak, b->av, pos0, nt,
+                                      s->kv_cap, Q4_KV_HEAD * Q4_HEAD_DIM,
+                                      Q4_KV_HEAD * Q4_VALUE_DIM, 0, 0,
+                                      Q4_KV_HEAD * Q4_HEAD_DIM * 2u,
+                                      Q4_KV_HEAD * Q4_VALUE_DIM * 2u))
+        return fail(err, errlen, "L%02u kv store batch failed", layer);
+    if (!p36_gpu_attn_decode_tensor(b->aout, b->aq, b->qg, s->k_cache[layer], s->v_cache[layer],
+                                    b->scores, NULL, 0, 0, false, pos0, nt, Q4_HEAD, Q4_KV_HEAD,
+                                    Q4_HEAD_DIM, 0, 0, Q4_KV_HEAD * Q4_HEAD_DIM * 2u,
+                                    Q4_KV_HEAD * Q4_VALUE_DIM * 2u))
+        return fail(err, errlen, "L%02u attn decode batch failed", layer);
+    if (p36_lamq_gpu_apply_op_batch(s->g, layer, "attn_out", b->aout, b->blk, nt) != 1)
+        return fail(err, errlen, "L%02u attn_out batch failed", layer);
+    return true;
+}
+
+static bool moe_block_batch(p36_lamq_session *s, prefill_bufs *b, uint32_t layer,
+                            uint32_t nt, char *err, size_t errlen) {
+    char key[512];
+    if (p36_lamq_gpu_apply_op_batch(s->g, layer, "shared_gate", b->norm, b->sh_gate, nt) != 1 ||
+        p36_lamq_gpu_apply_op_batch(s->g, layer, "shared_up", b->norm, b->sh_up, nt) != 1)
+        return fail(err, errlen, "L%02u shared_gate/up batch failed", layer);
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.mlp.gate.weight", layer);
+    if (!steer_matvec_batch(s, key, b->rtr_logits, b->norm, Q4_EXPERT, Q4_HIDDEN, nt, 1.0f, err, errlen))
+        return false;
+    snprintf(key, sizeof(key), "model.language_model.layers.%u.mlp.shared_expert_gate.weight", layer);
+    if (!steer_matvec_batch(s, key, b->sgate_out, b->norm, 1u, Q4_HIDDEN, nt, 1.0f, err, errlen))
+        return false;
+    if (!p36_gpu_swiglu_tensor(b->sh_gate, b->sh_gate, b->sh_up, nt * Q4_FF_EXP, 0.0f, 1.0f))
+        return fail(err, errlen, "L%02u shared swiglu batch failed", layer);
+    if (p36_lamq_gpu_apply_op_batch(s->g, layer, "shared_down", b->sh_gate, b->sh_out, nt) != 1)
+        return fail(err, errlen, "L%02u shared_down batch failed", layer);
+
+    /* Stage P1: per-token device-side routed MoE step (zero host syncs). */
+    for (uint32_t t = 0; t < nt; t++) {
+        if (!p36_gpu_tensor_copy(s->hd, 0, b->rtr_logits, (uint64_t)t * Q4_EXPERT * 4u,
+                                 (uint64_t)Q4_EXPERT * 4u) ||
+            !p36_gpu_tensor_copy(s->hd, (uint64_t)Q4_EXPERT * 4u, b->sgate_out, (uint64_t)t * 4u, 4u) ||
+            !p36_gpu_tensor_copy(s->dn_all, (uint64_t)Q4_TOP_K * Q4_HIDDEN * 4u, b->sh_out,
+                                 (uint64_t)t * Q4_HIDDEN * 4u, (uint64_t)Q4_HIDDEN * 4u))
+            return fail(err, errlen, "L%02u moe batch copy failed", layer);
+        p36_gpu_tensor *xt = p36_gpu_tensor_view(b->norm, (uint64_t)t * Q4_HIDDEN * 4u,
+                                                 (uint64_t)Q4_HIDDEN * 4u);
+        p36_gpu_tensor *bt = p36_gpu_tensor_view(b->blk, (uint64_t)t * Q4_HIDDEN * 4u,
+                                                 (uint64_t)Q4_HIDDEN * 4u);
+        const int ok = xt && bt &&
+            p36_lamq_gpu_moe_routed_step(s->g, layer, s->hd, xt, s->dn_all, bt,
+                                         Q4_EXPERT, Q4_TOP_K, s->cfg.norm_topk_prob, false);
+        p36_gpu_tensor_free(xt);
+        p36_gpu_tensor_free(bt);
+        if (!ok) return fail(err, errlen, "L%02u moe routed step t=%u failed", layer, t);
+    }
+    return true;
+}
+
+bool p36_lamq_prefill(p36_lamq_session *s, const uint32_t *tokens, uint32_t n_tok,
+                      uint32_t pos0, char *err, size_t errlen) {
+    if (!s || !tokens || !n_tok) return fail(err, errlen, "invalid prefill args");
+    if (n_tok == 1u) return p36_lamq_step(s, tokens[0], pos0, false, err, errlen);
+    if (pos0 + n_tok > s->kv_cap)
+        return fail(err, errlen, "prefill %u+%u past kv_cap %u", pos0, n_tok, s->kv_cap);
+
+    uint32_t chunk_cap = 64u;
+    const char *env_c = getenv("P36_LAMQ_PREFILL_CHUNK");
+    if (env_c && atoi(env_c) > 0) chunk_cap = (uint32_t)atoi(env_c);
+    if (chunk_cap > n_tok) chunk_cap = n_tok;
+
+    prefill_bufs b;
+    if (!prefill_bufs_alloc(&b, chunk_cap, s->kv_cap))
+        return fail(err, errlen, "prefill scratch alloc failed (chunk=%u)", chunk_cap);
+    float *emb_host = malloc((size_t)chunk_cap * Q4_HIDDEN * sizeof(float));
+    if (!emb_host) {
+        prefill_bufs_free(&b);
+        return fail(err, errlen, "prefill emb host OOM");
+    }
+
+    for (uint32_t off = 0; off < n_tok; off += chunk_cap) {
+        const uint32_t nt = (n_tok - off > chunk_cap) ? chunk_cap : (n_tok - off);
+        for (uint32_t t = 0; t < nt; t++) {
+            if (!p36_lamq_ref_rows_row(s->m, &s->m->embed, tokens[off + t],
+                                       emb_host + (size_t)t * Q4_HIDDEN)) {
+                free(emb_host);
+                prefill_bufs_free(&b);
+                return fail(err, errlen, "embed row %u failed", tokens[off + t]);
+            }
+        }
+        if (!p36_gpu_tensor_write(b.emb, 0, emb_host, (uint64_t)nt * Q4_HIDDEN * sizeof(float)) ||
+            !p36_gpu_qwen4_hc_combine_tensor(b.x, b.emb, NULL, nt)) {
+            free(emb_host);
+            prefill_bufs_free(&b);
+            return fail(err, errlen, "prefill embed upload failed");
+        }
+
+        const bool skip_ple = getenv("P36_LAMQ_NO_PLE") != NULL;
+        for (uint32_t il = 0; il < s->n_layers; il++) {
+            if (il == s->ple_layer && !skip_ple) {
+                if (!ple_block_batch(s, &b, il, tokens + off, nt, err, errlen)) goto fail_pf;
+            }
+            char norm_key[512];
+            snprintf(norm_key, sizeof(norm_key),
+                     "model.language_model.layers.%u.attn_hyper_connection.hc_norm.weight", il);
+            if (!hc_mix_batch(s, &b, il, norm_key, "hc_attn_down", "hc_attn_up", nt, err, errlen))
+                goto fail_pf;
+            const bool full = s->m->layer_type[il] == 1;
+            if (!(full ? attn_block_batch(s, &b, il, pos0 + off, nt, err, errlen)
+                       : gdn_block_batch(s, &b, il, nt, err, errlen)))
+                goto fail_pf;
+            if (!p36_gpu_qwen4_hc_combine_tensor(b.x, b.blk, b.inj, nt)) {
+                fail(err, errlen, "L%02u attn combine batch failed", il);
+                goto fail_pf;
+            }
+            snprintf(norm_key, sizeof(norm_key),
+                     "model.language_model.layers.%u.mlp_hyper_connection.hc_norm.weight", il);
+            if (!hc_mix_batch(s, &b, il, norm_key, "hc_ffn_down", "hc_ffn_up", nt, err, errlen))
+                goto fail_pf;
+            if (!moe_block_batch(s, &b, il, nt, err, errlen)) goto fail_pf;
+            if (!p36_gpu_qwen4_hc_combine_tensor(b.x, b.blk, b.inj, nt)) {
+                fail(err, errlen, "L%02u ffn combine batch failed", il);
+                goto fail_pf;
+            }
+        }
+        if (skip_ple) {
+            for (uint32_t t = 0; t < nt; t++) {
+                s->hist[2] = s->hist[1];
+                s->hist[1] = s->hist[0];
+                s->hist[0] = tokens[off + t];
+                s->hist_valid = true;
+            }
+        }
+
+        if (off + nt == n_tok) {
+            /* Only compute output mixer + LM head on the final prompt token! */
+            if (!p36_gpu_tensor_copy(s->x, 0, b.x, (uint64_t)(nt - 1u) * Q4_HC_DIM * 4u,
+                                     (uint64_t)Q4_HC_DIM * 4u) ||
+                !hc_mix_output(s, err, errlen) ||
+                !p36_lamq_gpu_head_logits(s->g, s->norm, s->logits) ||
+                !p36_gpu_tensor_read(s->logits, 0, s->logits_host,
+                                     (uint64_t)s->m->vocab_size * 4u)) {
+                fail(err, errlen, "prefill final head failed");
+                goto fail_pf;
+            }
+        }
+    }
+    s->stats.steps += n_tok;
+    free(emb_host);
+    prefill_bufs_free(&b);
+    return true;
+
+fail_pf:
+    free(emb_host);
+    prefill_bufs_free(&b);
+    return false;
 }

@@ -59,6 +59,11 @@ void p36_lamq_session_free(p36_lamq_session *s);
 bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace,
                    char *err, size_t errlen);
 
+/* Batched M>1 prefill of `n_tok` tokens starting at `pos0`, leaving the final
+ * token's vocabulary-ordered logits in p36_lamq_logits(). */
+bool p36_lamq_prefill(p36_lamq_session *s, const uint32_t *tokens, uint32_t n_tok,
+                      uint32_t pos0, char *err, size_t errlen);
+
 const float *p36_lamq_logits(const p36_lamq_session *s);
 const p36_lamq_session_stats *p36_lamq_session_get_stats(const p36_lamq_session *s);
 

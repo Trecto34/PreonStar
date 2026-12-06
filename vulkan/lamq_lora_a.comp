@@ -25,19 +25,21 @@ shared float red[8];
 
 void main(void) {
     const uint r = gl_WorkGroupID.x;
+    const uint tok = gl_WorkGroupID.y;
     const uint lid = gl_LocalInvocationID.x;
     if (r >= pc.rank) return;
 
+    const uint xbase = tok * pc.n;
     const uint arow = pc.a_off + r * pc.n;
     float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
     uint i = lid;
     for (; i + 768u < pc.n; i += 1024u) {
-        a0 += x[i] * arena[arow + i];
-        a1 += x[i + 256u] * arena[arow + i + 256u];
-        a2 += x[i + 512u] * arena[arow + i + 512u];
-        a3 += x[i + 768u] * arena[arow + i + 768u];
+        a0 += x[xbase + i] * arena[arow + i];
+        a1 += x[xbase + i + 256u] * arena[arow + i + 256u];
+        a2 += x[xbase + i + 512u] * arena[arow + i + 512u];
+        a3 += x[xbase + i + 768u] * arena[arow + i + 768u];
     }
-    for (; i < pc.n; i += 256u) a0 += x[i] * arena[arow + i];
+    for (; i < pc.n; i += 256u) a0 += x[xbase + i] * arena[arow + i];
 
     float ws = subgroupAdd((a0 + a1) + (a2 + a3));
     if (gl_SubgroupInvocationID == 0u) red[gl_SubgroupID] = ws;
@@ -45,6 +47,6 @@ void main(void) {
     if (lid == 0u) {
         float v = 0.0;
         for (uint w = 0u; w < gl_NumSubgroups; w++) v += red[w];
-        dx[r] = v;
+        dx[tok * pc.rank + r] = v;
     }
 }

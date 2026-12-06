@@ -42,7 +42,7 @@ int main(int argc, char **argv) {
     uint32_t ids[512];
     uint32_t n_ids = 0;
     uint32_t steps = 16, layers = 0, kv_cap = 512;
-    bool trace = false;
+    bool trace = false, use_prefill = false;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--ids") && i + 1 < argc) {
             char *list = argv[++i], *tok = strtok(list, ",");
@@ -54,6 +54,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--layers") && i + 1 < argc) layers = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--kv-cap") && i + 1 < argc) kv_cap = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace")) trace = true;
+        else if (!strcmp(argv[i], "--prefill")) use_prefill = true;
         else {
             fprintf(stderr, "unknown argument %s\n", argv[i]);
             return 2;
@@ -96,30 +97,34 @@ int main(int argc, char **argv) {
     printf("\n");
 
     const double t_prompt = now_ms();
-    for (uint32_t i = 0; i < n_ids; i++) {
-        const bool show = trace && (i + 1 == n_ids);
-        if (show) printf("\n== step %u, token %u, pos %u ==\n", 0u, ids[i], pos);
-        if (!p36_lamq_step(s, ids[i], pos++, show, err, sizeof(err))) {
-            fprintf(stderr, "step %u failed: %s\n", pos, err);
+    if (use_prefill && n_ids > 1u) {
+        if (!p36_lamq_prefill(s, ids, n_ids, pos, err, sizeof(err))) {
+            fprintf(stderr, "prefill failed: %s\n", err);
             p36_lamq_session_free(s);
             p36_lamq_gpu_free(g);
             p36_lamq_close(m);
             return 1;
         }
-        if (i + 1 < n_ids) {
-            const float *l = p36_lamq_logits(s);
-            const float want = l[ids[i + 1]];
-            uint32_t rank = 0;
-            for (uint32_t v = 0; v < m->vocab_size; v++) if (l[v] > want) rank++;
-            printf("  after id %-7u -> id %-7u rank %-7u (logit %.3f)\n", ids[i], ids[i + 1],
-                   rank, want);
-        }
-        if (0) {
-            fprintf(stderr, "step %u failed: %s\n", pos, err);
-            p36_lamq_session_free(s);
-            p36_lamq_gpu_free(g);
-            p36_lamq_close(m);
-            return 1;
+        pos += n_ids;
+    } else {
+        for (uint32_t i = 0; i < n_ids; i++) {
+            const bool show = trace && (i + 1 == n_ids);
+            if (show) printf("\n== step %u, token %u, pos %u ==\n", 0u, ids[i], pos);
+            if (!p36_lamq_step(s, ids[i], pos++, show, err, sizeof(err))) {
+                fprintf(stderr, "step %u failed: %s\n", pos, err);
+                p36_lamq_session_free(s);
+                p36_lamq_gpu_free(g);
+                p36_lamq_close(m);
+                return 1;
+            }
+            if (i + 1 < n_ids) {
+                const float *l = p36_lamq_logits(s);
+                const float want = l[ids[i + 1]];
+                uint32_t rank = 0;
+                for (uint32_t v = 0; v < m->vocab_size; v++) if (l[v] > want) rank++;
+                printf("  after id %-7u -> id %-7u rank %-7u (logit %.3f)\n", ids[i], ids[i + 1],
+                       rank, want);
+            }
         }
     }
     const double prompt_ms = now_ms() - t_prompt;

@@ -179,6 +179,8 @@ const void *p36_lamq_gpu_steer_map(const p36_lamq_gpu *g, uint64_t *bytes);
  *  -1  the layer does not define this op (a wiring bug, not a data condition) */
 int p36_lamq_gpu_apply_op(const p36_lamq_gpu *g, uint32_t layer, const char *op,
                           const p36_gpu_tensor *x, p36_gpu_tensor *y);
+int p36_lamq_gpu_apply_op_batch(const p36_lamq_gpu *g, uint32_t layer, const char *op,
+                                const p36_gpu_tensor *x, p36_gpu_tensor *y, uint32_t n_tok);
 int p36_lamq_gpu_apply_ops_shared_x(const p36_lamq_gpu *g, uint32_t layer, uint32_t n_ops,
                                     const char *const *ops, const p36_gpu_tensor *x,
                                     p36_gpu_tensor *const *ys);

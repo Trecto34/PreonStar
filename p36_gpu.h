@@ -112,11 +112,15 @@ int p36_gpu_lamq_expert_gemv(const p36_gpu_tensor *x, const p36_gpu_tensor *pack
                              uint32_t side, uint32_t aux_experts_byte_off,
                              const uint32_t *lut_offs_elem);
 int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w);
+int p36_gpu_lamq_gemm(const p36_gpu_lamq_gemv_req *w, uint32_t n_tok);
 int p36_gpu_lamq_rowdot(const p36_gpu_lamq_rowdot_req *w);
 int p36_gpu_lamq_nvfp4_gemv(const p36_gpu_lamq_nvfp4_req *w);
 /* y += B(A(x)); A [rank, n] and B [m, rank] are f32 at byte offsets in `aux`. */
 int p36_gpu_lamq_lora(const p36_gpu_tensor *x, const p36_gpu_tensor *aux, p36_gpu_tensor *y,
                       uint32_t m, uint32_t n, uint32_t rank, uint64_t a_off, uint64_t b_off);
+int p36_gpu_lamq_lora_batch(const p36_gpu_tensor *x, const p36_gpu_tensor *aux, p36_gpu_tensor *y,
+                            uint32_t m, uint32_t n, uint32_t rank, uint64_t a_off, uint64_t b_off,
+                            uint32_t n_tok);
 int p36_gpu_lamq_moe_sum(const p36_gpu_tensor *dn_all, p36_gpu_tensor *y,
                          uint32_t hidden, uint32_t topk, const float *weights);
 int p36_gpu_lamq_moe_sum_route(const p36_gpu_tensor *dn_all, const p36_gpu_tensor *route,

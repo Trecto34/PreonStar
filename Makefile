@@ -43,6 +43,8 @@ VULKAN_SHADERS := \
 	vulkan/lamq_gemv.spv \
 	vulkan/lamq_gemv_lut.spv \
 	vulkan/lamq_gemv_lm.spv \
+	vulkan/lamq_gemm_lm.spv \
+	vulkan/lamq_gemm_lut.spv \
 	vulkan/lamq_nvfp4_gemv.spv \
 	vulkan/lamq_lora.spv \
 	vulkan/lamq_lora_a.spv \
@@ -1304,6 +1306,12 @@ vulkan/lamq_gemv_lut.spv: vulkan/lamq_gemv_lut.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/lamq_gemv_lm.spv: vulkan/lamq_gemv_lm.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/lamq_gemm_lm.spv: vulkan/lamq_gemm_lm.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/lamq_gemm_lut.spv: vulkan/lamq_gemm_lut.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/lamq_lora.spv: vulkan/lamq_lora.comp
