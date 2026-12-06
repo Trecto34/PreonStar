@@ -1226,7 +1226,7 @@ bool p36_lamq_prefill(p36_lamq_session *s, const uint32_t *tokens, uint32_t n_to
     if (pos0 + n_tok > s->kv_cap)
         return fail(err, errlen, "prefill %u+%u past kv_cap %u", pos0, n_tok, s->kv_cap);
 
-    uint32_t chunk_cap = 64u;
+    uint32_t chunk_cap = 256u;
     const char *env_c = getenv("P36_LAMQ_PREFILL_CHUNK");
     if (env_c && atoi(env_c) > 0) chunk_cap = (uint32_t)atoi(env_c);
     if (chunk_cap > n_tok) chunk_cap = n_tok;
