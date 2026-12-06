@@ -20,6 +20,7 @@ layout(set = 0, binding = 0) readonly buffer X { float x[]; };
 /* Sign arrays are int8 +/-1; 0x01 and 0xFF both read correctly as `== 1`. */
 layout(set = 0, binding = 1) readonly buffer Signs { uint s[]; };
 layout(set = 0, binding = 2) writeonly buffer Y { float y[]; };
+layout(set = 0, binding = 3) readonly buffer SignOffs { uint sign_offs_buf[]; };
 
 layout(push_constant) uniform Push {
     uint n;            /* row width, power of two */
@@ -46,7 +47,9 @@ void main(void) {
     const uint n = pc.n;
     if (row >= pc.rows || n > 8192u) return;
     const uint base = row * n;
-    const uint soff = (pc.per_row_sign != 0u) ? pc.sign_off[row] : pc.sign_off[0];
+    const uint soff = (pc.per_row_sign == 2u)
+        ? sign_offs_buf[pc.sign_off[0] + row]
+        : ((pc.per_row_sign != 0u) ? pc.sign_off[row] : pc.sign_off[0]);
     const float inv = 1.0 / sqrt(float(n));
 
     if (pc.mode == 2u) {

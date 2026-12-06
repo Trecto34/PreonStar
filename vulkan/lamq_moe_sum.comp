@@ -4,6 +4,7 @@
  * (slots 0..topk-1) in the exact same order as the host reference:
  *   y[i] = w[topk] * dn[topk * hidden + i] + sum_{k=0..topk-1} w[k] * dn[k * hidden + i]
  *
+ * When use_route != 0, weights are read from route[8..8+topk] (f32 bits).
  * Dispatch: (ceil(hidden / 256), 1, 1), 256 threads.
  */
 
@@ -11,19 +12,23 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) readonly buffer Dn { float dn[]; };
 layout(set = 0, binding = 1) writeonly buffer Y { float y[]; };
+layout(set = 0, binding = 2) readonly buffer Route { uint route[]; };
 
 layout(push_constant) uniform Push {
     uint hidden;
     uint topk;      /* <= 8 */
+    uint use_route; /* 0 = use pc.w[], 1 = read uintBitsToFloat(route[8 + k]) */
     float w[9];     /* 0..topk-1 routed weights, w[topk] shared gate */
 } pc;
 
 void main(void) {
     const uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
     if (i >= pc.hidden) return;
-    float acc = pc.w[pc.topk] * dn[pc.topk * pc.hidden + i];
+    const float w_shared = (pc.use_route != 0u) ? uintBitsToFloat(route[8u + pc.topk]) : pc.w[pc.topk];
+    float acc = w_shared * dn[pc.topk * pc.hidden + i];
     for (uint k = 0u; k < pc.topk; k++) {
-        acc += pc.w[k] * dn[k * pc.hidden + i];
+        const float wk = (pc.use_route != 0u) ? uintBitsToFloat(route[8u + k]) : pc.w[k];
+        acc += wk * dn[k * pc.hidden + i];
     }
     y[i] = acc;
 }

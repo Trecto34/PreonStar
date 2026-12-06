@@ -528,57 +528,11 @@ static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
     p36_gpu_tensor_free(sgate_v);
     p36_gpu_tensor_free(shared_slot);
 
-    float hd[Q4_EXPERT + 1];
-    if (!p36_gpu_tensor_read(s->hd, 0, hd, sizeof(hd)))
-        return fail(err, errlen, "L%02u router read", layer);
-    const float scalar = hd[Q4_EXPERT];
-    float probs[Q4_EXPERT];
-    memcpy(probs, hd, sizeof(probs));
-    {
-        float pmax = probs[0];
-        for (uint32_t e = 1; e < Q4_EXPERT; e++) if (probs[e] > pmax) pmax = probs[e];
-        double psum = 0.0;
-        for (uint32_t e = 0; e < Q4_EXPERT; e++) {
-            probs[e] = expf(probs[e] - pmax);
-            psum += probs[e];
-        }
-        for (uint32_t e = 0; e < Q4_EXPERT; e++) probs[e] = (float)(probs[e] / psum);
-    }
-    uint32_t sel[Q4_TOP_K];
-    float wts[Q4_TOP_K];
-    {
-        float pick[Q4_EXPERT];
-        memcpy(pick, probs, sizeof(pick));
-        double wsum = 0.0;
-        for (uint32_t k = 0; k < Q4_TOP_K; k++) {
-            uint32_t best = 0;
-            for (uint32_t e = 1; e < Q4_EXPERT; e++) if (pick[e] > pick[best]) best = e;
-            sel[k] = best;
-            wts[k] = pick[best];
-            wsum += wts[k];
-            pick[best] = -1.0f;
-        }
-        /* norm_topk_prob: the reference divides by the selected sum. */
-        if (s->cfg.norm_topk_prob && wsum > 0.0)
-            for (uint32_t k = 0; k < Q4_TOP_K; k++) wts[k] = (float)(wts[k] / wsum);
-    }
-    if (trace) {
-        printf("    %-22s", "moe router");
-        for (uint32_t k = 0; k < Q4_TOP_K; k++) printf(" %u:%.4f", sel[k], wts[k]);
-        printf("\n");
-    }
-
-    /* Batched routed experts on the GPU: shared gu rht_in + 8-WG batched
-     * rotations, writing each down projection into its slot of dn_all. */
-    if (!p36_lamq_gpu_apply_experts_batch(s->g, layer, sel, Q4_TOP_K, s->norm, s->dn_all))
-        return fail(err, errlen, "L%02u expert batch failed", layer);
-
-    /* Weighted combine on the GPU: removes one full GPU flush per layer. */
-    float combine_w[Q4_TOP_K + 1];
-    for (uint32_t k = 0; k < Q4_TOP_K; k++) combine_w[k] = wts[k];
-    combine_w[Q4_TOP_K] = 1.0f / (1.0f + expf(-scalar));
-    if (!p36_gpu_lamq_moe_sum(s->dn_all, s->blk, Q4_HIDDEN, Q4_TOP_K, combine_w))
-        return fail(err, errlen, "L%02u moe sum failed", layer);
+    /* Full device-side MoE router top-k, batched expert GEMVs/rotations, and
+     * weighted combine: zero host flushes per MoE layer. */
+    if (!p36_lamq_gpu_moe_routed_step(s->g, layer, s->hd, s->norm, s->dn_all, s->blk,
+                                      Q4_EXPERT, Q4_TOP_K, s->cfg.norm_topk_prob, trace))
+        return fail(err, errlen, "L%02u moe routed step failed", layer);
     stage_tensor(s, P36_LAMQ_STAGE_MOE, "moe out", s->blk, Q4_HIDDEN, trace);
     return true;
 }

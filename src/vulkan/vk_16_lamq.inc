@@ -12,16 +12,20 @@ static p36_vk_kernel p36_vk_lamq_nvfp4;
 static p36_vk_kernel p36_vk_lamq_lora;
 static p36_vk_kernel p36_vk_lamq_rowdot;
 static p36_vk_kernel p36_vk_lamq_moe_sum;
+static p36_vk_kernel p36_vk_lamq_router_topk;
+static p36_vk_kernel p36_vk_lamq_expert_gemv;
 static bool p36_vk_lamq_inited;
 
 static void p36_vk_lamq_init_kernels_unlocked(void) {
     if (p36_vk_lamq_inited) return;
-    p36_vk_lamq_rht   = P36_VK_KERNEL("vulkan/lamq_rht.spv", 3, 48, 1u << 2);
+    p36_vk_lamq_rht   = P36_VK_KERNEL("vulkan/lamq_rht.spv", 4, 48, 1u << 2);
     p36_vk_lamq_gemv  = P36_VK_KERNEL("vulkan/lamq_gemv.spv", 9, 52, 1u << 7);
     p36_vk_lamq_nvfp4 = P36_VK_KERNEL("vulkan/lamq_nvfp4_gemv.spv", 6, 28, 1u << 5);
     p36_vk_lamq_lora  = P36_VK_KERNEL("vulkan/lamq_lora.spv", 3, 20, 1u << 2);
     p36_vk_lamq_rowdot = P36_VK_KERNEL("vulkan/lamq_rowdot.spv", 4, 24, 1u << 4);
-    p36_vk_lamq_moe_sum = P36_VK_KERNEL("vulkan/lamq_moe_sum.spv", 2, 44, 1u << 1);
+    p36_vk_lamq_moe_sum = P36_VK_KERNEL("vulkan/lamq_moe_sum.spv", 3, 48, 1u << 1);
+    p36_vk_lamq_router_topk = P36_VK_KERNEL("vulkan/lamq_router_topk.spv", 3, 16, 1u << 2);
+    p36_vk_lamq_expert_gemv = P36_VK_KERNEL("vulkan/lamq_expert_gemv.spv", 7, 48, 1u << 6);
     p36_vk_lamq_inited = true;
 }
 
@@ -33,6 +37,8 @@ static void p36_vk_lamq_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_lamq_lora);
     p36_vk_kernel_destroy(&p36_vk_lamq_rowdot);
     p36_vk_kernel_destroy(&p36_vk_lamq_moe_sum);
+    p36_vk_kernel_destroy(&p36_vk_lamq_router_topk);
+    p36_vk_kernel_destroy(&p36_vk_lamq_expert_gemv);
     p36_vk_lamq_inited = false;
 }
 
@@ -54,7 +60,7 @@ int p36_gpu_lamq_rotate(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
     int ok = p36_vk.ready;
     if (ok) p36_vk_lamq_init_kernels_unlocked();
     if (ok) {
-        const p36_gpu_tensor *b[3] = { x, signs, y };
+        const p36_gpu_tensor *b[4] = { x, signs, y, signs };
         ok = p36_vk_run_unlocked("lamq_rht", &p36_vk_lamq_rht, b, &pc, sizeof(pc), rows, 1, 1);
     }
     pthread_mutex_unlock(&p36_vk_mu);
@@ -78,8 +84,77 @@ int p36_gpu_lamq_rotate_batch(const p36_gpu_tensor *x, const p36_gpu_tensor *sig
     int ok = p36_vk.ready;
     if (ok) p36_vk_lamq_init_kernels_unlocked();
     if (ok) {
-        const p36_gpu_tensor *b[3] = { x, signs, y };
+        const p36_gpu_tensor *b[4] = { x, signs, y, signs };
         ok = p36_vk_run_unlocked("lamq_rht", &p36_vk_lamq_rht, b, &pc, sizeof(pc), rows, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_lamq_rotate_indirect(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
+                                 const p36_gpu_tensor *sign_offs_buf, uint32_t sign_offs_u32,
+                                 p36_gpu_tensor *y, uint32_t n, uint32_t rows, uint32_t mode) {
+    if (!n || !rows || rows > 8u || (n & (n - 1)) || n > 8192u || !sign_offs_buf) return 0;
+    if (!p36_gpu_tensor_range_ok(x, 0, (uint64_t)n * rows * 4) ||
+        !p36_gpu_tensor_range_ok(y, 0, (uint64_t)n * rows * 4) || !signs) return 0;
+    struct { uint32_t n, rows, mode, per_row_sign, sign_off[8]; } pc;
+    memset(&pc, 0, sizeof(pc));
+    pc.n = n;
+    pc.rows = rows;
+    pc.mode = mode;
+    pc.per_row_sign = 2u;
+    pc.sign_off[0] = sign_offs_u32;
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[4] = { x, signs, y, sign_offs_buf };
+        ok = p36_vk_run_unlocked("lamq_rht", &p36_vk_lamq_rht, b, &pc, sizeof(pc), rows, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_lamq_router_topk(const p36_gpu_tensor *hd, const p36_gpu_tensor *aux,
+                             p36_gpu_tensor *route, uint32_t n_experts, uint32_t topk,
+                             uint32_t norm_topk_prob, uint32_t aux_experts_byte_off) {
+    if (!hd || !aux || !route || !n_experts || n_experts > 256u || !topk || topk > 8u) return 0;
+    struct { uint32_t n_experts, topk, norm_topk_prob, aux_experts_u32; } pc = {
+        n_experts, topk, norm_topk_prob, aux_experts_byte_off / 4u,
+    };
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[3] = { hd, aux, route };
+        ok = p36_vk_run_unlocked("lamq_router_topk", &p36_vk_lamq_router_topk, b, &pc, sizeof(pc),
+                                 1, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_lamq_expert_gemv(const p36_gpu_tensor *x, const p36_gpu_tensor *packed,
+                             const p36_gpu_tensor *cold, const p36_gpu_tensor *aux,
+                             const p36_gpu_tensor *luts, const p36_gpu_tensor *route,
+                             p36_gpu_tensor *y, uint32_t m, uint32_t n, uint32_t topk,
+                             uint32_t side, uint32_t aux_experts_byte_off,
+                             const uint32_t *lut_offs_elem) {
+    if (!x || !packed || !cold || !aux || !luts || !route || !y || !m || !n || !topk || topk > 8u)
+        return 0;
+    struct { uint32_t m, n, side, aux_experts_u32, lut_offs[8]; } pc;
+    pc.m = m;
+    pc.n = n;
+    pc.side = side;
+    pc.aux_experts_u32 = aux_experts_byte_off / 4u;
+    for (uint32_t i = 0; i < 8u; i++) pc.lut_offs[i] = lut_offs_elem[i];
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[7] = { x, packed, cold, aux, luts, route, y };
+        ok = p36_vk_run_unlocked("lamq_expert_gemv", &p36_vk_lamq_expert_gemv, b, &pc, sizeof(pc),
+                                 (m + 3u) / 4u, topk, 1);
     }
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;
@@ -193,16 +268,39 @@ int p36_gpu_lamq_moe_sum(const p36_gpu_tensor *dn_all, p36_gpu_tensor *y,
     if (!dn_all || !y || !weights || !hidden || !topk || topk > 8u) return 0;
     if (!p36_gpu_tensor_range_ok(dn_all, 0, (uint64_t)(topk + 1u) * hidden * 4u) ||
         !p36_gpu_tensor_range_ok(y, 0, (uint64_t)hidden * 4u)) return 0;
-    struct { uint32_t hidden, topk; float w[9]; } pc;
+    struct { uint32_t hidden, topk, use_route; float w[9]; } pc;
     memset(&pc, 0, sizeof(pc));
     pc.hidden = hidden;
     pc.topk = topk;
+    pc.use_route = 0u;
     for (uint32_t k = 0; k <= topk; k++) pc.w[k] = weights[k];
     pthread_mutex_lock(&p36_vk_mu);
     int ok = p36_vk.ready;
     if (ok) p36_vk_lamq_init_kernels_unlocked();
     if (ok) {
-        const p36_gpu_tensor *b[2] = { dn_all, y };
+        const p36_gpu_tensor *b[3] = { dn_all, y, dn_all };
+        ok = p36_vk_run_unlocked("lamq_moe_sum", &p36_vk_lamq_moe_sum, b, &pc, sizeof(pc),
+                                 (hidden + 255u) / 256u, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_lamq_moe_sum_route(const p36_gpu_tensor *dn_all, const p36_gpu_tensor *route,
+                               p36_gpu_tensor *y, uint32_t hidden, uint32_t topk) {
+    if (!dn_all || !route || !y || !hidden || !topk || topk > 8u) return 0;
+    if (!p36_gpu_tensor_range_ok(dn_all, 0, (uint64_t)(topk + 1u) * hidden * 4u) ||
+        !p36_gpu_tensor_range_ok(y, 0, (uint64_t)hidden * 4u)) return 0;
+    struct { uint32_t hidden, topk, use_route; float w[9]; } pc;
+    memset(&pc, 0, sizeof(pc));
+    pc.hidden = hidden;
+    pc.topk = topk;
+    pc.use_route = 1u;
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[3] = { dn_all, y, route };
         ok = p36_vk_run_unlocked("lamq_moe_sum", &p36_vk_lamq_moe_sum, b, &pc, sizeof(pc),
                                  (hidden + 255u) / 256u, 1, 1);
     }

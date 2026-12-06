@@ -147,6 +147,15 @@ int p36_lamq_gpu_apply_expert(const p36_lamq_gpu *g, uint32_t layer, uint32_t ex
 int p36_lamq_gpu_apply_experts_batch(const p36_lamq_gpu *g, uint32_t layer,
                                      const uint32_t *expert_ids, uint32_t topk,
                                      const p36_gpu_tensor *x, p36_gpu_tensor *dn_all);
+/* Full device-side MoE routed path: router top-k + shared gu rht_in +
+ * single-dispatch gu expert GEMV + indirect rht_out + swiglu + indirect rht_in
+ * + single-dispatch dn expert GEMV + indirect rht_out + weighted combine into
+ * `blk`. Zero host flushes when `trace` is false. */
+int p36_lamq_gpu_moe_routed_step(const p36_lamq_gpu *g, uint32_t layer,
+                                 const p36_gpu_tensor *hd, const p36_gpu_tensor *x,
+                                 p36_gpu_tensor *dn_all, p36_gpu_tensor *blk,
+                                 uint32_t n_experts, uint32_t topk, bool norm_topk_prob,
+                                 bool trace);
 
 /* A steering tensor by container key, or NULL.  `f32` says whether the graph
  * reads the widened copy or the raw BF16 bytes. */

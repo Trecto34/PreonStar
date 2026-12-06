@@ -44,6 +44,8 @@ VULKAN_SHADERS := \
 	vulkan/lamq_lora.spv \
 	vulkan/lamq_rowdot.spv \
 	vulkan/lamq_moe_sum.spv \
+	vulkan/lamq_router_topk.spv \
+	vulkan/lamq_expert_gemv.spv \
 	vulkan/gdn_front.spv \
 	vulkan/matmul_f16.spv \
 	vulkan/matmul_bf16.spv \
@@ -1297,6 +1299,12 @@ vulkan/lamq_lora.spv: vulkan/lamq_lora.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/lamq_rht.spv: vulkan/lamq_rht.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/lamq_router_topk.spv: vulkan/lamq_router_topk.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/lamq_expert_gemv.spv: vulkan/lamq_expert_gemv.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/hadamard_prepare.spv: vulkan/hadamard_prepare.comp

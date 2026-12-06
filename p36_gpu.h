@@ -96,6 +96,18 @@ int p36_gpu_lamq_rotate(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
 int p36_gpu_lamq_rotate_batch(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
                               const uint32_t *sign_offs, p36_gpu_tensor *y, uint32_t n,
                               uint32_t rows, uint32_t mode);
+int p36_gpu_lamq_rotate_indirect(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
+                                 const p36_gpu_tensor *sign_offs_buf, uint32_t sign_offs_u32,
+                                 p36_gpu_tensor *y, uint32_t n, uint32_t rows, uint32_t mode);
+int p36_gpu_lamq_router_topk(const p36_gpu_tensor *hd, const p36_gpu_tensor *aux,
+                             p36_gpu_tensor *route, uint32_t n_experts, uint32_t topk,
+                             uint32_t norm_topk_prob, uint32_t aux_experts_byte_off);
+int p36_gpu_lamq_expert_gemv(const p36_gpu_tensor *x, const p36_gpu_tensor *packed,
+                             const p36_gpu_tensor *cold, const p36_gpu_tensor *aux,
+                             const p36_gpu_tensor *luts, const p36_gpu_tensor *route,
+                             p36_gpu_tensor *y, uint32_t m, uint32_t n, uint32_t topk,
+                             uint32_t side, uint32_t aux_experts_byte_off,
+                             const uint32_t *lut_offs_elem);
 int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w);
 int p36_gpu_lamq_rowdot(const p36_gpu_lamq_rowdot_req *w);
 int p36_gpu_lamq_nvfp4_gemv(const p36_gpu_lamq_nvfp4_req *w);
@@ -104,6 +116,8 @@ int p36_gpu_lamq_lora(const p36_gpu_tensor *x, const p36_gpu_tensor *aux, p36_gp
                       uint32_t m, uint32_t n, uint32_t rank, uint64_t a_off, uint64_t b_off);
 int p36_gpu_lamq_moe_sum(const p36_gpu_tensor *dn_all, p36_gpu_tensor *y,
                          uint32_t hidden, uint32_t topk, const float *weights);
+int p36_gpu_lamq_moe_sum_route(const p36_gpu_tensor *dn_all, const p36_gpu_tensor *route,
+                               p36_gpu_tensor *y, uint32_t hidden, uint32_t topk);
 
 void p36_gpu_tensor_free(p36_gpu_tensor *tensor);
 uint64_t p36_gpu_tensor_bytes(const p36_gpu_tensor *tensor);

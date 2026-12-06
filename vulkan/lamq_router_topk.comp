@@ -1,0 +1,90 @@
+#version 460
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+/* Device-side MoE router softmax + top-k selection + sign-offset lookup.
+ *
+ * Reads hd[0..n_experts-1] (router logits) and hd[n_experts] (shared gate
+ * scalar), computes softmax + top-k (with exact host tie-breaking), and writes
+ * a flat u32/f32 route table for batched expert GEMV, RHT, and MoE combine:
+ *   route[0..7]   : sel[0..7] (uint expert ids)
+ *   route[8..16]  : floatBitsToUint(combine_w[0..8]) (0..7 routed, 8 shared)
+ *   route[17..24] : gu_sout[0..7] (byte offsets into aux)
+ *   route[25..32] : dn_sin[0..7]  (byte offsets into aux)
+ *   route[33..40] : dn_sout[0..7] (byte offsets into aux)
+ *
+ * Dispatch: (1, 1, 1), 256 threads.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer Hd { float hd[]; };
+layout(set = 0, binding = 1) readonly buffer Aux { uint aux_u32[]; };
+layout(set = 0, binding = 2) writeonly buffer Route { uint route[]; };
+
+layout(push_constant) uniform Push {
+    uint n_experts;        /* <= 256 */
+    uint topk;             /* <= 8 */
+    uint norm_topk_prob;   /* 0 or 1 */
+    uint aux_experts_u32;  /* byte offset gl->aux_experts / 4 */
+} pc;
+
+shared float s_red[8];
+shared float s_probs[256];
+
+void main(void) {
+    const uint lid = gl_LocalInvocationID.x;
+    const uint ne = pc.n_experts;
+
+    float val = (lid < ne) ? hd[lid] : -3.402823466e38;
+    float wmax = subgroupMax(val);
+    if (gl_SubgroupInvocationID == 0u) s_red[gl_SubgroupID] = wmax;
+    barrier();
+    float pmax = s_red[0];
+    for (uint w = 1u; w < gl_NumSubgroups; w++) pmax = max(pmax, s_red[w]);
+
+    float e = (lid < ne) ? exp(val - pmax) : 0.0;
+    float wsum_part = subgroupAdd(e);
+    if (gl_SubgroupInvocationID == 0u) s_red[gl_SubgroupID] = wsum_part;
+    barrier();
+    float psum = 0.0;
+    for (uint w = 0u; w < gl_NumSubgroups; w++) psum += s_red[w];
+
+    if (lid < ne) s_probs[lid] = e / psum;
+    barrier();
+
+    if (lid == 0u) {
+        uint sel[8];
+        float wts[8];
+        float wsum = 0.0;
+        for (uint k = 0u; k < pc.topk; k++) {
+            uint best = 0u;
+            float best_v = s_probs[0];
+            for (uint i = 1u; i < ne; i++) {
+                float v = s_probs[i];
+                if (v > best_v) {
+                    best_v = v;
+                    best = i;
+                }
+            }
+            sel[k] = best;
+            wts[k] = best_v;
+            wsum += best_v;
+            s_probs[best] = -1.0;
+        }
+        if (pc.norm_topk_prob != 0u && wsum > 0.0) {
+            float inv = 1.0 / wsum;
+            for (uint k = 0u; k < pc.topk; k++) wts[k] *= inv;
+        }
+        for (uint k = 0u; k < pc.topk; k++) {
+            uint eid = sel[k];
+            uint ebase = pc.aux_experts_u32 + eid * 16u;
+            route[k] = eid;
+            route[8u + k] = floatBitsToUint(wts[k]);
+            route[17u + k] = aux_u32[ebase + 3u];   /* gu.s_out */
+            route[25u + k] = aux_u32[ebase + 10u];  /* dn.s_in */
+            route[33u + k] = aux_u32[ebase + 11u];  /* dn.s_out */
+        }
+        float sg = 1.0 / (1.0 + exp(-hd[ne]));
+        route[8u + pc.topk] = floatBitsToUint(sg);
+    }
+}
