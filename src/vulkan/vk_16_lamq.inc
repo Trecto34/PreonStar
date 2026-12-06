@@ -13,6 +13,7 @@ static p36_vk_kernel p36_vk_lamq_gemv_lut;
 static p36_vk_kernel p36_vk_lamq_gemv_lm;
 static p36_vk_kernel p36_vk_lamq_gemm_lm;
 static p36_vk_kernel p36_vk_lamq_dequant_lm_f16;
+static p36_vk_kernel p36_vk_lamq_dequant_lut_f16;
 static p36_vk_kernel p36_vk_lamq_f16_gemm;
 static p36_gpu_tensor *p36_vk_lamq_w_f16;
 static p36_vk_kernel p36_vk_lamq_gemm_lut;
@@ -42,6 +43,7 @@ static void p36_vk_lamq_init_kernels_unlocked(void) {
     p36_vk_lamq_gemv_lm  = P36_VK_KERNEL("vulkan/lamq_gemv_lm.spv", 9, 52, 1u << 7);
     p36_vk_lamq_gemm_lm  = P36_VK_KERNEL("vulkan/lamq_gemm_lm.spv", 8, 40, 1u << 7);
     p36_vk_lamq_dequant_lm_f16 = P36_VK_KERNEL("vulkan/lamq_dequant_lm_f16.spv", 5, 36, 1u << 4);
+    p36_vk_lamq_dequant_lut_f16 = P36_VK_KERNEL("vulkan/lamq_dequant_lut_f16.spv", 5, 36, 1u << 4);
     p36_vk_lamq_f16_gemm = P36_VK_KERNEL("vulkan/lamq_f16_gemm.spv", 3, 12, 1u << 2);
     p36_vk_lamq_gemm_lut = P36_VK_KERNEL("vulkan/lamq_gemm_lut.spv", 8, 40, 1u << 7);
     p36_vk_lamq_nvfp4 = P36_VK_KERNEL("vulkan/lamq_nvfp4_gemv.spv", 6, 28, 1u << 5);
@@ -70,6 +72,7 @@ static void p36_vk_lamq_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_lamq_gemv_lm);
     p36_vk_kernel_destroy(&p36_vk_lamq_gemm_lm);
     p36_vk_kernel_destroy(&p36_vk_lamq_dequant_lm_f16);
+    p36_vk_kernel_destroy(&p36_vk_lamq_dequant_lut_f16);
     p36_vk_kernel_destroy(&p36_vk_lamq_f16_gemm);
     if (p36_vk_lamq_w_f16) {
         p36_vk_tensor_free_unlocked(p36_vk_lamq_w_f16);
@@ -306,10 +309,9 @@ int p36_gpu_lamq_gemm(const p36_gpu_lamq_gemv_req *w, uint32_t n_tok) {
     if (ok) {
         const p36_gpu_tensor *b[8] = { w->x, w->packed, w->cold, w->packed, w->cold,
                                        w->luts, w->row_scale, w->y };
-        if (w->trellis) {
-            ok = p36_vk_run_unlocked("lamq_gemm_lut", &p36_vk_lamq_gemm_lut, b, &pc, sizeof(pc),
-                                     (w->m + 15u) / 16u, (n_tok + 15u) / 16u, 1);
-        } else if ((n_tok >= 128u || (w->m >= 1024u && n_tok >= 64u)) && (w->n & 255u) == 0u) {
+        const bool use_f16_twopass = (n_tok >= 128u || (w->m >= 1024u && n_tok >= 64u)) &&
+                                     (w->n & 255u) == 0u;
+        if (use_f16_twopass) {
             const uint64_t wbytes = (uint64_t)w->m * (uint64_t)w->n * 2u;
             if (!p36_vk_lamq_w_f16 || p36_vk_lamq_w_f16->bytes < wbytes) {
                 if (p36_vk_lamq_w_f16) p36_vk_tensor_release_unlocked(p36_vk_lamq_w_f16);
@@ -329,8 +331,13 @@ int p36_gpu_lamq_gemm(const p36_gpu_lamq_gemv_req *w, uint32_t n_tok) {
                 };
                 const p36_gpu_tensor *db[5] = { w->packed, w->cold, w->luts,
                                                 w->row_scale, p36_vk_lamq_w_f16 };
-                ok = p36_vk_run_unlocked("lamq_dequant_lm_f16", &p36_vk_lamq_dequant_lm_f16,
-                                         db, &dpc, sizeof(dpc), (w->m + 3u) / 4u, 1, 1);
+                if (w->trellis) {
+                    ok = p36_vk_run_unlocked("lamq_dequant_lut_f16", &p36_vk_lamq_dequant_lut_f16,
+                                             db, &dpc, sizeof(dpc), (w->m + 31u) / 32u, 1, 1);
+                } else {
+                    ok = p36_vk_run_unlocked("lamq_dequant_lm_f16", &p36_vk_lamq_dequant_lm_f16,
+                                             db, &dpc, sizeof(dpc), (w->m + 3u) / 4u, 1, 1);
+                }
                 if (ok) {
                     struct { uint32_t in_dim, out_dim, n_tok; } gpc = { w->n, w->m, n_tok };
                     const p36_gpu_tensor *gb[3] = { p36_vk_lamq_w_f16, w->x, w->y };
@@ -339,6 +346,9 @@ int p36_gpu_lamq_gemm(const p36_gpu_lamq_gemv_req *w, uint32_t n_tok) {
                                              (w->m + 31u) / 32u, (n_tok + 63u) / 64u, 1);
                 }
             }
+        } else if (w->trellis) {
+            ok = p36_vk_run_unlocked("lamq_gemm_lut", &p36_vk_lamq_gemm_lut, b, &pc, sizeof(pc),
+                                     (w->m + 15u) / 16u, (n_tok + 15u) / 16u, 1);
         } else {
             ok = p36_vk_run_unlocked("lamq_gemm_lm", &p36_vk_lamq_gemm_lm, b, &pc, sizeof(pc),
                                      (w->m + 7u) / 8u, (n_tok + 15u) / 16u, 1);
