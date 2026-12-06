@@ -280,7 +280,8 @@ static bool hc_mix(p36_lamq_session *s, uint32_t layer, const char *norm_key,
 
     if (inject) {
         char key[512];
-        float xnorm[Q4_HC_DIM], inj[Q4_HC];
+        const uint8_t *map;
+        uint64_t map_bytes, off, bytes;
         snprintf(key, sizeof(key),
                  "model.language_model.layers.%u.%s.block_inject_weight.weight", layer,
                  strstr(norm_key, "mlp_hyper") ? "mlp_hyper_connection" : "attn_hyper_connection");
@@ -288,12 +289,16 @@ static bool hc_mix(p36_lamq_session *s, uint32_t layer, const char *norm_key,
         if (w.cols != Q4_HC_DIM || w.rows < Q4_HC)
             return fail(err, errlen, "L%02u inject is %ux%u, expected >=4x%u", layer, w.rows,
                         w.cols, Q4_HC_DIM);
-        if (!p36_gpu_tensor_read(s->xn, 0, xnorm, sizeof(xnorm)))
-            return fail(err, errlen, "xn read");
-        if (!host_matvec(&w, xnorm, inj, Q4_HC, Q4_HC_DIM))
-            return fail(err, errlen, "inject matvec");
-        if (!p36_gpu_tensor_write(s->li, 256u * 4u, inj, sizeof(inj)))
-            return fail(err, errlen, "inject write");
+        if (!steer_view(s, key, &map, &map_bytes, &off, &bytes, err, errlen)) return false;
+        /* Rows 256..259 of li: the 4 inject rows run on the GPU, no host round trip. */
+        p36_gpu_tensor *li_inj = p36_gpu_tensor_view(s->li, 256u * 4u, Q4_HC * 4u);
+        if (!li_inj) return fail(err, errlen, "li inject view");
+        const int mr = w.dtype == P36_LAMQ_DT_F32
+            ? p36_gpu_matmul_f32_tensor(li_inj, map, map_bytes, off, Q4_HC_DIM, Q4_HC, s->xn, 1)
+            : p36_gpu_matmul_bf16_scaled_tensor(li_inj, map, map_bytes, off, Q4_HC_DIM, Q4_HC,
+                                                s->xn, 1, 1.0f);
+        p36_gpu_tensor_free(li_inj);
+        if (!mr) return fail(err, errlen, "L%02u inject matmul failed", layer);
     }
 
     if (!p36_gpu_qwen4_hc_lo_tensor(s->lo, inject ? s->inj : NULL, s->li, ld, 1))

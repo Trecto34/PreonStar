@@ -52,6 +52,21 @@ static uint32_t bits_of(float f) {
     return u;
 }
 
+/* Same suffix list as norm_is_one_plus in p36_lamq_gpu.c. */
+static bool one_plus(const char *key) {
+    static const char *const suffix[] = {
+        ".hc_norm.weight", ".ple.norm_key.weight", ".ple.norm_query.weight",
+        ".ple.norm_conv.weight", ".self_attn.q_norm.weight", ".self_attn.k_norm.weight",
+        ".self_attn.indexer.q_layernorm.weight", ".self_attn.indexer.k_layernorm.weight",
+    };
+    const size_t klen = strlen(key);
+    for (size_t i = 0; i < sizeof(suffix) / sizeof(suffix[0]); i++) {
+        const size_t slen = strlen(suffix[i]);
+        if (klen >= slen && strcmp(key + klen - slen, suffix[i]) == 0) return true;
+    }
+    return false;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s MODEL_DIR [--layers N] [--quiet]\n", argv[0]);
@@ -142,8 +157,10 @@ int main(int argc, char **argv) {
             const float *dst = (const float *)got;
             uint32_t bad = 0;
             for (uint32_t j = 0; j < s->elems; j++) {
-                const float want = t->dtype == P36_LAMQ_DT_BF16 ? bf16_to_f32(src[j])
-                                                               : f16_to_f32(src[j]);
+                const float base = t->dtype == P36_LAMQ_DT_BF16 ? bf16_to_f32(src[j])
+                                                                : f16_to_f32(src[j]);
+                /* 1+w norms are folded at upload (norm_is_one_plus in p36_lamq_gpu.c). */
+                const float want = one_plus(s->key) ? base + 1.0f : base;
                 if (bits_of(dst[j]) != bits_of(want)) bad++;
             }
             if (bad) {
