@@ -82,12 +82,46 @@ void main(void) {
     const uint eid = tiles[tbase + 0u];
     const uint cnt = tiles[tbase + 1u];
 
-    uint slots[8];
-    uint xb[8];
-    for (uint b = 0u; b < 8u; b++) {
-        uint s = (b < cnt) ? tiles[tbase + 4u + b] : 0u;
-        slots[b] = s;
-        xb[b] = ((pc.side == 0u) ? (s / pc.topk) : s) * n4;
+    const uint s0 = tiles[tbase + 4u];
+    const uint s1 = (cnt > 1u) ? tiles[tbase + 5u] : 0u;
+    const uint s2 = (cnt > 2u) ? tiles[tbase + 6u] : 0u;
+    const uint s3 = (cnt > 3u) ? tiles[tbase + 7u] : 0u;
+    const uint s4 = (cnt > 4u) ? tiles[tbase + 8u] : 0u;
+    const uint s5 = (cnt > 5u) ? tiles[tbase + 9u] : 0u;
+    const uint s6 = (cnt > 6u) ? tiles[tbase + 10u] : 0u;
+    const uint s7 = (cnt > 7u) ? tiles[tbase + 11u] : 0u;
+
+    const uint xb0 = ((pc.side == 0u) ? (s0 / pc.topk) : s0) * n4;
+    const uint xb1 = ((pc.side == 0u) ? (s1 / pc.topk) : s1) * n4;
+    const uint xb2 = ((pc.side == 0u) ? (s2 / pc.topk) : s2) * n4;
+    const uint xb3 = ((pc.side == 0u) ? (s3 / pc.topk) : s3) * n4;
+    const uint xb4 = ((pc.side == 0u) ? (s4 / pc.topk) : s4) * n4;
+    const uint xb5 = ((pc.side == 0u) ? (s5 / pc.topk) : s5) * n4;
+    const uint xb6 = ((pc.side == 0u) ? (s6 / pc.topk) : s6) * n4;
+    const uint xb7 = ((pc.side == 0u) ? (s7 / pc.topk) : s7) * n4;
+
+#define ACC_TILE(idx0, idx1, wv0, wv1) \
+    a0 += dot(x4[xb0 + (idx0)], (wv0)) + dot(x4[xb0 + (idx1)], (wv1)); \
+    if (cnt > 1u) { \
+        a1 += dot(x4[xb1 + (idx0)], (wv0)) + dot(x4[xb1 + (idx1)], (wv1)); \
+        if (cnt > 2u) { \
+            a2 += dot(x4[xb2 + (idx0)], (wv0)) + dot(x4[xb2 + (idx1)], (wv1)); \
+            if (cnt > 3u) { \
+                a3 += dot(x4[xb3 + (idx0)], (wv0)) + dot(x4[xb3 + (idx1)], (wv1)); \
+                if (cnt > 4u) { \
+                    a4 += dot(x4[xb4 + (idx0)], (wv0)) + dot(x4[xb4 + (idx1)], (wv1)); \
+                    if (cnt > 5u) { \
+                        a5 += dot(x4[xb5 + (idx0)], (wv0)) + dot(x4[xb5 + (idx1)], (wv1)); \
+                        if (cnt > 6u) { \
+                            a6 += dot(x4[xb6 + (idx0)], (wv0)) + dot(x4[xb6 + (idx1)], (wv1)); \
+                            if (cnt > 7u) { \
+                                a7 += dot(x4[xb7 + (idx0)], (wv0)) + dot(x4[xb7 + (idx1)], (wv1)); \
+                            } \
+                        } \
+                    } \
+                } \
+            } \
+        } \
     }
 
     const uint sbase = pc.aux_experts_u32 + eid * 16u + pc.side * 8u;
@@ -119,8 +153,8 @@ void main(void) {
             row_sc = f16_to_f32(u16_at(scales_off + row * 2u));
         }
 
-        float acc[8];
-        for (uint b = 0u; b < 8u; b++) acc[b] = 0.0;
+        float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+        float a4 = 0.0, a5 = 0.0, a6 = 0.0, a7 = 0.0;
 
         if (row_ok) {
             if (kbits == 2u) {
@@ -149,21 +183,7 @@ void main(void) {
                     uint i0 = n - 1u - (base + tid * 8u);
                     uint idx0 = (i0 - 3u) >> 2u;
                     uint idx1 = (i0 - 7u) >> 2u;
-                    if (cnt == 1u) {
-                        acc[0] += dot(x4[xb[0] + idx0], wv0) + dot(x4[xb[0] + idx1], wv1);
-                    } else if (cnt == 8u) {
-                        acc[0] += dot(x4[xb[0] + idx0], wv0) + dot(x4[xb[0] + idx1], wv1);
-                        acc[1] += dot(x4[xb[1] + idx0], wv0) + dot(x4[xb[1] + idx1], wv1);
-                        acc[2] += dot(x4[xb[2] + idx0], wv0) + dot(x4[xb[2] + idx1], wv1);
-                        acc[3] += dot(x4[xb[3] + idx0], wv0) + dot(x4[xb[3] + idx1], wv1);
-                        acc[4] += dot(x4[xb[4] + idx0], wv0) + dot(x4[xb[4] + idx1], wv1);
-                        acc[5] += dot(x4[xb[5] + idx0], wv0) + dot(x4[xb[5] + idx1], wv1);
-                        acc[6] += dot(x4[xb[6] + idx0], wv0) + dot(x4[xb[6] + idx1], wv1);
-                        acc[7] += dot(x4[xb[7] + idx0], wv0) + dot(x4[xb[7] + idx1], wv1);
-                    } else {
-                        for (uint b = 0u; b < cnt; b++)
-                            acc[b] += dot(x4[xb[b] + idx0], wv0) + dot(x4[xb[b] + idx1], wv1);
-                    }
+                    ACC_TILE(idx0, idx1, wv0, wv1);
                 }
             } else if (kbits == 3u) {
                 const uint b3 = tid * 3u;
@@ -196,21 +216,7 @@ void main(void) {
                     uint i0 = n - 1u - (base + tid * 8u);
                     uint idx0 = (i0 - 3u) >> 2u;
                     uint idx1 = (i0 - 7u) >> 2u;
-                    if (cnt == 1u) {
-                        acc[0] += dot(x4[xb[0] + idx0], wv0) + dot(x4[xb[0] + idx1], wv1);
-                    } else if (cnt == 8u) {
-                        acc[0] += dot(x4[xb[0] + idx0], wv0) + dot(x4[xb[0] + idx1], wv1);
-                        acc[1] += dot(x4[xb[1] + idx0], wv0) + dot(x4[xb[1] + idx1], wv1);
-                        acc[2] += dot(x4[xb[2] + idx0], wv0) + dot(x4[xb[2] + idx1], wv1);
-                        acc[3] += dot(x4[xb[3] + idx0], wv0) + dot(x4[xb[3] + idx1], wv1);
-                        acc[4] += dot(x4[xb[4] + idx0], wv0) + dot(x4[xb[4] + idx1], wv1);
-                        acc[5] += dot(x4[xb[5] + idx0], wv0) + dot(x4[xb[5] + idx1], wv1);
-                        acc[6] += dot(x4[xb[6] + idx0], wv0) + dot(x4[xb[6] + idx1], wv1);
-                        acc[7] += dot(x4[xb[7] + idx0], wv0) + dot(x4[xb[7] + idx1], wv1);
-                    } else {
-                        for (uint b = 0u; b < cnt; b++)
-                            acc[b] += dot(x4[xb[b] + idx0], wv0) + dot(x4[xb[b] + idx1], wv1);
-                    }
+                    ACC_TILE(idx0, idx1, wv0, wv1);
                 }
             } else {
                 for (uint base = 0u; base < n; base += 512u) {
@@ -238,24 +244,43 @@ void main(void) {
                     uint i0 = n - 1u - (base + tid * 8u);
                     uint idx0 = (i0 - 3u) >> 2u;
                     uint idx1 = (i0 - 7u) >> 2u;
-                    for (uint b = 0u; b < cnt; b++)
-                        acc[b] += dot(x4[xb[b] + idx0], wv0) + dot(x4[xb[b] + idx1], wv1);
+                    ACC_TILE(idx0, idx1, wv0, wv1);
                 }
             }
         }
 
-        if (gl_SubgroupSize == 64u) {
-            for (uint b = 0u; b < cnt; b++) {
-                float v = subgroupAdd(acc[b] * row_sc);
-                if (row_ok && tid == 0u) y[slots[b] * m + row] = v;
-            }
-        } else {
-            for (uint b = 0u; b < cnt; b++) {
-                float ws = subgroupAdd(acc[b] * row_sc);
-                if ((tid & 31u) == 0u) red32[rloc][tid >> 5u] = ws;
-                barrier();
-                if (row_ok && tid == 0u) y[slots[b] * m + row] = red32[rloc][0] + red32[rloc][1];
-                barrier();
+#define RED_STORE(acc_v, slot_v) \
+        if (gl_SubgroupSize == 64u) { \
+            float v = subgroupAdd((acc_v) * row_sc); \
+            if (row_ok && tid == 0u) y[(slot_v) * m + row] = v; \
+        } else { \
+            float ws = subgroupAdd((acc_v) * row_sc); \
+            if ((tid & 31u) == 0u) red32[rloc][tid >> 5u] = ws; \
+            barrier(); \
+            if (row_ok && tid == 0u) y[(slot_v) * m + row] = red32[rloc][0] + red32[rloc][1]; \
+            barrier(); \
+        }
+
+        RED_STORE(a0, s0);
+        if (cnt > 1u) {
+            RED_STORE(a1, s1);
+            if (cnt > 2u) {
+                RED_STORE(a2, s2);
+                if (cnt > 3u) {
+                    RED_STORE(a3, s3);
+                    if (cnt > 4u) {
+                        RED_STORE(a4, s4);
+                        if (cnt > 5u) {
+                            RED_STORE(a5, s5);
+                            if (cnt > 6u) {
+                                RED_STORE(a6, s6);
+                                if (cnt > 7u) {
+                                    RED_STORE(a7, s7);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
