@@ -1,0 +1,25 @@
+#version 460
+
+/* Vectorized Split-K reduction: y[i] = sum_{kz=0..k_splits-1} partial[kz * total4 + i].
+ * Dispatch: (ceil(total4 / 256), 1, 1), local_size_x = 256.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer Partial { vec4 partial[]; };
+layout(set = 0, binding = 1) writeonly buffer Output { vec4 y[]; };
+
+layout(push_constant) uniform Push {
+    uint total4;    /* (n_tok * out_dim) / 4 */
+    uint k_splits;
+} pc;
+
+void main(void) {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.total4) return;
+    vec4 acc = partial[idx];
+    for (uint kz = 1u; kz < pc.k_splits; kz++) {
+        acc += partial[kz * pc.total4 + idx];
+    }
+    y[idx] = acc;
+}

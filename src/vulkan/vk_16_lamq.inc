@@ -15,7 +15,10 @@ static p36_vk_kernel p36_vk_lamq_gemm_lm;
 static p36_vk_kernel p36_vk_lamq_dequant_lm_f16;
 static p36_vk_kernel p36_vk_lamq_dequant_lut_f16;
 static p36_vk_kernel p36_vk_lamq_f16_gemm;
+static p36_vk_kernel p36_vk_lamq_f16_gemm_splitk;
+static p36_vk_kernel p36_vk_lamq_splitk_reduce;
 static p36_gpu_tensor *p36_vk_lamq_w_f16;
+static p36_gpu_tensor *p36_vk_lamq_splitk_buf;
 static p36_vk_kernel p36_vk_lamq_gemm_lut;
 static p36_vk_kernel p36_vk_lamq_nvfp4;
 static p36_vk_kernel p36_vk_lamq_nvfp4_gemm;
@@ -45,6 +48,8 @@ static void p36_vk_lamq_init_kernels_unlocked(void) {
     p36_vk_lamq_dequant_lm_f16 = P36_VK_KERNEL("vulkan/lamq_dequant_lm_f16.spv", 5, 36, 1u << 4);
     p36_vk_lamq_dequant_lut_f16 = P36_VK_KERNEL("vulkan/lamq_dequant_lut_f16.spv", 5, 36, 1u << 4);
     p36_vk_lamq_f16_gemm = P36_VK_KERNEL("vulkan/lamq_f16_gemm.spv", 3, 12, 1u << 2);
+    p36_vk_lamq_f16_gemm_splitk = P36_VK_KERNEL("vulkan/lamq_f16_gemm_splitk.spv", 3, 16, 1u << 2);
+    p36_vk_lamq_splitk_reduce = P36_VK_KERNEL("vulkan/lamq_splitk_reduce.spv", 2, 8, 1u << 1);
     p36_vk_lamq_gemm_lut = P36_VK_KERNEL("vulkan/lamq_gemm_lut.spv", 8, 40, 1u << 7);
     p36_vk_lamq_nvfp4 = P36_VK_KERNEL("vulkan/lamq_nvfp4_gemv.spv", 6, 28, 1u << 5);
     p36_vk_lamq_nvfp4_gemm = P36_VK_KERNEL("vulkan/lamq_nvfp4_gemm.spv", 6, 32, 1u << 5);
@@ -74,9 +79,15 @@ static void p36_vk_lamq_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_lamq_dequant_lm_f16);
     p36_vk_kernel_destroy(&p36_vk_lamq_dequant_lut_f16);
     p36_vk_kernel_destroy(&p36_vk_lamq_f16_gemm);
+    p36_vk_kernel_destroy(&p36_vk_lamq_f16_gemm_splitk);
+    p36_vk_kernel_destroy(&p36_vk_lamq_splitk_reduce);
     if (p36_vk_lamq_w_f16) {
         p36_vk_tensor_free_unlocked(p36_vk_lamq_w_f16);
         p36_vk_lamq_w_f16 = NULL;
+    }
+    if (p36_vk_lamq_splitk_buf) {
+        p36_vk_tensor_free_unlocked(p36_vk_lamq_splitk_buf);
+        p36_vk_lamq_splitk_buf = NULL;
     }
     p36_vk_kernel_destroy(&p36_vk_lamq_gemm_lut);
     p36_vk_kernel_destroy(&p36_vk_lamq_nvfp4);
@@ -339,11 +350,57 @@ int p36_gpu_lamq_gemm(const p36_gpu_lamq_gemv_req *w, uint32_t n_tok) {
                                              db, &dpc, sizeof(dpc), (w->m + 3u) / 4u, 1, 1);
                 }
                 if (ok) {
-                    struct { uint32_t in_dim, out_dim, n_tok; } gpc = { w->n, w->m, n_tok };
-                    const p36_gpu_tensor *gb[3] = { p36_vk_lamq_w_f16, w->x, w->y };
-                    ok = p36_vk_run_unlocked("lamq_f16_gemm", &p36_vk_lamq_f16_gemm,
-                                             gb, &gpc, sizeof(gpc),
-                                             (w->m + 31u) / 32u, (n_tok + 63u) / 64u, 1);
+                    const uint32_t gx = (w->m + 31u) / 32u;
+                    const uint32_t gy = (n_tok + 63u) / 64u;
+                    uint32_t k_splits = 1u;
+                    const char *sk_env = getenv("P36_LAMQ_SPLITK");
+                    int sk_mode = sk_env ? atoi(sk_env) : -1;
+                    if (sk_mode != 0 && (w->m & 3u) == 0u && w->n >= 2048u && gx * gy <= 64u) {
+                        if (sk_mode > 1) {
+                            k_splits = (uint32_t)sk_mode;
+                        } else {
+                            /* Target >= 192 WGs (8 WGs/CU on 24 CUs) for small-m long-K shapes. */
+                            k_splits = (gx * gy <= 32u) ? 6u : 3u;
+                        }
+                        uint32_t max_splits = (w->n / 32u) / 8u; /* >= 8 BK-blocks/slice */
+                        if (k_splits > max_splits) k_splits = max_splits;
+                    }
+                    if (k_splits > 1u) {
+                        const uint64_t pbytes = (uint64_t)k_splits * n_tok * w->m * 4u;
+                        if (!p36_vk_lamq_splitk_buf || p36_vk_lamq_splitk_buf->bytes < pbytes) {
+                            if (p36_vk_lamq_splitk_buf)
+                                p36_vk_tensor_release_unlocked(p36_vk_lamq_splitk_buf);
+                            uint64_t cap = pbytes < (4u << 20) ? (4u << 20) : pbytes;
+                            p36_vk_lamq_splitk_buf = p36_vk_tensor_alloc_scratch_unlocked(cap);
+                        }
+                        if (!p36_vk_lamq_splitk_buf) {
+                            ok = 0;
+                        } else {
+                            struct { uint32_t in_dim, out_dim, n_tok, k_splits; } gpc = {
+                                w->n, w->m, n_tok, k_splits
+                            };
+                            const p36_gpu_tensor *gb[3] = {
+                                p36_vk_lamq_w_f16, w->x, p36_vk_lamq_splitk_buf
+                            };
+                            ok = p36_vk_run_unlocked("lamq_f16_gemm_splitk",
+                                                     &p36_vk_lamq_f16_gemm_splitk,
+                                                     gb, &gpc, sizeof(gpc), gx, gy, k_splits);
+                            if (ok) {
+                                uint32_t total4 = (n_tok * w->m) >> 2u;
+                                struct { uint32_t total4, k_splits; } rpc = { total4, k_splits };
+                                const p36_gpu_tensor *rb[2] = { p36_vk_lamq_splitk_buf, w->y };
+                                ok = p36_vk_run_unlocked("lamq_splitk_reduce",
+                                                         &p36_vk_lamq_splitk_reduce,
+                                                         rb, &rpc, sizeof(rpc),
+                                                         (total4 + 255u) / 256u, 1, 1);
+                            }
+                        }
+                    } else {
+                        struct { uint32_t in_dim, out_dim, n_tok; } gpc = { w->n, w->m, n_tok };
+                        const p36_gpu_tensor *gb[3] = { p36_vk_lamq_w_f16, w->x, w->y };
+                        ok = p36_vk_run_unlocked("lamq_f16_gemm", &p36_vk_lamq_f16_gemm,
+                                                 gb, &gpc, sizeof(gpc), gx, gy, 1);
+                    }
                 }
             }
         } else if (w->trellis) {

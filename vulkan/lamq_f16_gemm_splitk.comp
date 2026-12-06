@@ -1,0 +1,128 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_control_flow_attributes : require
+
+/* Split-K tiled packed-FP16 GEMM for LookAtMyQuant small-m prefill matrices
+ * (e.g. hc_down 256x8192 and 512x2048) where standard 32x64 grid under-occupies
+ * the 24 CUs on BC-250.
+ *
+ * Writes partial[kz, n_tok, out_dim] to be summed by lamq_splitk_reduce.comp.
+ *
+ * Dispatch: (ceil(out_dim / 32), ceil(n_tok / 64), k_splits), local_size_x = 128.
+ */
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer Weights { f16vec4 w[]; };
+layout(set = 0, binding = 1) readonly buffer X { vec4 xv[]; };
+layout(set = 0, binding = 2) writeonly buffer Partial { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint in_dim;    /* multiple of 32 */
+    uint out_dim;
+    uint n_tok;
+    uint k_splits;
+} pc;
+
+const uint BM = 32u;
+const uint BN = 64u;
+const uint KK = 8u;
+#define P36_SWZ(i) (((i) >> 1u) & 3u)
+
+shared f16vec4 As[BM][KK];
+shared f16vec4 Bs[BN][KK];
+
+void main(void) {
+    uint tid = gl_LocalInvocationID.x;
+    uint row0 = gl_WorkGroupID.x * BM;
+    uint tok0 = gl_WorkGroupID.y * BN;
+    uint kz = gl_WorkGroupID.z;
+    uint k4 = pc.in_dim >> 2u;
+    uint n_bk = k4 >> 3u;
+    uint kb_start = ((n_bk * kz) / pc.k_splits) * KK;
+    uint kb_end = ((n_bk * (kz + 1u)) / pc.k_splits) * KK;
+
+    uint ar = tid >> 3u;       /* 0..15 */
+    uint ak = tid & 7u;        /* 0..7 */
+    uint sa = P36_SWZ(ar);
+    uint ak_swz = ak ^ sa;
+
+    bool a0_live = (row0 + ar) < pc.out_dim;
+    bool a1_live = (row0 + ar + 16u) < pc.out_dim;
+    uint a0_base = a0_live ? ((row0 + ar) * k4 + ak) : 0u;
+    uint a1_base = a1_live ? ((row0 + ar + 16u) * k4 + ak) : 0u;
+
+    bool b0_live = (tok0 + ar) < pc.n_tok;
+    bool b1_live = (tok0 + ar + 16u) < pc.n_tok;
+    bool b2_live = (tok0 + ar + 32u) < pc.n_tok;
+    bool b3_live = (tok0 + ar + 48u) < pc.n_tok;
+    uint b0_base = b0_live ? ((tok0 + ar) * k4 + ak) : 0u;
+    uint b1_base = b1_live ? ((tok0 + ar + 16u) * k4 + ak) : 0u;
+    uint b2_base = b2_live ? ((tok0 + ar + 32u) * k4 + ak) : 0u;
+    uint b3_base = b3_live ? ((tok0 + ar + 48u) * k4 + ak) : 0u;
+
+    uint sl = tid & 15u;
+    uint ry = tid >> 4u;
+    uint swz_sl = P36_SWZ(sl);
+    uint swz_ry = P36_SWZ(ry);
+
+    float acc0[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    float acc1[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    float acc2[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    float acc3[4] = float[4](0.0, 0.0, 0.0, 0.0);
+
+    for (uint kb = kb_start; kb < kb_end; kb += KK) {
+        As[ar      ][ak_swz] = a0_live ? w[a0_base + kb] : f16vec4(0.0hf);
+        As[ar + 16u][ak_swz] = a1_live ? w[a1_base + kb] : f16vec4(0.0hf);
+        Bs[ar      ][ak_swz] = b0_live ? f16vec4(xv[b0_base + kb]) : f16vec4(0.0hf);
+        Bs[ar + 16u][ak_swz] = b1_live ? f16vec4(xv[b1_base + kb]) : f16vec4(0.0hf);
+        Bs[ar + 32u][ak_swz] = b2_live ? f16vec4(xv[b2_base + kb]) : f16vec4(0.0hf);
+        Bs[ar + 48u][ak_swz] = b3_live ? f16vec4(xv[b3_base + kb]) : f16vec4(0.0hf);
+        barrier();
+
+        f16vec2 p0[4], p1[4], p2[4], p3[4];
+        [[unroll]] for (uint i = 0u; i < 4u; i++) {
+            p0[i] = f16vec2(0.0hf); p1[i] = f16vec2(0.0hf);
+            p2[i] = f16vec2(0.0hf); p3[i] = f16vec2(0.0hf);
+        }
+
+        [[unroll]] for (uint kk = 0u; kk < KK; kk++) {
+            uint ka = kk ^ swz_ry;
+            uint kb_idx = kk ^ swz_sl;
+            f16vec4 bv0 = Bs[sl      ][kb_idx];
+            f16vec4 bv1 = Bs[sl + 16u][kb_idx];
+            f16vec4 bv2 = Bs[sl + 32u][kb_idx];
+            f16vec4 bv3 = Bs[sl + 48u][kb_idx];
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                f16vec4 av = As[ry + 8u * i][ka];
+                p0[i] = fma(av.zw, bv0.zw, fma(av.xy, bv0.xy, p0[i]));
+                p1[i] = fma(av.zw, bv1.zw, fma(av.xy, bv1.xy, p1[i]));
+                p2[i] = fma(av.zw, bv2.zw, fma(av.xy, bv2.xy, p2[i]));
+                p3[i] = fma(av.zw, bv3.zw, fma(av.xy, bv3.xy, p3[i]));
+            }
+        }
+        [[unroll]] for (uint i = 0u; i < 4u; i++) {
+            acc0[i] += float(p0[i].x) + float(p0[i].y);
+            acc1[i] += float(p1[i].x) + float(p1[i].y);
+            acc2[i] += float(p2[i].x) + float(p2[i].y);
+            acc3[i] += float(p3[i].x) + float(p3[i].y);
+        }
+        barrier();
+    }
+
+    uint z_off = kz * pc.n_tok * pc.out_dim;
+    uint t0 = tok0 + sl;
+    uint t1 = tok0 + sl + 16u;
+    uint t2 = tok0 + sl + 32u;
+    uint t3 = tok0 + sl + 48u;
+    [[unroll]] for (uint i = 0u; i < 4u; i++) {
+        uint row = row0 + ry + 8u * i;
+        if (row < pc.out_dim) {
+            if (t0 < pc.n_tok) y[z_off + t0 * pc.out_dim + row] = acc0[i];
+            if (t1 < pc.n_tok) y[z_off + t1 * pc.out_dim + row] = acc1[i];
+            if (t2 < pc.n_tok) y[z_off + t2 * pc.out_dim + row] = acc2[i];
+            if (t3 < pc.n_tok) y[z_off + t3 * pc.out_dim + row] = acc3[i];
+        }
+    }
+}
