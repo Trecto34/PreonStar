@@ -9,6 +9,7 @@
 static p36_vk_kernel p36_vk_lamq_rht;
 static p36_vk_kernel p36_vk_lamq_gemv;
 static p36_vk_kernel p36_vk_lamq_gemv_lut;
+static p36_vk_kernel p36_vk_lamq_gemv_lm;
 static p36_vk_kernel p36_vk_lamq_nvfp4;
 static p36_vk_kernel p36_vk_lamq_lora;
 static p36_vk_kernel p36_vk_lamq_lora_a;
@@ -25,6 +26,7 @@ static void p36_vk_lamq_init_kernels_unlocked(void) {
     p36_vk_lamq_rht   = P36_VK_KERNEL("vulkan/lamq_rht.spv", 4, 48, 1u << 2);
     p36_vk_lamq_gemv  = P36_VK_KERNEL("vulkan/lamq_gemv.spv", 9, 52, 1u << 7);
     p36_vk_lamq_gemv_lut = P36_VK_KERNEL("vulkan/lamq_gemv_lut.spv", 9, 52, 1u << 7);
+    p36_vk_lamq_gemv_lm  = P36_VK_KERNEL("vulkan/lamq_gemv_lm.spv", 9, 52, 1u << 7);
     p36_vk_lamq_nvfp4 = P36_VK_KERNEL("vulkan/lamq_nvfp4_gemv.spv", 6, 28, 1u << 5);
     p36_vk_lamq_lora  = P36_VK_KERNEL("vulkan/lamq_lora.spv", 3, 20, 1u << 2);
     p36_vk_lamq_lora_a = P36_VK_KERNEL("vulkan/lamq_lora_a.spv", 3, 12, 1u << 2);
@@ -41,6 +43,7 @@ static void p36_vk_lamq_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_lamq_rht);
     p36_vk_kernel_destroy(&p36_vk_lamq_gemv);
     p36_vk_kernel_destroy(&p36_vk_lamq_gemv_lut);
+    p36_vk_kernel_destroy(&p36_vk_lamq_gemv_lm);
     p36_vk_kernel_destroy(&p36_vk_lamq_nvfp4);
     p36_vk_kernel_destroy(&p36_vk_lamq_lora);
     p36_vk_kernel_destroy(&p36_vk_lamq_lora_a);
@@ -201,6 +204,9 @@ int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w) {
         if (w->trellis && !w->decode_row && w->m >= 1024u && w->n >= 512u && (w->n & 511u) == 0u) {
             ok = p36_vk_run_unlocked("lamq_gemv_lut", &p36_vk_lamq_gemv_lut, b, &pc, sizeof(pc),
                                      (w->m + 31u) / 32u, 1, 1);
+        } else if (!w->trellis && !w->decode_row) {
+            ok = p36_vk_run_unlocked("lamq_gemv_lm", &p36_vk_lamq_gemv_lm, b, &pc, sizeof(pc),
+                                     (w->m + 3u) / 4u, 1, 1);
         } else {
             ok = p36_vk_run_unlocked("lamq_gemv", &p36_vk_lamq_gemv, b, &pc, sizeof(pc),
                                      (w->m + 3u) / 4u, 1, 1);
