@@ -53,6 +53,11 @@ VULKAN_SHADERS := \
 	vulkan/lamq_moe_sum.spv \
 	vulkan/lamq_router_topk.spv \
 	vulkan/lamq_expert_gemv.spv \
+	vulkan/lamq_router_topk_batch.spv \
+	vulkan/lamq_moe_group.spv \
+	vulkan/lamq_expert_gemm.spv \
+	vulkan/lamq_swiglu_interleaved.spv \
+	vulkan/lamq_moe_sum_batch.spv \
 	vulkan/gdn_front.spv \
 	vulkan/matmul_f16.spv \
 	vulkan/matmul_bf16.spv \
@@ -1312,6 +1317,15 @@ vulkan/lamq_gemm_lm.spv: vulkan/lamq_gemm_lm.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/lamq_gemm_lut.spv: vulkan/lamq_gemm_lut.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/lamq_router_topk_batch.spv: vulkan/lamq_router_topk_batch.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/lamq_moe_group.spv: vulkan/lamq_moe_group.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/lamq_expert_gemm.spv: vulkan/lamq_expert_gemm.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/lamq_lora.spv: vulkan/lamq_lora.comp

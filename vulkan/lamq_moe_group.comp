@@ -1,0 +1,88 @@
+#version 460
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+/* Group (token, topk_slot) pairs by expert_id into BM=8 tiles for lamq_expert_gemm.
+ *
+ * Dispatch: (1, 1, 1), 256 threads (1 thread per expert, n_experts <= 256).
+ *
+ * Output layout in `tiles[]`:
+ *   tiles[0] = n_tiles
+ *   For tile g = 0 .. n_tiles - 1, base = 4 + g * 12:
+ *     tiles[base + 0]     = expert_id
+ *     tiles[base + 1]     = cnt (1..8)
+ *     tiles[base + 2..3]  = 0
+ *     tiles[base + 4..11] = flat slot index p = t * topk + k (0 .. P-1)
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer TokEid { uint tok_eid[]; };
+layout(set = 0, binding = 1) writeonly buffer Tiles { uint tiles[]; };
+
+layout(push_constant) uniform Push {
+    uint total_slots;  /* P = n_tok * topk */
+    uint n_experts;    /* <= 256 */
+} pc;
+
+shared uint s_sg_tot[8];
+
+void main(void) {
+    const uint e = gl_LocalInvocationID.x;
+    const uint sg_id = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint P = pc.total_slots;
+
+    uint my_cnt = 0u;
+    if (e < pc.n_experts) {
+        for (uint p = 0u; p < P; p++) {
+            if (tok_eid[p] == e) my_cnt++;
+        }
+    }
+    const uint my_tiles = (my_cnt + 7u) >> 3u;
+
+    /* Exclusive prefix sum of my_tiles across 256 threads. */
+    const uint sg_excl = subgroupExclusiveAdd(my_tiles);
+    const uint sg_sum = subgroupAdd(my_tiles);
+    if (lane == 0u) s_sg_tot[sg_id] = sg_sum;
+    barrier();
+
+    uint sg_off = 0u;
+    for (uint w = 0u; w < sg_id; w++) sg_off += s_sg_tot[w];
+    const uint tile_off = sg_off + sg_excl;
+
+    if (e == 0u) {
+        uint total = 0u;
+        for (uint w = 0u; w < gl_NumSubgroups; w++) total += s_sg_tot[w];
+        tiles[0] = total;
+        tiles[1] = 0u;
+        tiles[2] = 0u;
+        tiles[3] = 0u;
+    }
+
+    if (my_cnt > 0u) {
+        uint chunk = 0u;
+        uint cur = 0u;
+        uint base = 4u + tile_off * 12u;
+        for (uint p = 0u; p < P; p++) {
+            if (tok_eid[p] == e) {
+                tiles[base + 4u + cur] = p;
+                cur++;
+                if (cur == 8u) {
+                    tiles[base + 0u] = e;
+                    tiles[base + 1u] = 8u;
+                    tiles[base + 2u] = 0u;
+                    tiles[base + 3u] = 0u;
+                    chunk++;
+                    cur = 0u;
+                    base = 4u + (tile_off + chunk) * 12u;
+                }
+            }
+        }
+        if (cur > 0u) {
+            tiles[base + 0u] = e;
+            tiles[base + 1u] = cur;
+            tiles[base + 2u] = 0u;
+            tiles[base + 3u] = 0u;
+        }
+    }
+}

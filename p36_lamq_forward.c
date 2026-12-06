@@ -1211,25 +1211,11 @@ static bool moe_block_batch(p36_lamq_session *s, prefill_bufs *b, uint32_t layer
     if (p36_lamq_gpu_apply_op_batch(s->g, layer, "shared_down", b->sh_gate, b->sh_out, nt) != 1)
         return fail(err, errlen, "L%02u shared_down batch failed", layer);
 
-    /* Stage P1: per-token device-side routed MoE step (zero host syncs). */
-    for (uint32_t t = 0; t < nt; t++) {
-        if (!p36_gpu_tensor_copy(s->hd, 0, b->rtr_logits, (uint64_t)t * Q4_EXPERT * 4u,
-                                 (uint64_t)Q4_EXPERT * 4u) ||
-            !p36_gpu_tensor_copy(s->hd, (uint64_t)Q4_EXPERT * 4u, b->sgate_out, (uint64_t)t * 4u, 4u) ||
-            !p36_gpu_tensor_copy(s->dn_all, (uint64_t)Q4_TOP_K * Q4_HIDDEN * 4u, b->sh_out,
-                                 (uint64_t)t * Q4_HIDDEN * 4u, (uint64_t)Q4_HIDDEN * 4u))
-            return fail(err, errlen, "L%02u moe batch copy failed", layer);
-        p36_gpu_tensor *xt = p36_gpu_tensor_view(b->norm, (uint64_t)t * Q4_HIDDEN * 4u,
-                                                 (uint64_t)Q4_HIDDEN * 4u);
-        p36_gpu_tensor *bt = p36_gpu_tensor_view(b->blk, (uint64_t)t * Q4_HIDDEN * 4u,
-                                                 (uint64_t)Q4_HIDDEN * 4u);
-        const int ok = xt && bt &&
-            p36_lamq_gpu_moe_routed_step(s->g, layer, s->hd, xt, s->dn_all, bt,
-                                         Q4_EXPERT, Q4_TOP_K, s->cfg.norm_topk_prob, false);
-        p36_gpu_tensor_free(xt);
-        p36_gpu_tensor_free(bt);
-        if (!ok) return fail(err, errlen, "L%02u moe routed step t=%u failed", layer, t);
-    }
+    /* Stage P2: batched grouped MoE routed path (10 dispatches for all nt tokens). */
+    if (!p36_lamq_gpu_moe_routed_batch(s->g, layer, b->rtr_logits, b->sgate_out,
+                                       b->norm, b->sh_out, b->blk,
+                                       nt, Q4_EXPERT, Q4_TOP_K, s->cfg.norm_topk_prob))
+        return fail(err, errlen, "L%02u moe routed batch failed", layer);
     return true;
 }
 

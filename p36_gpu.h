@@ -125,6 +125,25 @@ int p36_gpu_lamq_moe_sum(const p36_gpu_tensor *dn_all, p36_gpu_tensor *y,
                          uint32_t hidden, uint32_t topk, const float *weights);
 int p36_gpu_lamq_moe_sum_route(const p36_gpu_tensor *dn_all, const p36_gpu_tensor *route,
                                p36_gpu_tensor *y, uint32_t hidden, uint32_t topk);
+int p36_gpu_lamq_router_topk_batch(const p36_gpu_tensor *rtr_logits, const p36_gpu_tensor *sgate_in,
+                                   const p36_gpu_tensor *aux, p36_gpu_tensor *tok_eid,
+                                   p36_gpu_tensor *tok_w, p36_gpu_tensor *tok_sgate,
+                                   p36_gpu_tensor *sign_offs, uint32_t n_tok, uint32_t n_experts,
+                                   uint32_t topk, uint32_t norm_topk_prob,
+                                   uint32_t aux_experts_byte_off);
+int p36_gpu_lamq_moe_group(const p36_gpu_tensor *tok_eid, p36_gpu_tensor *tiles,
+                           uint32_t total_slots, uint32_t n_experts);
+int p36_gpu_lamq_expert_gemm(const p36_gpu_tensor *x, const p36_gpu_tensor *packed,
+                             const p36_gpu_tensor *cold, const p36_gpu_tensor *aux,
+                             const p36_gpu_tensor *luts, const p36_gpu_tensor *tiles,
+                             p36_gpu_tensor *y, uint32_t m, uint32_t n, uint32_t topk,
+                             uint32_t side, uint32_t max_tiles, uint32_t aux_experts_byte_off,
+                             const uint32_t *lut_offs_elem);
+int p36_gpu_lamq_swiglu_interleaved(const p36_gpu_tensor *gu_out, p36_gpu_tensor *mid,
+                                    uint32_t n_rows, uint32_t dim);
+int p36_gpu_lamq_moe_sum_batch(const p36_gpu_tensor *dn_out, const p36_gpu_tensor *sh_out,
+                               const p36_gpu_tensor *tok_w, const p36_gpu_tensor *tok_sgate,
+                               p36_gpu_tensor *y, uint32_t hidden, uint32_t topk, uint32_t n_tok);
 
 void p36_gpu_tensor_free(p36_gpu_tensor *tensor);
 uint64_t p36_gpu_tensor_bytes(const p36_gpu_tensor *tensor);

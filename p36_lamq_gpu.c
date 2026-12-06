@@ -905,6 +905,118 @@ int p36_lamq_gpu_moe_routed_step(const p36_lamq_gpu *g, uint32_t layer,
     return ok;
 }
 
+int p36_lamq_gpu_moe_routed_batch(const p36_lamq_gpu *g, uint32_t layer,
+                                  const p36_gpu_tensor *rtr_logits,
+                                  const p36_gpu_tensor *sgate_in,
+                                  const p36_gpu_tensor *x,
+                                  const p36_gpu_tensor *sh_out,
+                                  p36_gpu_tensor *blk,
+                                  uint32_t n_tok, uint32_t n_experts,
+                                  uint32_t topk, bool norm_topk_prob) {
+    if (!g || !rtr_logits || !sgate_in || !x || !sh_out || !blk ||
+        !n_tok || !topk || topk > 8u || layer >= g->n_layers) return 0;
+    const p36_lamq_gpu_layer *gl = &g->layer[layer];
+    const p36_lamq_gpu_side *gu0 = &gl->expert_host[0].gu;
+    const p36_lamq_gpu_side *dn0 = &gl->expert_host[0].dn;
+    const uint32_t gu_cols = gu0->cols, gu_rows = gu0->rows;
+    const uint32_t dn_cols = dn0->cols, dn_rows = dn0->rows;
+    if (gu_rows != 2u * dn_cols) return 0;
+
+    uint32_t lut_offs[8];
+    for (uint32_t f = 0; f < 8u; f++) lut_offs[f] = g->m->lut_offset[f];
+
+    const uint32_t P = n_tok * topk;
+    const uint32_t max_tiles = (P < n_experts + (P + 7u) / 8u) ? P : (n_experts + (P + 7u) / 8u);
+
+    const uint64_t off_eid    = 0;
+    const uint64_t off_w      = off_eid + (uint64_t)P * 4u;
+    const uint64_t off_sgate  = off_w + (uint64_t)P * 4u;
+    const uint64_t off_soffs  = off_sgate + (uint64_t)((n_tok + 3u) & ~3u) * 4u;
+    const uint64_t off_tiles  = off_soffs + (uint64_t)(3u * P) * 4u;
+    const uint64_t off_xr_gu  = off_tiles + (uint64_t)(4u + max_tiles * 12u) * 4u;
+    const uint64_t off_gu_yr  = off_xr_gu + (uint64_t)n_tok * gu_cols * 4u;
+    const uint64_t off_gu_out = off_gu_yr + (uint64_t)P * gu_rows * 4u;
+    const uint64_t off_mid    = off_gu_out + (uint64_t)P * gu_rows * 4u;
+    const uint64_t off_dn_xr  = off_mid + (uint64_t)P * dn_cols * 4u;
+    const uint64_t off_dn_yr  = off_dn_xr + (uint64_t)P * dn_cols * 4u;
+    const uint64_t off_dn_out = off_dn_yr + (uint64_t)P * dn_rows * 4u;
+    const uint64_t total_bytes = off_dn_out + (uint64_t)P * dn_rows * 4u;
+
+    p36_gpu_tensor *root = p36_gpu_tensor_alloc_scratch(total_bytes);
+    if (!root) return 0;
+    p36_gpu_tensor *tok_eid  = p36_gpu_tensor_view(root, off_eid, (uint64_t)P * 4u);
+    p36_gpu_tensor *tok_w    = p36_gpu_tensor_view(root, off_w, (uint64_t)P * 4u);
+    p36_gpu_tensor *tok_sg   = p36_gpu_tensor_view(root, off_sgate, (uint64_t)n_tok * 4u);
+    p36_gpu_tensor *soffs    = p36_gpu_tensor_view(root, off_soffs, (uint64_t)(3u * P) * 4u);
+    p36_gpu_tensor *tiles    = p36_gpu_tensor_view(root, off_tiles, (uint64_t)(4u + max_tiles * 12u) * 4u);
+    p36_gpu_tensor *xr_gu    = p36_gpu_tensor_view(root, off_xr_gu, (uint64_t)n_tok * gu_cols * 4u);
+    p36_gpu_tensor *gu_yr    = p36_gpu_tensor_view(root, off_gu_yr, (uint64_t)P * gu_rows * 4u);
+    p36_gpu_tensor *gu_out   = p36_gpu_tensor_view(root, off_gu_out, (uint64_t)P * gu_rows * 4u);
+    p36_gpu_tensor *mid      = p36_gpu_tensor_view(root, off_mid, (uint64_t)P * dn_cols * 4u);
+    p36_gpu_tensor *dn_xr    = p36_gpu_tensor_view(root, off_dn_xr, (uint64_t)P * dn_cols * 4u);
+    p36_gpu_tensor *dn_yr    = p36_gpu_tensor_view(root, off_dn_yr, (uint64_t)P * dn_rows * 4u);
+    p36_gpu_tensor *dn_out   = p36_gpu_tensor_view(root, off_dn_out, (uint64_t)P * dn_rows * 4u);
+
+    int ok = tok_eid && tok_w && tok_sg && soffs && tiles && xr_gu &&
+             gu_yr && gu_out && mid && dn_xr && dn_yr && dn_out;
+
+    /* 1. Batched router softmax + top-k + sign offsets (1 dispatch of n_tok WGs). */
+    if (ok) ok = p36_gpu_lamq_router_topk_batch(rtr_logits, sgate_in, gl->aux,
+                                                tok_eid, tok_w, tok_sg, soffs,
+                                                n_tok, n_experts, topk,
+                                                norm_topk_prob ? 1u : 0u, gl->aux_experts);
+    /* 2. Group (token, slot) pairs by expert into BM<=8 tiles (1 dispatch of 1 WG). */
+    if (ok) ok = p36_gpu_lamq_moe_group(tok_eid, tiles, P, n_experts);
+
+    /* 3. Shared gu rht_in across all n_tok tokens (1 dispatch of n_tok WGs). */
+    if (ok) ok = p36_gpu_lamq_rotate(x, gl->aux, gu0->s_in, xr_gu, gu_cols, n_tok,
+                                     P36_GPU_LAMQ_ROT_IN);
+
+    /* 4. Grouped gu expert GEMM (1 dispatch). */
+    if (ok) ok = p36_gpu_lamq_expert_gemm(xr_gu, gl->packed, gl->cold, gl->aux, g->luts, tiles,
+                                          gu_yr, gu_rows, gu_cols, topk, 0u, max_tiles,
+                                          gl->aux_experts, lut_offs);
+
+    /* 5. Batched gu rht_out (1 dispatch of P WGs). */
+    if (ok) ok = p36_gpu_lamq_rotate_indirect(gu_yr, gl->aux, soffs, 0u, gu_out, gu_rows, P,
+                                              P36_GPU_LAMQ_ROT_OUT);
+
+    /* 6. Batched interleaved SwiGLU (1 dispatch). */
+    if (ok) ok = p36_gpu_lamq_swiglu_interleaved(gu_out, mid, P, dn_cols);
+
+    /* 7. Batched dn rht_in (1 dispatch of P WGs). */
+    if (ok) ok = p36_gpu_lamq_rotate_indirect(mid, gl->aux, soffs, P, dn_xr, dn_cols, P,
+                                              P36_GPU_LAMQ_ROT_IN);
+
+    /* 8. Grouped dn expert GEMM (1 dispatch). */
+    if (ok) ok = p36_gpu_lamq_expert_gemm(dn_xr, gl->packed, gl->cold, gl->aux, g->luts, tiles,
+                                          dn_yr, dn_rows, dn_cols, topk, 1u, max_tiles,
+                                          gl->aux_experts, lut_offs);
+
+    /* 9. Batched dn rht_out (1 dispatch of P WGs). */
+    if (ok) ok = p36_gpu_lamq_rotate_indirect(dn_yr, gl->aux, soffs, 2u * P, dn_out, dn_rows, P,
+                                              P36_GPU_LAMQ_ROT_OUT);
+
+    /* 10. Batched weighted combine with shared expert (1 dispatch). */
+    if (ok) ok = p36_gpu_lamq_moe_sum_batch(dn_out, sh_out, tok_w, tok_sg, blk,
+                                            dn_rows, topk, n_tok);
+
+    p36_gpu_tensor_free(dn_out);
+    p36_gpu_tensor_free(dn_yr);
+    p36_gpu_tensor_free(dn_xr);
+    p36_gpu_tensor_free(mid);
+    p36_gpu_tensor_free(gu_out);
+    p36_gpu_tensor_free(gu_yr);
+    p36_gpu_tensor_free(xr_gu);
+    p36_gpu_tensor_free(tiles);
+    p36_gpu_tensor_free(soffs);
+    p36_gpu_tensor_free(tok_sg);
+    p36_gpu_tensor_free(tok_w);
+    p36_gpu_tensor_free(tok_eid);
+    p36_gpu_tensor_free(root);
+    return ok;
+}
+
 int p36_lamq_gpu_apply_op(const p36_lamq_gpu *g, uint32_t layer, const char *op,
                           const p36_gpu_tensor *x, p36_gpu_tensor *y) {
     if (!g || !op || layer >= g->m->n_layers) return -1;

@@ -1,0 +1,28 @@
+#version 460
+
+/* Batched SwiGLU on interleaved [gate (dim), up (dim)] rows:
+ *   mid[p * dim + j] = silu(gu[p * 2 * dim + j]) * gu[p * 2 * dim + dim + j]
+ * Dispatch: (ceil(n_rows * dim / 256), 1, 1), 256 threads.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer GuOut { float gu[]; };
+layout(set = 0, binding = 1) writeonly buffer Mid { float mid[]; };
+
+layout(push_constant) uniform Push {
+    uint n_rows;
+    uint dim;
+} pc;
+
+void main(void) {
+    const uint idx = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
+    const uint total = pc.n_rows * pc.dim;
+    if (idx >= total) return;
+    const uint p = idx / pc.dim;
+    const uint j = idx - p * pc.dim;
+    const uint base = p * (2u * pc.dim) + j;
+    const float g = gu[base];
+    const float u = gu[base + pc.dim];
+    mid[idx] = (g / (1.0 + exp(-g))) * u;
+}

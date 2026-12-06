@@ -156,6 +156,18 @@ int p36_lamq_gpu_moe_routed_step(const p36_lamq_gpu *g, uint32_t layer,
                                  p36_gpu_tensor *dn_all, p36_gpu_tensor *blk,
                                  uint32_t n_experts, uint32_t topk, bool norm_topk_prob,
                                  bool trace);
+/* Batched M>1 grouped MoE routed path: router top-k + expert tile grouping +
+ * shared gu rht_in + grouped gu expert GEMM + indirect rht_out + interleaved
+ * SwiGLU + indirect dn rht_in + grouped dn expert GEMM + indirect dn rht_out +
+ * batched weighted combine with `sh_out` into `blk`. */
+int p36_lamq_gpu_moe_routed_batch(const p36_lamq_gpu *g, uint32_t layer,
+                                  const p36_gpu_tensor *rtr_logits,
+                                  const p36_gpu_tensor *sgate_in,
+                                  const p36_gpu_tensor *x,
+                                  const p36_gpu_tensor *sh_out,
+                                  p36_gpu_tensor *blk,
+                                  uint32_t n_tok, uint32_t n_experts,
+                                  uint32_t topk, bool norm_topk_prob);
 
 /* A steering tensor by container key, or NULL.  `f32` says whether the graph
  * reads the widened copy or the raw BF16 bytes. */

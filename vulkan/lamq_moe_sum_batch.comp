@@ -1,0 +1,35 @@
+#version 460
+
+/* Batched weighted sum of shared expert + topk routed experts per token:
+ *   y[t, i] = tok_sgate[t] * sh_out[t, i]
+ *           + sum_{k=0..topk-1} tok_w[t * topk + k] * dn_out[(t * topk + k), i]
+ *
+ * Exact same summation order as lamq_moe_sum.comp.
+ * Dispatch: (ceil(hidden / 256), n_tok, 1), 256 threads.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer DnOut { float dn_out[]; };
+layout(set = 0, binding = 1) readonly buffer ShOut { float sh_out[]; };
+layout(set = 0, binding = 2) readonly buffer TokW { float tok_w[]; };
+layout(set = 0, binding = 3) readonly buffer TokSgate { float tok_sgate[]; };
+layout(set = 0, binding = 4) writeonly buffer Y { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint hidden;
+    uint topk;
+    uint n_tok;
+} pc;
+
+void main(void) {
+    const uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
+    const uint t = gl_WorkGroupID.y;
+    if (i >= pc.hidden || t >= pc.n_tok) return;
+    float acc = tok_sgate[t] * sh_out[t * pc.hidden + i];
+    const uint p0 = t * pc.topk;
+    for (uint k = 0u; k < pc.topk; k++) {
+        acc += tok_w[p0 + k] * dn_out[(p0 + k) * pc.hidden + i];
+    }
+    y[t * pc.hidden + i] = acc;
+}

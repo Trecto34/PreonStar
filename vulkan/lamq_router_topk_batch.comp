@@ -1,0 +1,108 @@
+#version 460
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+/* Batched device-side MoE router softmax + parallel top-k + sign-offset table.
+ *
+ * Dispatch: (n_tok, 1, 1), 256 threads.
+ * Outputs:
+ *   tok_eid[t * topk + k]   = selected expert id (0..n_experts-1)
+ *   tok_w[t * topk + k]     = normalized routing weight
+ *   tok_sgate[t]            = sigmoid(sgate_in[t])
+ *   sign_offs[0 * P + p]    = gu.s_out  (where P = n_tok * topk, p = t * topk + k)
+ *   sign_offs[1 * P + p]    = dn.s_in
+ *   sign_offs[2 * P + p]    = dn.s_out
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer RtrLogits { float rtr_logits[]; };
+layout(set = 0, binding = 1) readonly buffer SgateIn { float sgate_in[]; };
+layout(set = 0, binding = 2) readonly buffer Aux { uint aux_u32[]; };
+layout(set = 0, binding = 3) writeonly buffer TokEid { uint tok_eid[]; };
+layout(set = 0, binding = 4) writeonly buffer TokW { float tok_w[]; };
+layout(set = 0, binding = 5) writeonly buffer TokSgate { float tok_sgate[]; };
+layout(set = 0, binding = 6) writeonly buffer SignOffs { uint sign_offs[]; };
+
+layout(push_constant) uniform Push {
+    uint n_tok;
+    uint n_experts;        /* <= 256 */
+    uint topk;             /* <= 8 */
+    uint norm_topk_prob;   /* 0 or 1 */
+    uint aux_experts_u32;  /* gl->aux_experts / 4 */
+} pc;
+
+shared float s_red[8];
+shared uint s_idx[8];
+shared uint s_sel[8];
+shared float s_wts[8];
+
+void main(void) {
+    const uint t = gl_WorkGroupID.x;
+    if (t >= pc.n_tok) return;
+    const uint lid = gl_LocalInvocationID.x;
+    const uint sg_id = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+    const uint ne = pc.n_experts;
+
+    float val = (lid < ne) ? rtr_logits[t * ne + lid] : -3.402823466e38;
+    float wmax = subgroupMax(val);
+    if (lane == 0u) s_red[sg_id] = wmax;
+    barrier();
+    float pmax = s_red[0];
+    for (uint w = 1u; w < gl_NumSubgroups; w++) pmax = max(pmax, s_red[w]);
+
+    float e = (lid < ne) ? exp(val - pmax) : 0.0;
+    float wsum_part = subgroupAdd(e);
+    if (lane == 0u) s_red[sg_id] = wsum_part;
+    barrier();
+    float psum = 0.0;
+    for (uint w = 0u; w < gl_NumSubgroups; w++) psum += s_red[w];
+
+    float prob = (lid < ne) ? (e / psum) : -1.0;
+
+    for (uint k = 0u; k < pc.topk; k++) {
+        float smax = subgroupMax(prob);
+        uint cand = (prob == smax) ? lid : 0xFFFFFFFFu;
+        uint sbest = subgroupMin(cand);
+        if (lane == 0u) {
+            s_red[sg_id] = smax;
+            s_idx[sg_id] = sbest;
+        }
+        barrier();
+
+        float gmax = s_red[0];
+        uint gbest = s_idx[0];
+        for (uint w = 1u; w < gl_NumSubgroups; w++) {
+            float v = s_red[w];
+            uint idx = s_idx[w];
+            if (v > gmax || (v == gmax && idx < gbest)) {
+                gmax = v;
+                gbest = idx;
+            }
+        }
+        if (lid == 0u) {
+            s_sel[k] = gbest;
+            s_wts[k] = gmax;
+        }
+        if (lid == gbest) prob = -1.0;
+        barrier();
+    }
+
+    if (lid < pc.topk) {
+        float wsum = 0.0;
+        for (uint k = 0u; k < pc.topk; k++) wsum += s_wts[k];
+        float wk = (pc.norm_topk_prob != 0u && wsum > 0.0) ? (s_wts[lid] / wsum) : s_wts[lid];
+        uint eid = s_sel[lid];
+        uint ebase = pc.aux_experts_u32 + eid * 16u;
+        uint P = pc.n_tok * pc.topk;
+        uint p = t * pc.topk + lid;
+        tok_eid[p] = eid;
+        tok_w[p] = wk;
+        sign_offs[p] = aux_u32[ebase + 3u];             /* gu.s_out */
+        sign_offs[P + p] = aux_u32[ebase + 10u];        /* dn.s_in */
+        sign_offs[2u * P + p] = aux_u32[ebase + 11u];   /* dn.s_out */
+    }
+    if (lid == 0u) {
+        tok_sgate[t] = 1.0 / (1.0 + exp(-sgate_in[t]));
+    }
+}
