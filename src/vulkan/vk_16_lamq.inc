@@ -168,7 +168,7 @@ int p36_gpu_lamq_expert_gemv(const p36_gpu_tensor *x, const p36_gpu_tensor *pack
     if (ok) {
         const p36_gpu_tensor *b[7] = { x, packed, cold, aux, luts, route, y };
         ok = p36_vk_run_unlocked("lamq_expert_gemv", &p36_vk_lamq_expert_gemv, b, &pc, sizeof(pc),
-                                 (m + 3u) / 4u, topk, 1);
+                                 (m + 31u) / 32u, topk, 1);
     }
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;
