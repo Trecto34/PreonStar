@@ -108,6 +108,9 @@ void main(void) {
     const uint nw = (n * kbits) / 32u;
     const uint row_bytes = nw * 4u;
     const uint base_row = gl_WorkGroupID.x * 32u;
+    const uint i0_512 = 511u - tid * 8u;
+    const vec4 xv0_512 = (n == 512u) ? x4[xbase4 + ((i0_512 - 3u) >> 2u)] : vec4(0.0);
+    const vec4 xv1_512 = (n == 512u) ? x4[xbase4 + ((i0_512 - 7u) >> 2u)] : vec4(0.0);
 
     for (uint pass = 0u; pass < 32u; pass += 4u) {
         const uint row = base_row + pass + rloc;
@@ -127,7 +130,28 @@ void main(void) {
         if (row_ok) {
             if (trellis) {
                 if (kbits == 2u) {
-                    if (gl_SubgroupSize == 64u && g_align_bits == 0u && (n & 511u) == 0u) {
+                    if (gl_SubgroupSize == 64u && g_align_bits == 0u && n == 512u) {
+                        uint w_in = (tid <= 32u) ? row_word(tid) : 0u;
+                        uint w0 = subgroupShuffle(w_in, tid >> 1u);
+                        uint w1 = subgroupShuffle(w_in, (tid >> 1u) + 1u);
+                        uint lo = ((tid & 1u) == 0u) ? w0 : ((w0 >> 16u) | (w1 << 16u));
+                        float l0 = sh_lut[lo & 4095u]; lo >>= 2u;
+                        float l1 = sh_lut[lo & 4095u]; lo >>= 2u;
+                        float l2 = sh_lut[lo & 4095u]; lo >>= 2u;
+                        float l3 = sh_lut[lo & 4095u]; lo >>= 2u;
+                        a0 = xv0_512.w * l0;
+                        a1 = xv0_512.z * l1;
+                        a2 = xv0_512.y * l2;
+                        a3 = xv0_512.x * l3;
+                        float l4 = sh_lut[lo & 4095u]; lo >>= 2u;
+                        float l5 = sh_lut[lo & 4095u]; lo >>= 2u;
+                        float l6 = sh_lut[lo & 4095u]; lo >>= 2u;
+                        float l7 = sh_lut[lo & 4095u];
+                        a0 += xv1_512.w * l4;
+                        a1 += xv1_512.z * l5;
+                        a2 += xv1_512.y * l6;
+                        a3 += xv1_512.x * l7;
+                    } else if (gl_SubgroupSize == 64u && g_align_bits == 0u && (n & 511u) == 0u) {
                         for (uint base = 0u; base < n; base += 512u) {
                             uint wbase = base >> 4u;
                             uint w_in = (tid <= 32u) ? row_word(wbase + tid) : 0u;
@@ -184,7 +208,32 @@ void main(void) {
                         }
                     }
                 } else if (kbits == 3u) {
-                    if (gl_SubgroupSize == 64u && g_align_bits == 0u && (n & 511u) == 0u) {
+                    if (gl_SubgroupSize == 64u && g_align_bits == 0u && n == 512u) {
+                        const uint b3 = tid * 3u;
+                        const uint wi = b3 >> 2u;
+                        const uint off = (b3 & 3u) << 3u;
+                        uint w_in = (tid <= 48u) ? row_word(tid) : 0u;
+                        uint w0 = subgroupShuffle(w_in, wi);
+                        uint w1 = subgroupShuffle(w_in, wi + 1u);
+                        uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                        uint hi = (off == 0u) ? w1 : (w1 >> off);
+                        float l0 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l1 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l2 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l3 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        a0 = xv0_512.w * l0;
+                        a1 = xv0_512.z * l1;
+                        a2 = xv0_512.y * l2;
+                        a3 = xv0_512.x * l3;
+                        float l4 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l5 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l6 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l7 = sh_lut[(lo | (hi << 11u)) & 4095u];
+                        a0 += xv1_512.w * l4;
+                        a1 += xv1_512.z * l5;
+                        a2 += xv1_512.y * l6;
+                        a3 += xv1_512.x * l7;
+                    } else if (gl_SubgroupSize == 64u && g_align_bits == 0u && (n & 511u) == 0u) {
                         const uint b3 = tid * 3u;
                         const uint wi = b3 >> 2u;
                         const uint off = (b3 & 3u) << 3u;
