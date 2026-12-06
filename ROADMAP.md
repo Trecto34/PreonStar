@@ -14,6 +14,7 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 - [x] Layer-1 PLE residual matches NumPy at pos 0 and pos 1 (rms 0.0758, min -0.6143, max 0.8359)
 - [x] Layer-3 full-attention NumPy parity at pos 0 and pos 1: hc mix, attn out, attn proj and streams after block match (pos 0 attn proj min -2.1097 vs NumPy -2.1104; pos 1 streams exact to 4 digits). Indexer not exercised: the dense path runs while kv_len <= indexer_budget (2048)
 - [x] hc mix: block-inject matvec on the GPU (no host round trip per call). Teacher-forced ranks 4373, 0, 4, 0 and greedy unchanged; hc mix 29.5-34.4 ms/token (was 37.7-43.2, two runs each)
+- [x] moe: routed experts stay on the GPU (swiglu per expert, down projections into dn_all, one readback per layer). Ranks 4373, 0, 4, 0 and greedy unchanged; moe 58.6-59.6 ms/token (was ~95); decode 8.3-8.5 tok/s (117-120 ms/token)
 - [ ] M>1 prefill self-consistency: not runnable, `p36_lamq_step` is M=1 only and there is no batched prefill path yet
 - [x] M=1 baseline (untraced, 16 tokens after a 5-token prompt, 2 runs): 5.81 and 5.91 tok/s, 172 and 169 ms/token. Per stage (ms/token): embed 1.2-1.3, ple 6.3-6.6, hc mix 37.7-43.2, gdn 33.6-33.9, attn 10.7, moe 95.2-95.8, head 8.8-8.9. Stage syncs add overhead, so the stages sum above the total. hc mix and moe are next
 

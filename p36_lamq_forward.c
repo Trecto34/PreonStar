@@ -95,7 +95,7 @@ struct p36_lamq_session {
     /* PLE */
     p36_gpu_tensor *ple_stage, *ple_gate, *ple_value, *ple_gated, *ple_seq, *ple_state;
     /* MoE */
-    p36_gpu_tensor *gu_out, *dn_out, *mid;
+    p36_gpu_tensor *gu_out, *dn_all, *mid;
     /* head */
     p36_gpu_tensor *logits;
     float *logits_host;
@@ -546,27 +546,33 @@ static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
         printf("\n");
     }
 
-    float gu[2u * Q4_FF_EXP];
-    float dn[Q4_HIDDEN];
-    float mid[Q4_FF_EXP];
+    /* Routed experts stay on the GPU: silu(gate)*up into mid, and each down
+     * projection lands in its own slot of dn_all, so the weighted sum is one
+     * readback per layer. clamp 0 and weight 1 make swiglu plain silu(g)*u. */
+    float dn_all[Q4_TOP_K * Q4_HIDDEN];
     for (uint32_t k = 0; k < Q4_TOP_K; k++) {
         const int g1 = p36_lamq_gpu_apply_expert(s->g, layer, sel[k], 0, s->norm, s->gu_out);
         if (g1 != 1) return fail(err, errlen, "L%02u expert %u gu -> %d", layer, sel[k], g1);
-        if (!p36_gpu_tensor_read(s->gu_out, 0, gu, sizeof(gu)))
-            return fail(err, errlen, "L%02u expert gu read", layer);
-        for (uint32_t i = 0; i < Q4_FF_EXP; i++) {
-            const float g = gu[i];
-            const float u = gu[Q4_FF_EXP + i];
-            mid[i] = (g / (1.0f + expf(-g))) * u;   /* silu(gate) * up */
+        p36_gpu_tensor *gate_v = p36_gpu_tensor_view(s->gu_out, 0, Q4_FF_EXP * 4u);
+        p36_gpu_tensor *up_v = p36_gpu_tensor_view(s->gu_out, Q4_FF_EXP * 4u, Q4_FF_EXP * 4u);
+        p36_gpu_tensor *slot = p36_gpu_tensor_view(s->dn_all, k * Q4_HIDDEN * 4u, Q4_HIDDEN * 4u);
+        int ok = gate_v && up_v && slot &&
+                 p36_gpu_swiglu_tensor(s->mid, gate_v, up_v, Q4_FF_EXP, 0.0f, 1.0f);
+        p36_gpu_tensor_free(gate_v);
+        p36_gpu_tensor_free(up_v);
+        if (!ok) {
+            p36_gpu_tensor_free(slot);
+            return fail(err, errlen, "L%02u expert %u swiglu failed", layer, sel[k]);
         }
-        if (!p36_gpu_tensor_write(s->mid, 0, mid, sizeof(mid)))
-            return fail(err, errlen, "L%02u expert mid write", layer);
-        const int d1 = p36_lamq_gpu_apply_expert(s->g, layer, sel[k], 1, s->mid, s->dn_out);
+        const int d1 = p36_lamq_gpu_apply_expert(s->g, layer, sel[k], 1, s->mid, slot);
+        p36_gpu_tensor_free(slot);
         if (d1 != 1) return fail(err, errlen, "L%02u expert %u dn -> %d", layer, sel[k], d1);
-        if (!p36_gpu_tensor_read(s->dn_out, 0, dn, sizeof(dn)))
-            return fail(err, errlen, "L%02u expert dn read", layer);
-        for (uint32_t i = 0; i < Q4_HIDDEN; i++) s->hmoe[i] += wts[k] * dn[i];
     }
+    if (!p36_gpu_tensor_read(s->dn_all, 0, dn_all, sizeof(dn_all)))
+        return fail(err, errlen, "L%02u expert dn read", layer);
+    for (uint32_t k = 0; k < Q4_TOP_K; k++)
+        for (uint32_t i = 0; i < Q4_HIDDEN; i++)
+            s->hmoe[i] += wts[k] * dn_all[k * Q4_HIDDEN + i];
     if (!p36_gpu_tensor_write(s->blk, 0, s->hmoe, (uint64_t)Q4_HIDDEN * 4u))
         return fail(err, errlen, "L%02u moe write", layer);
     stage_tensor(s, P36_LAMQ_STAGE_MOE, "moe out", s->blk, Q4_HIDDEN, trace);
@@ -700,7 +706,7 @@ bool p36_lamq_session_open(p36_lamq_session **out, p36_lamq_gpu *g, uint32_t kv_
     s->ple_seq = alloc_f32((Q4_PLE_HIST + 1u) * Q4_HC_DIM, "ple_seq");
     s->ple_state = alloc_f32(Q4_PLE_HIST * Q4_HC_DIM, "ple_state");
     s->gu_out = alloc_f32(2u * Q4_FF_EXP, "gu_out");
-    s->dn_out = alloc_f32(Q4_HIDDEN, "dn_out");
+    s->dn_all = alloc_f32(Q4_TOP_K * Q4_HIDDEN, "dn_all");
     s->mid = alloc_f32(Q4_FF_EXP, "mid");
     s->logits = alloc_f32(s->m->vocab_size, "logits");
     for (uint32_t i = 0; i < s->n_layers && ok; i++) {
@@ -726,7 +732,7 @@ bool p36_lamq_session_open(p36_lamq_session **out, p36_lamq_gpu *g, uint32_t kv_
          s->emb && s->qkv && s->zg && s->beta && s->alpha && s->conv && s->q && s->k && s->v &&
          s->gb && s->proj && s->qg && s->ak && s->av && s->aq && s->aout && s->scores &&
          s->ple_stage && s->ple_gate && s->ple_value && s->ple_gated && s->ple_seq &&
-         s->ple_state && s->gu_out && s->dn_out && s->mid && s->logits && s->logits_host &&
+         s->ple_state && s->gu_out && s->dn_all && s->mid && s->logits && s->logits_host &&
          s->hx && s->hxn && s->hgate && s->hmoe && s->he && s->hmid && s->ple_raw;
     if (!ok) {
         p36_lamq_session_free(s);
@@ -856,7 +862,7 @@ void p36_lamq_session_free(p36_lamq_session *s) {
     free_tensor(&s->aout); free_tensor(&s->scores);
     free_tensor(&s->ple_stage); free_tensor(&s->ple_gate); free_tensor(&s->ple_value);
     free_tensor(&s->ple_gated); free_tensor(&s->ple_seq); free_tensor(&s->ple_state);
-    free_tensor(&s->gu_out); free_tensor(&s->dn_out); free_tensor(&s->mid);
+    free_tensor(&s->gu_out); free_tensor(&s->dn_all); free_tensor(&s->mid);
     free_tensor(&s->logits);
     for (uint32_t i = 0; i < P36_LAMQ_MAX_LAYERS; i++) {
         free_tensor(&s->gdn_conv[i]);
