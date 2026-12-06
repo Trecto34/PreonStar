@@ -178,34 +178,67 @@ void main(void) {
                     }
                 }
             } else if (k == 3u) {
-                uint j = tid * 8u;
-                for (; j + 7u < n; j += 512u) {
-                    uint pos = j * 3u + g_align_bits;
-                    uint wi = pos >> 5u;
-                    uint off = pos & 31u;
-                    uint w0 = row_word(wi);
-                    uint w1 = row_word(wi + 1u);
-                    uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
-                    uint hi = (off == 0u) ? w1 : (w1 >> off);
-                    uint i0 = n - 1u - j;
-                    vec4 xv0 = x4[(i0 - 3u) >> 2u];
-                    vec4 xv1 = x4[(i0 - 7u) >> 2u];
-                    float l0 = sh_lut[lo & 4095u]; lo >>= 3u;
-                    float l1 = sh_lut[lo & 4095u]; lo >>= 3u;
-                    float l2 = sh_lut[lo & 4095u]; lo >>= 3u;
-                    float l3 = sh_lut[lo & 4095u]; lo >>= 3u;
-                    a0 += xv0.w * l0;
-                    a1 += xv0.z * l1;
-                    a2 += xv0.y * l2;
-                    a3 += xv0.x * l3;
-                    float l4 = sh_lut[lo & 4095u]; lo >>= 3u;
-                    float l5 = sh_lut[lo & 4095u]; lo >>= 3u;
-                    float l6 = sh_lut[lo & 4095u]; lo >>= 3u;
-                    float l7 = sh_lut[(lo | (hi << 11u)) & 4095u];
-                    a0 += xv1.w * l4;
-                    a1 += xv1.z * l5;
-                    a2 += xv1.y * l6;
-                    a3 += xv1.x * l7;
+                if (gl_SubgroupSize == 64u && g_align_bits == 0u && (n & 511u) == 0u) {
+                    const uint b3 = tid * 3u;
+                    const uint wi = b3 >> 2u;
+                    const uint off = (b3 & 3u) << 3u;
+                    for (uint base = 0u; base < n; base += 512u) {
+                        uint wbase = (base >> 9u) * 48u;
+                        uint w_in = (tid <= 48u) ? row_word(wbase + tid) : 0u;
+                        uint w0 = subgroupShuffle(w_in, wi);
+                        uint w1 = subgroupShuffle(w_in, wi + 1u);
+                        uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                        uint hi = (off == 0u) ? w1 : (w1 >> off);
+                        uint i0 = n - 1u - (base + tid * 8u);
+                        vec4 xv0 = x4[(i0 - 3u) >> 2u];
+                        vec4 xv1 = x4[(i0 - 7u) >> 2u];
+                        float l0 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l1 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l2 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l3 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        a0 += xv0.w * l0;
+                        a1 += xv0.z * l1;
+                        a2 += xv0.y * l2;
+                        a3 += xv0.x * l3;
+                        float l4 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l5 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l6 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l7 = sh_lut[(lo | (hi << 11u)) & 4095u];
+                        a0 += xv1.w * l4;
+                        a1 += xv1.z * l5;
+                        a2 += xv1.y * l6;
+                        a3 += xv1.x * l7;
+                    }
+                } else {
+                    uint j = tid * 8u;
+                    for (; j + 7u < n; j += 512u) {
+                        uint pos = j * 3u + g_align_bits;
+                        uint wi = pos >> 5u;
+                        uint off = pos & 31u;
+                        uint w0 = row_word(wi);
+                        uint w1 = row_word(wi + 1u);
+                        uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                        uint hi = (off == 0u) ? w1 : (w1 >> off);
+                        uint i0 = n - 1u - j;
+                        vec4 xv0 = x4[(i0 - 3u) >> 2u];
+                        vec4 xv1 = x4[(i0 - 7u) >> 2u];
+                        float l0 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l1 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l2 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l3 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        a0 += xv0.w * l0;
+                        a1 += xv0.z * l1;
+                        a2 += xv0.y * l2;
+                        a3 += xv0.x * l3;
+                        float l4 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l5 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l6 = sh_lut[lo & 4095u]; lo >>= 3u;
+                        float l7 = sh_lut[(lo | (hi << 11u)) & 4095u];
+                        a0 += xv1.w * l4;
+                        a1 += xv1.z * l5;
+                        a2 += xv1.y * l6;
+                        a3 += xv1.x * l7;
+                    }
                 }
             } else if (k == 4u) {
                 uint j = tid * 8u;
