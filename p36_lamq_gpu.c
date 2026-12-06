@@ -920,6 +920,74 @@ int p36_lamq_gpu_apply_op(const p36_lamq_gpu *g, uint32_t layer, const char *op,
     return -1;
 }
 
+int p36_lamq_gpu_apply_ops_shared_x(const p36_lamq_gpu *g, uint32_t layer, uint32_t n_req,
+                                    const char *const *req_ops, const p36_gpu_tensor *x,
+                                    p36_gpu_tensor *const *ys) {
+    if (!g || !req_ops || !ys || !n_req || n_req > 8u || layer >= g->m->n_layers) return -1;
+    const p36_lamq_gpu_layer *gl = &g->layer[layer];
+    uint32_t n_ops = 0;
+    const p36_lamq_op *ops = p36_lamq_layer_ops(g->m, layer, &n_ops);
+
+    int idxs[8];
+    uint32_t s_ins[8];
+    uint32_t shared_n = 0;
+    bool can_batch = (n_req >= 2u);
+    for (uint32_t r = 0; r < n_req; r++) {
+        idxs[r] = -1;
+        for (uint32_t i = 0; i < n_ops; i++) {
+            if (strcmp(ops[i].op, req_ops[r])) continue;
+            if (ops[i].from != P36_LAMQ_FROM_LINEAR) { can_batch = false; break; }
+            idxs[r] = p36_lamq_gpu_find_linear(g, layer, ops[i].key);
+            break;
+        }
+        if (idxs[r] < 0) return -1;
+        const p36_lamq_gpu_linear *w = &gl->linear_host[idxs[r]];
+        if (w->fmt == P36_LAMQ_FMT_NVFP4R || w->fmt == P36_LAMQ_FMT_FP16 ||
+            !(w->flags & P36_LAMQ_GPU_LINEAR_IN_ROT)) {
+            can_batch = false;
+        } else {
+            if (r == 0) shared_n = w->n;
+            else if (w->n != shared_n) can_batch = false;
+            s_ins[r] = w->s_in;
+        }
+    }
+    if (!can_batch) {
+        for (uint32_t r = 0; r < n_req; r++) {
+            int rc = p36_lamq_gpu_apply_linear(g, layer, (uint32_t)idxs[r], x, ys[r]);
+            if (rc != 1) return rc;
+        }
+        return 1;
+    }
+
+    p36_gpu_tensor *xr_all = p36_gpu_tensor_alloc_scratch((uint64_t)n_req * shared_n * 4u);
+    if (!xr_all) return 0;
+    int ok = p36_gpu_lamq_rotate_broadcast(x, gl->packed, s_ins, xr_all, shared_n, n_req,
+                                           P36_GPU_LAMQ_ROT_IN);
+    for (uint32_t r = 0; r < n_req && ok; r++) {
+        const p36_lamq_gpu_linear *w = &gl->linear_host[idxs[r]];
+        p36_gpu_tensor *xr_r = p36_gpu_tensor_view(xr_all, (uint64_t)r * shared_n * 4u,
+                                                   (uint64_t)shared_n * 4u);
+        if (!xr_r) { ok = 0; break; }
+        p36_gpu_lamq_gemv_req req = {
+            .x = xr_r, .y = ys[r], .packed = gl->packed, .cold = gl->cold, .luts = g->luts,
+            .row_scale = gl->aux, .codes_off = w->codes, .scale_off = w->scales,
+            .row_scale_off = w->row_scale, .lut_off = (uint64_t)g->m->lut_offset[w->fmt] * 4u,
+            .m = w->m, .n = w->n, .k = p36_lamq_fmt_bits(w->fmt),
+            .trellis = w->fmt <= P36_LAMQ_FMT_RTR4, .buffer_id = 0,
+            .has_row_scale = (w->flags & P36_LAMQ_GPU_LINEAR_ROW_SCALE) != 0,
+        };
+        ok = p36_gpu_lamq_gemv(&req);
+        p36_gpu_tensor_free(xr_r);
+    }
+    for (uint32_t r = 0; r < n_req && ok; r++) {
+        const p36_lamq_gpu_linear *w = &gl->linear_host[idxs[r]];
+        if (w->flags & P36_LAMQ_GPU_LINEAR_LORA)
+            ok = p36_gpu_lamq_lora(x, gl->aux, ys[r], w->m, w->n, w->rank, w->lora_a, w->lora_b);
+    }
+    p36_gpu_tensor_free(xr_all);
+    return ok;
+}
+
 bool p36_lamq_gpu_head_local_to_vocab(const p36_lamq_gpu *g, uint32_t bucket, uint32_t local,
                                       uint32_t *vocab) {
     if (!g || !g->head_l2v_host || bucket >= g->m->head.n_buckets) return false;
@@ -941,33 +1009,51 @@ int p36_lamq_gpu_head_logits(const p36_lamq_gpu *g, const p36_gpu_tensor *x,
     if (p36_gpu_tensor_bytes(x) < (uint64_t)n * 4) return 0;
     if (p36_gpu_tensor_bytes(logits) < (uint64_t)r->m * 4) return 0;
 
-    p36_gpu_tensor *xr = p36_gpu_tensor_alloc_scratch((uint64_t)n * 4);
-    if (!xr) return 0;
+    uint32_t q_idx[32];
+    uint32_t q_sin[32];
+    uint32_t n_q = 0;
     int ok = 1;
     for (uint32_t b = 0; b < r->n_buckets && ok; b++) {
         const p36_lamq_bucket *bk = &r->bucket[b];
         if (!bk->rows) continue;
-        const uint64_t map_off = (uint64_t)g->head_l2v_base[b] * 4u;
         if (bk->fmt == P36_LAMQ_FMT_FP16) {
             /* The dense bucket is BF16 labelled fp16; no rotation, no scale. */
             if (!r->dense) { ok = 0; break; }
             p36_gpu_lamq_rowdot_req req = {
                 .x = x, .y = logits, .rows = g->head, .row_map = g->head_l2v,
                 .rows_off = (uint64_t)(r->dense - r->file),
-                .map_off = map_off, .m = bk->rows, .n = n,
+                .map_off = (uint64_t)g->head_l2v_base[b] * 4u, .m = bk->rows, .n = n,
                 .wide = bk->dtype == P36_LAMQ_DT_BF16, .scatter = 1,
             };
             ok = p36_gpu_lamq_rowdot(&req);
             continue;
         }
-        if (!bk->codes || !bk->scales) { ok = 0; break; }
-        const uint8_t *s_in = (const uint8_t *)bk->s_in;
-        if (!s_in) { ok = 0; break; }
-        ok = p36_gpu_lamq_rotate(x, g->head, (uint64_t)(s_in - r->file), xr, n, 1,
-                                 P36_GPU_LAMQ_ROT_IN);
-        if (!ok) break;
+        if (!bk->codes || !bk->scales || !bk->s_in || n_q >= 32u) { ok = 0; break; }
+        q_idx[n_q] = b;
+        q_sin[n_q] = (uint32_t)((const uint8_t *)bk->s_in - r->file);
+        n_q++;
+    }
+    if (!ok || !n_q) return ok;
+
+    p36_gpu_tensor *xr_all = p36_gpu_tensor_alloc_scratch((uint64_t)n_q * n * 4u);
+    if (!xr_all) return 0;
+    for (uint32_t off = 0; off < n_q && ok; off += 8u) {
+        const uint32_t cnt = (n_q - off > 8u) ? 8u : (n_q - off);
+        p36_gpu_tensor *xr_chunk = p36_gpu_tensor_view(xr_all, (uint64_t)off * n * 4u,
+                                                       (uint64_t)cnt * n * 4u);
+        if (!xr_chunk) { ok = 0; break; }
+        ok = p36_gpu_lamq_rotate_broadcast(x, g->head, q_sin + off, xr_chunk, n, cnt,
+                                           P36_GPU_LAMQ_ROT_IN);
+        p36_gpu_tensor_free(xr_chunk);
+    }
+    for (uint32_t qi = 0; qi < n_q && ok; qi++) {
+        const uint32_t b = q_idx[qi];
+        const p36_lamq_bucket *bk = &r->bucket[b];
+        const uint64_t map_off = (uint64_t)g->head_l2v_base[b] * 4u;
+        p36_gpu_tensor *xr_b = p36_gpu_tensor_view(xr_all, (uint64_t)qi * n * 4u, (uint64_t)n * 4u);
+        if (!xr_b) { ok = 0; break; }
         p36_gpu_lamq_gemv_req req = {
-            .x = xr, .y = logits, .packed = g->head, .cold = g->head, .luts = g->luts,
+            .x = xr_b, .y = logits, .packed = g->head, .cold = g->head, .luts = g->luts,
             .row_scale = g->head, .row_map = g->head_l2v,
             .codes_off = (uint64_t)(bk->codes - r->file),
             .scale_off = (uint64_t)(bk->scales - r->file),
@@ -977,7 +1063,8 @@ int p36_lamq_gpu_head_logits(const p36_lamq_gpu *g, const p36_gpu_tensor *x,
             .buffer_id = 0, .has_row_scale = 0, .scatter = 1,
         };
         ok = p36_gpu_lamq_gemv(&req);
+        p36_gpu_tensor_free(xr_b);
     }
-    p36_gpu_tensor_free(xr);
+    p36_gpu_tensor_free(xr_all);
     return ok;
 }

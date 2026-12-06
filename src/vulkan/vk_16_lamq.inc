@@ -108,6 +108,30 @@ int p36_gpu_lamq_rotate_batch(const p36_gpu_tensor *x, const p36_gpu_tensor *sig
     return ok;
 }
 
+int p36_gpu_lamq_rotate_broadcast(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
+                                  const uint32_t *sign_offs, p36_gpu_tensor *y, uint32_t n,
+                                  uint32_t rows, uint32_t mode) {
+    if (!n || !rows || rows > 8u || (n & (n - 1)) || n > 8192u || !sign_offs) return 0;
+    if (!p36_gpu_tensor_range_ok(x, 0, (uint64_t)n * 4) ||
+        !p36_gpu_tensor_range_ok(y, 0, (uint64_t)n * rows * 4) || !signs) return 0;
+    struct { uint32_t n, rows, mode, per_row_sign, sign_off[8]; } pc;
+    memset(&pc, 0, sizeof(pc));
+    pc.n = n;
+    pc.rows = rows;
+    pc.mode = mode;
+    pc.per_row_sign = 3u;
+    for (uint32_t r = 0; r < rows; r++) pc.sign_off[r] = sign_offs[r];
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk.ready;
+    if (ok) p36_vk_lamq_init_kernels_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[4] = { x, signs, y, signs };
+        ok = p36_vk_run_unlocked("lamq_rht", &p36_vk_lamq_rht, b, &pc, sizeof(pc), rows, 1, 1);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
 int p36_gpu_lamq_rotate_indirect(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
                                  const p36_gpu_tensor *sign_offs_buf, uint32_t sign_offs_u32,
                                  p36_gpu_tensor *y, uint32_t n, uint32_t rows, uint32_t mode) {

@@ -96,6 +96,9 @@ int p36_gpu_lamq_rotate(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
 int p36_gpu_lamq_rotate_batch(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
                               const uint32_t *sign_offs, p36_gpu_tensor *y, uint32_t n,
                               uint32_t rows, uint32_t mode);
+int p36_gpu_lamq_rotate_broadcast(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
+                                  const uint32_t *sign_offs, p36_gpu_tensor *y, uint32_t n,
+                                  uint32_t rows, uint32_t mode);
 int p36_gpu_lamq_rotate_indirect(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
                                  const p36_gpu_tensor *sign_offs_buf, uint32_t sign_offs_u32,
                                  p36_gpu_tensor *y, uint32_t n, uint32_t rows, uint32_t mode);

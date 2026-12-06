@@ -46,7 +46,8 @@ void main(void) {
     const uint sg_size = gl_SubgroupSize;
     const uint n = pc.n;
     if (row >= pc.rows || n > 8192u) return;
-    const uint base = row * n;
+    const uint xbase = (pc.per_row_sign == 3u) ? 0u : (row * n);
+    const uint ybase = row * n;
     const uint soff = (pc.per_row_sign == 2u)
         ? sign_offs_buf[pc.sign_off[0] + row]
         : ((pc.per_row_sign != 0u) ? pc.sign_off[row] : pc.sign_off[0]);
@@ -56,12 +57,12 @@ void main(void) {
         /* Block-local 16-point transform in registers via subgroupShuffleXor:
          * zero LDS and zero barriers. */
         for (uint i = lid; i < n; i += 256u) {
-            float v = x[base + i] * sign_at(soff + (i & 15u));
+            float v = x[xbase + i] * sign_at(soff + (i & 15u));
             for (uint h = 1u; h < 16u; h <<= 1u) {
                 float o = subgroupShuffleXor(v, h);
                 v = ((lane & h) == 0u) ? (v + o) : (o - v);
             }
-            y[base + i] = v * 0.25;
+            y[ybase + i] = v * 0.25;
         }
         return;
     }
@@ -71,7 +72,7 @@ void main(void) {
      * barriers on wave64). */
     const uint sg_lim = min(n, sg_size);
     for (uint i = lid; i < n; i += 256u) {
-        float v = x[base + i];
+        float v = x[xbase + i];
         if (pc.mode == 0u) v *= sign_at(soff + i);
         for (uint h = 1u; h < sg_lim; h <<= 1u) {
             float o = subgroupShuffleXor(v, h);
@@ -80,7 +81,7 @@ void main(void) {
         if (n <= sg_size) {
             v *= inv;
             if (pc.mode == 1u) v *= sign_at(soff + i);
-            y[base + i] = v;
+            y[ybase + i] = v;
         } else {
             buf[i] = v;
         }
@@ -123,6 +124,6 @@ void main(void) {
     for (uint i = lid; i < n; i += 256u) {
         float v = buf[i] * inv;
         if (pc.mode == 1u) v *= sign_at(soff + i);
-        y[base + i] = v;
+        y[ybase + i] = v;
     }
 }

@@ -338,10 +338,10 @@ static bool hc_mix(p36_lamq_session *s, uint32_t layer, const char *norm_key,
 /* ---- GDN (gated delta net) block -------------------------------------- */
 static bool gdn_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err,
                       size_t errlen) {
-    int rc = p36_lamq_gpu_apply_op(s->g, layer, "qkv", s->norm, s->qkv);
-    if (rc != 1) return fail(err, errlen, "L%02u qkv -> %d", layer, rc);
-    rc = p36_lamq_gpu_apply_op(s->g, layer, "z", s->norm, s->zg);
-    if (rc != 1) return fail(err, errlen, "L%02u z -> %d", layer, rc);
+    const char *gdn_ops[2] = { "qkv", "z" };
+    p36_gpu_tensor *gdn_ys[2] = { s->qkv, s->zg };
+    int rc = p36_lamq_gpu_apply_ops_shared_x(s->g, layer, 2, gdn_ops, s->norm, gdn_ys);
+    if (rc != 1) return fail(err, errlen, "L%02u qkv+z -> %d", layer, rc);
     if (!gdn_alphas(s, layer, err, errlen)) return false;
     stage_tensor(s, P36_LAMQ_STAGE_GDN, "gdn projections", s->qkv, Q4_CONV_DIM, trace);
 
@@ -385,12 +385,10 @@ static bool attn_block(p36_lamq_session *s, uint32_t layer, uint32_t pos, bool t
                        char *err, size_t errlen) {
     host_w w;
     char key[512];
-    int rc = p36_lamq_gpu_apply_op(s->g, layer, "attn_q", s->norm, s->qg);
-    if (rc != 1) return fail(err, errlen, "L%02u attn_q -> %d", layer, rc);
-    rc = p36_lamq_gpu_apply_op(s->g, layer, "attn_k", s->norm, s->ak);
-    if (rc != 1) return fail(err, errlen, "L%02u attn_k -> %d", layer, rc);
-    rc = p36_lamq_gpu_apply_op(s->g, layer, "attn_v", s->norm, s->av);
-    if (rc != 1) return fail(err, errlen, "L%02u attn_v -> %d", layer, rc);
+    const char *attn_ops[3] = { "attn_q", "attn_k", "attn_v" };
+    p36_gpu_tensor *attn_ys[3] = { s->qg, s->ak, s->av };
+    int rc = p36_lamq_gpu_apply_ops_shared_x(s->g, layer, 3, attn_ops, s->norm, attn_ys);
+    if (rc != 1) return fail(err, errlen, "L%02u attn_qkv -> %d", layer, rc);
 
     /* q rows are [head][2*head_dim]: the second half is the output gate. */
     snprintf(key, sizeof(key), "model.language_model.layers.%u.self_attn.q_norm.weight", layer);
@@ -506,10 +504,10 @@ static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
         p36_gpu_tensor_free(sgate_v);
         return fail(err, errlen, "L%02u moe view failed", layer);
     }
-    int rc = p36_lamq_gpu_apply_op(s->g, layer, "shared_gate", s->norm, s->gate);
-    if (rc != 1) return fail(err, errlen, "L%02u shared_gate -> %d", layer, rc);
-    rc = p36_lamq_gpu_apply_op(s->g, layer, "shared_up", s->norm, s->mid);
-    if (rc != 1) return fail(err, errlen, "L%02u shared_up -> %d", layer, rc);
+    const char *sh_ops[2] = { "shared_gate", "shared_up" };
+    p36_gpu_tensor *sh_ys[2] = { s->gate, s->mid };
+    int rc = p36_lamq_gpu_apply_ops_shared_x(s->g, layer, 2, sh_ops, s->norm, sh_ys);
+    if (rc != 1) return fail(err, errlen, "L%02u shared_gate+up -> %d", layer, rc);
     snprintf(key, sizeof(key), "model.language_model.layers.%u.mlp.gate.weight", layer);
     bool ok = steer_matvec(s, key, router_v, s->norm, Q4_EXPERT, Q4_HIDDEN, err, errlen);
     snprintf(key, sizeof(key), "model.language_model.layers.%u.mlp.shared_expert_gate.weight",
