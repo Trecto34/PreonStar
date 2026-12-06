@@ -40,6 +40,7 @@ GPU_LDLIBS := $(LDLIBS) -ldl -lvulkan
 VULKAN_SHADERS := \
 	vulkan/lamq_rht.spv \
 	vulkan/lamq_gemv.spv \
+	vulkan/lamq_gemv_lut.spv \
 	vulkan/lamq_nvfp4_gemv.spv \
 	vulkan/lamq_lora.spv \
 	vulkan/lamq_lora_a.spv \
@@ -1295,6 +1296,9 @@ vulkan/%.spv: vulkan/%.comp
 	$(GLSLC) -O -o $@ $<
 
 vulkan/lamq_gemv.spv: vulkan/lamq_gemv.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/lamq_gemv_lut.spv: vulkan/lamq_gemv_lut.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/lamq_lora.spv: vulkan/lamq_lora.comp
