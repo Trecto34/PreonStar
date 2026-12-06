@@ -241,35 +241,86 @@ void main(void) {
                     }
                 }
             } else if (k == 4u) {
-                uint j = tid * 8u;
-                for (; j + 7u < n; j += 512u) {
-                    uint pos = j * 4u + g_align_bits;
-                    uint wi = pos >> 5u;
-                    uint off = pos & 31u;
-                    uint w0 = row_word(wi);
-                    uint w1 = row_word(wi + 1u);
-                    uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
-                    uint hi = (off == 0u) ? w1 : ((w1 >> off) | (row_word(wi + 2u) << (32u - off)));
-                    uint i0 = n - 1u - j;
-                    vec4 xv0 = x4[(i0 - 3u) >> 2u];
-                    vec4 xv1 = x4[(i0 - 7u) >> 2u];
-                    float l0 = sh_lut[lo & 4095u]; lo >>= 4u;
-                    float l1 = sh_lut[lo & 4095u]; lo >>= 4u;
-                    float l2 = sh_lut[lo & 4095u]; lo >>= 4u;
-                    float l3 = sh_lut[lo & 4095u]; lo >>= 4u;
-                    a0 += xv0.w * l0;
-                    a1 += xv0.z * l1;
-                    a2 += xv0.y * l2;
-                    a3 += xv0.x * l3;
-                    uint lo2 = lo | (hi << 16u);
-                    float l4 = sh_lut[lo2 & 4095u]; lo2 >>= 4u;
-                    float l5 = sh_lut[lo2 & 4095u]; lo2 >>= 4u;
-                    float l6 = sh_lut[lo2 & 4095u]; lo2 >>= 4u;
-                    float l7 = sh_lut[lo2 & 4095u];
-                    a0 += xv1.w * l4;
-                    a1 += xv1.z * l5;
-                    a2 += xv1.y * l6;
-                    a3 += xv1.x * l7;
+                if (g_align_bits == 0u && (n & 1023u) == 0u) {
+                    for (uint base = 0u; base < n; base += 1024u) {
+                        uint wb0 = (base >> 3u) + tid;
+                        uint wb1 = wb0 + 64u;
+                        uint lo0 = word_raw(g_word0 + wb0);
+                        uint hi0 = row_word(wb0 + 1u);
+                        uint lo1 = word_raw(g_word0 + wb1);
+                        uint hi1 = row_word(wb1 + 1u);
+                        uint i0 = n - 1u - (base + tid * 8u);
+                        vec4 xv0 = x4[(i0 - 3u) >> 2u];
+                        vec4 xv1 = x4[(i0 - 7u) >> 2u];
+                        float l0 = sh_lut[lo0 & 4095u]; lo0 >>= 4u;
+                        float l1 = sh_lut[lo0 & 4095u]; lo0 >>= 4u;
+                        float l2 = sh_lut[lo0 & 4095u]; lo0 >>= 4u;
+                        float l3 = sh_lut[lo0 & 4095u]; lo0 >>= 4u;
+                        a0 += xv0.w * l0;
+                        a1 += xv0.z * l1;
+                        a2 += xv0.y * l2;
+                        a3 += xv0.x * l3;
+                        uint lo0b = lo0 | (hi0 << 16u);
+                        float l4 = sh_lut[lo0b & 4095u]; lo0b >>= 4u;
+                        float l5 = sh_lut[lo0b & 4095u]; lo0b >>= 4u;
+                        float l6 = sh_lut[lo0b & 4095u]; lo0b >>= 4u;
+                        float l7 = sh_lut[lo0b & 4095u];
+                        a0 += xv1.w * l4;
+                        a1 += xv1.z * l5;
+                        a2 += xv1.y * l6;
+                        a3 += xv1.x * l7;
+                        uint i1 = i0 - 512u;
+                        vec4 xv2 = x4[(i1 - 3u) >> 2u];
+                        vec4 xv3 = x4[(i1 - 7u) >> 2u];
+                        float m0 = sh_lut[lo1 & 4095u]; lo1 >>= 4u;
+                        float m1 = sh_lut[lo1 & 4095u]; lo1 >>= 4u;
+                        float m2 = sh_lut[lo1 & 4095u]; lo1 >>= 4u;
+                        float m3 = sh_lut[lo1 & 4095u]; lo1 >>= 4u;
+                        a0 += xv2.w * m0;
+                        a1 += xv2.z * m1;
+                        a2 += xv2.y * m2;
+                        a3 += xv2.x * m3;
+                        uint lo1b = lo1 | (hi1 << 16u);
+                        float m4 = sh_lut[lo1b & 4095u]; lo1b >>= 4u;
+                        float m5 = sh_lut[lo1b & 4095u]; lo1b >>= 4u;
+                        float m6 = sh_lut[lo1b & 4095u]; lo1b >>= 4u;
+                        float m7 = sh_lut[lo1b & 4095u];
+                        a0 += xv3.w * m4;
+                        a1 += xv3.z * m5;
+                        a2 += xv3.y * m6;
+                        a3 += xv3.x * m7;
+                    }
+                } else {
+                    uint j = tid * 8u;
+                    for (; j + 7u < n; j += 512u) {
+                        uint pos = j * 4u + g_align_bits;
+                        uint wi = pos >> 5u;
+                        uint off = pos & 31u;
+                        uint w0 = row_word(wi);
+                        uint w1 = row_word(wi + 1u);
+                        uint lo = (off == 0u) ? w0 : ((w0 >> off) | (w1 << (32u - off)));
+                        uint hi = (off == 0u) ? w1 : ((w1 >> off) | (row_word(wi + 2u) << (32u - off)));
+                        uint i0 = n - 1u - j;
+                        vec4 xv0 = x4[(i0 - 3u) >> 2u];
+                        vec4 xv1 = x4[(i0 - 7u) >> 2u];
+                        float l0 = sh_lut[lo & 4095u]; lo >>= 4u;
+                        float l1 = sh_lut[lo & 4095u]; lo >>= 4u;
+                        float l2 = sh_lut[lo & 4095u]; lo >>= 4u;
+                        float l3 = sh_lut[lo & 4095u]; lo >>= 4u;
+                        a0 += xv0.w * l0;
+                        a1 += xv0.z * l1;
+                        a2 += xv0.y * l2;
+                        a3 += xv0.x * l3;
+                        uint lo2 = lo | (hi << 16u);
+                        float l4 = sh_lut[lo2 & 4095u]; lo2 >>= 4u;
+                        float l5 = sh_lut[lo2 & 4095u]; lo2 >>= 4u;
+                        float l6 = sh_lut[lo2 & 4095u]; lo2 >>= 4u;
+                        float l7 = sh_lut[lo2 & 4095u];
+                        a0 += xv1.w * l4;
+                        a1 += xv1.z * l5;
+                        a2 += xv1.y * l6;
+                        a3 += xv1.x * l7;
+                    }
                 }
             } else {
                 uint j = tid * 8u;
