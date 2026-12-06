@@ -1292,6 +1292,12 @@ vulkan/%.spv: vulkan/%.comp
 vulkan/lamq_gemv.spv: vulkan/lamq_gemv.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
+vulkan/lamq_lora.spv: vulkan/lamq_lora.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
+vulkan/lamq_rht.spv: vulkan/lamq_rht.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
 vulkan/hadamard_prepare.spv: vulkan/hadamard_prepare.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
