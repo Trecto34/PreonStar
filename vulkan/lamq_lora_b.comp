@@ -1,0 +1,42 @@
+#version 460
+
+/* Stage 2 of LookAtMyQuant LoRA: y[i] += dot(B[i, :], dx[:]).
+ *
+ * Loads dx[0..rank-1] once into LDS, then each thread computes one output row.
+ * Dispatch: (ceil(m / 256), 1, 1), 256 threads.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer Dx { float dx[]; };
+layout(set = 0, binding = 1) readonly buffer Arena { float arena[]; };
+layout(set = 0, binding = 2) buffer Y { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint m;
+    uint rank;
+    uint b_off;
+} pc;
+
+shared float s_dx[32];
+
+void main(void) {
+    const uint lid = gl_LocalInvocationID.x;
+    const uint rank = pc.rank;
+    if (lid < rank) s_dx[lid] = dx[lid];
+    barrier();
+
+    const uint i = gl_WorkGroupID.x * 256u + lid;
+    if (i >= pc.m) return;
+    const uint brow = pc.b_off + i * rank;
+    float acc = 0.0;
+    uint r = 0u;
+    for (; r + 3u < rank; r += 4u) {
+        acc += s_dx[r]      * arena[brow + r]
+             + s_dx[r + 1u] * arena[brow + r + 1u]
+             + s_dx[r + 2u] * arena[brow + r + 2u]
+             + s_dx[r + 3u] * arena[brow + r + 3u];
+    }
+    for (; r < rank; r++) acc += s_dx[r] * arena[brow + r];
+    y[i] += acc;
+}

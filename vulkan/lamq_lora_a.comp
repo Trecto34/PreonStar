@@ -1,0 +1,50 @@
+#version 460
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+/* Stage 1 of LookAtMyQuant LoRA: dx[r] = dot(A[r, :], x[:]).
+ *
+ * One workgroup (256 threads) per rank row -> all `rank` workgroups run in
+ * parallel across CUs and read A once instead of ceil(m/256) times.
+ *
+ * Dispatch: (rank, 1, 1), 256 threads.
+ */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(set = 0, binding = 1) readonly buffer Arena { float arena[]; };
+layout(set = 0, binding = 2) writeonly buffer Dx { float dx[]; };
+
+layout(push_constant) uniform Push {
+    uint n;
+    uint rank;
+    uint a_off;
+} pc;
+
+shared float red[8];
+
+void main(void) {
+    const uint r = gl_WorkGroupID.x;
+    const uint lid = gl_LocalInvocationID.x;
+    if (r >= pc.rank) return;
+
+    const uint arow = pc.a_off + r * pc.n;
+    float a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+    uint i = lid;
+    for (; i + 768u < pc.n; i += 1024u) {
+        a0 += x[i] * arena[arow + i];
+        a1 += x[i + 256u] * arena[arow + i + 256u];
+        a2 += x[i + 512u] * arena[arow + i + 512u];
+        a3 += x[i + 768u] * arena[arow + i + 768u];
+    }
+    for (; i < pc.n; i += 256u) a0 += x[i] * arena[arow + i];
+
+    float ws = subgroupAdd((a0 + a1) + (a2 + a3));
+    if (gl_SubgroupInvocationID == 0u) red[gl_SubgroupID] = ws;
+    barrier();
+    if (lid == 0u) {
+        float v = 0.0;
+        for (uint w = 0u; w < gl_NumSubgroups; w++) v += red[w];
+        dx[r] = v;
+    }
+}
