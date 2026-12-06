@@ -93,6 +93,9 @@ enum { P36_GPU_LAMQ_ROT_IN = 0, P36_GPU_LAMQ_ROT_OUT = 1, P36_GPU_LAMQ_ROT_BLOCK
 int p36_gpu_lamq_rotate(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
                         uint64_t sign_off, p36_gpu_tensor *y, uint32_t n, uint32_t rows,
                         uint32_t mode);
+int p36_gpu_lamq_rotate_batch(const p36_gpu_tensor *x, const p36_gpu_tensor *signs,
+                              const uint32_t *sign_offs, p36_gpu_tensor *y, uint32_t n,
+                              uint32_t rows, uint32_t mode);
 int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w);
 int p36_gpu_lamq_rowdot(const p36_gpu_lamq_rowdot_req *w);
 int p36_gpu_lamq_nvfp4_gemv(const p36_gpu_lamq_nvfp4_req *w);

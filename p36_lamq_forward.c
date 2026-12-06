@@ -568,27 +568,10 @@ static bool moe_block(p36_lamq_session *s, uint32_t layer, bool trace, char *err
         printf("\n");
     }
 
-    /* Routed experts stay on the GPU: silu(gate)*up into mid, and each down
-     * projection lands in its own slot of dn_all. clamp 0 and weight 1 make
-     * swiglu plain silu(g)*u. */
-    for (uint32_t k = 0; k < Q4_TOP_K; k++) {
-        const int g1 = p36_lamq_gpu_apply_expert(s->g, layer, sel[k], 0, s->norm, s->gu_out);
-        if (g1 != 1) return fail(err, errlen, "L%02u expert %u gu -> %d", layer, sel[k], g1);
-        p36_gpu_tensor *gate_v = p36_gpu_tensor_view(s->gu_out, 0, Q4_FF_EXP * 4u);
-        p36_gpu_tensor *up_v = p36_gpu_tensor_view(s->gu_out, Q4_FF_EXP * 4u, Q4_FF_EXP * 4u);
-        p36_gpu_tensor *slot = p36_gpu_tensor_view(s->dn_all, k * Q4_HIDDEN * 4u, Q4_HIDDEN * 4u);
-        int sok = gate_v && up_v && slot &&
-                  p36_gpu_swiglu_tensor(s->mid, gate_v, up_v, Q4_FF_EXP, 0.0f, 1.0f);
-        p36_gpu_tensor_free(gate_v);
-        p36_gpu_tensor_free(up_v);
-        if (!sok) {
-            p36_gpu_tensor_free(slot);
-            return fail(err, errlen, "L%02u expert %u swiglu failed", layer, sel[k]);
-        }
-        const int d1 = p36_lamq_gpu_apply_expert(s->g, layer, sel[k], 1, s->mid, slot);
-        p36_gpu_tensor_free(slot);
-        if (d1 != 1) return fail(err, errlen, "L%02u expert %u dn -> %d", layer, sel[k], d1);
-    }
+    /* Batched routed experts on the GPU: shared gu rht_in + 8-WG batched
+     * rotations, writing each down projection into its slot of dn_all. */
+    if (!p36_lamq_gpu_apply_experts_batch(s->g, layer, sel, Q4_TOP_K, s->norm, s->dn_all))
+        return fail(err, errlen, "L%02u expert batch failed", layer);
 
     /* Weighted combine on the GPU: removes one full GPU flush per layer. */
     float combine_w[Q4_TOP_K + 1];

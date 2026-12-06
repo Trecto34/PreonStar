@@ -141,6 +141,12 @@ int p36_lamq_gpu_apply_linear(const p36_lamq_gpu *g, uint32_t layer, uint32_t id
  * hot and cold experts take the same path, the descriptor picks the image. */
 int p36_lamq_gpu_apply_expert(const p36_lamq_gpu *g, uint32_t layer, uint32_t expert_id,
                               uint32_t side, const p36_gpu_tensor *x, p36_gpu_tensor *y);
+/* Batched routed MoE experts (up to 8): shares gu rht_in when s_in matches and
+ * batches gu rht_out, dn rht_in, and dn rht_out into single 8-WG dispatches.
+ * Writes expert k's down output into slot k of `dn_all` ([topk, hidden]). */
+int p36_lamq_gpu_apply_experts_batch(const p36_lamq_gpu *g, uint32_t layer,
+                                     const uint32_t *expert_ids, uint32_t topk,
+                                     const p36_gpu_tensor *x, p36_gpu_tensor *dn_all);
 
 /* A steering tensor by container key, or NULL.  `f32` says whether the graph
  * reads the widened copy or the raw BF16 bytes. */
