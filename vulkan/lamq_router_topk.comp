@@ -1,16 +1,10 @@
 #version 460
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
-/* Device-side MoE router softmax + top-k selection + sign-offset lookup.
+/* Device-side MoE router softmax + parallel top-k selection + sign-offset lookup.
  *
- * Reads hd[0..n_experts-1] (router logits) and hd[n_experts] (shared gate
- * scalar), computes softmax + top-k (with exact host tie-breaking), and writes
- * a flat u32/f32 route table for batched expert GEMV, RHT, and MoE combine:
- *   route[0..7]   : sel[0..7] (uint expert ids)
- *   route[8..16]  : floatBitsToUint(combine_w[0..8]) (0..7 routed, 8 shared)
- *   route[17..24] : gu_sout[0..7] (byte offsets into aux)
- *   route[25..32] : dn_sin[0..7]  (byte offsets into aux)
- *   route[33..40] : dn_sout[0..7] (byte offsets into aux)
+ * Uses all 256 threads for parallel subgroupMax argmax (8 iterations) instead
+ * of a serial 8x256 loop on thread 0, preserving exact lowest-index tie-break.
  *
  * Dispatch: (1, 1, 1), 256 threads.
  */
@@ -29,61 +23,75 @@ layout(push_constant) uniform Push {
 } pc;
 
 shared float s_red[8];
-shared float s_probs[256];
+shared uint s_idx[8];
+shared uint s_sel[8];
+shared float s_wts[8];
 
 void main(void) {
     const uint lid = gl_LocalInvocationID.x;
+    const uint sg_id = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
     const uint ne = pc.n_experts;
 
     float val = (lid < ne) ? hd[lid] : -3.402823466e38;
     float wmax = subgroupMax(val);
-    if (gl_SubgroupInvocationID == 0u) s_red[gl_SubgroupID] = wmax;
+    if (lane == 0u) s_red[sg_id] = wmax;
     barrier();
     float pmax = s_red[0];
     for (uint w = 1u; w < gl_NumSubgroups; w++) pmax = max(pmax, s_red[w]);
 
     float e = (lid < ne) ? exp(val - pmax) : 0.0;
     float wsum_part = subgroupAdd(e);
-    if (gl_SubgroupInvocationID == 0u) s_red[gl_SubgroupID] = wsum_part;
+    if (lane == 0u) s_red[sg_id] = wsum_part;
     barrier();
     float psum = 0.0;
     for (uint w = 0u; w < gl_NumSubgroups; w++) psum += s_red[w];
 
-    if (lid < ne) s_probs[lid] = e / psum;
-    barrier();
+    float prob = (lid < ne) ? (e / psum) : -1.0;
 
-    if (lid == 0u) {
-        uint sel[8];
-        float wts[8];
-        float wsum = 0.0;
-        for (uint k = 0u; k < pc.topk; k++) {
-            uint best = 0u;
-            float best_v = s_probs[0];
-            for (uint i = 1u; i < ne; i++) {
-                float v = s_probs[i];
-                if (v > best_v) {
-                    best_v = v;
-                    best = i;
-                }
+    /* Parallel top-k: each iteration finds global max across 256 threads,
+     * breaks ties by lowest index, and masks out the winner. */
+    for (uint k = 0u; k < pc.topk; k++) {
+        float smax = subgroupMax(prob);
+        uint cand = (prob == smax) ? lid : 0xFFFFFFFFu;
+        uint sbest = subgroupMin(cand);
+        if (lane == 0u) {
+            s_red[sg_id] = smax;
+            s_idx[sg_id] = sbest;
+        }
+        barrier();
+
+        float gmax = s_red[0];
+        uint gbest = s_idx[0];
+        for (uint w = 1u; w < gl_NumSubgroups; w++) {
+            float v = s_red[w];
+            uint idx = s_idx[w];
+            if (v > gmax || (v == gmax && idx < gbest)) {
+                gmax = v;
+                gbest = idx;
             }
-            sel[k] = best;
-            wts[k] = best_v;
-            wsum += best_v;
-            s_probs[best] = -1.0;
         }
-        if (pc.norm_topk_prob != 0u && wsum > 0.0) {
-            float inv = 1.0 / wsum;
-            for (uint k = 0u; k < pc.topk; k++) wts[k] *= inv;
+        if (lid == 0u) {
+            s_sel[k] = gbest;
+            s_wts[k] = gmax;
         }
-        for (uint k = 0u; k < pc.topk; k++) {
-            uint eid = sel[k];
-            uint ebase = pc.aux_experts_u32 + eid * 16u;
-            route[k] = eid;
-            route[8u + k] = floatBitsToUint(wts[k]);
-            route[17u + k] = aux_u32[ebase + 3u];   /* gu.s_out */
-            route[25u + k] = aux_u32[ebase + 10u];  /* dn.s_in */
-            route[33u + k] = aux_u32[ebase + 11u];  /* dn.s_out */
-        }
+        if (lid == gbest) prob = -1.0;
+        barrier();
+    }
+
+    if (lid < pc.topk) {
+        float wsum = 0.0;
+        for (uint k = 0u; k < pc.topk; k++) wsum += s_wts[k];
+        float wk = (pc.norm_topk_prob != 0u && wsum > 0.0) ? (s_wts[lid] / wsum) : s_wts[lid];
+        uint eid = s_sel[lid];
+        uint ebase = pc.aux_experts_u32 + eid * 16u;
+        route[lid] = eid;
+        route[8u + lid] = floatBitsToUint(wk);
+        route[17u + lid] = aux_u32[ebase + 3u];   /* gu.s_out */
+        route[25u + lid] = aux_u32[ebase + 10u];  /* dn.s_in */
+        route[33u + lid] = aux_u32[ebase + 11u];  /* dn.s_out */
+    }
+    if (lid == 0u) {
         float sg = 1.0 / (1.0 + exp(-hd[ne]));
         route[8u + pc.topk] = floatBitsToUint(sg);
     }
