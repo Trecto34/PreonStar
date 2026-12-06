@@ -1,0 +1,174 @@
+#version 460
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+/* Batched M>1 LookAtMyQuant nvfp4r GEMM: Y[n_tok, m] = X[n_tok, n] @ W^T.
+ *
+ * 4-bit E2M1 weights under one E4M3 block scale per 16 weights and a single f32
+ * outer scale. Uses 2D register tiling (NR=2 rows x BM=16 tokens = 32 scalar
+ * accumulators per wave64) and stages the 16+256 decode tables in LDS.
+ *
+ * Dispatch: (ceil(m / 8), ceil(n_tok / 16), 1), 64x4 threads (8 rows/WG).
+ */
+
+layout(local_size_x = 64, local_size_y = 4, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer X { vec4 x4[]; };
+layout(set = 0, binding = 1) readonly buffer Codes { uint words[]; };
+layout(set = 0, binding = 2) readonly buffer BlockScales { uint bs_words[]; };
+layout(set = 0, binding = 3) readonly buffer Tables { float tables[]; }; /* 16 E2M1 then 256 E4M3 */
+layout(set = 0, binding = 4) readonly buffer RowScale { float row_scale[]; };
+layout(set = 0, binding = 5) writeonly buffer Y { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint m;
+    uint n;
+    uint n_tok;
+    uint codes_off;      /* bytes, 4-byte aligned */
+    uint block_scales_off;
+    uint row_scale_off;  /* elements into the aux arena */
+    uint has_row_scale;
+    float outer;
+} pc;
+
+shared float red32[4][2];
+shared float sh_e2m1[16];
+shared float sh_e4m3[256];
+
+uint u8_at_bs(uint byte_abs) {
+    uint w = bs_words[byte_abs >> 2u];
+    uint sh = (byte_abs & 3u) << 3u;
+    return (w >> sh) & 0xFFu;
+}
+
+uint u16_at_codes(uint byte_abs) {
+    uint w = words[byte_abs >> 2u];
+    uint sh = (byte_abs & 3u) << 3u;
+    if (sh <= 16u) return (w >> sh) & 0xFFFFu;
+    uint w1 = words[(byte_abs >> 2u) + 1u];
+    return ((w >> sh) | (w1 << (32u - sh))) & 0xFFFFu;
+}
+
+#define ACC_NV_ONE(b, idx4, wv0, wv1) \
+    { \
+        vec4 xv = x4[xb0 + (b) * n4 + (idx4)]; \
+        a0_##b += dot(xv, (wv0)); \
+        a1_##b += dot(xv, (wv1)); \
+    }
+
+#define ACC_NV_2X16(idx4, wv0, wv1) \
+    if (nt == 16u) { \
+        ACC_NV_ONE(0, idx4, wv0, wv1);  ACC_NV_ONE(1, idx4, wv0, wv1); \
+        ACC_NV_ONE(2, idx4, wv0, wv1);  ACC_NV_ONE(3, idx4, wv0, wv1); \
+        ACC_NV_ONE(4, idx4, wv0, wv1);  ACC_NV_ONE(5, idx4, wv0, wv1); \
+        ACC_NV_ONE(6, idx4, wv0, wv1);  ACC_NV_ONE(7, idx4, wv0, wv1); \
+        ACC_NV_ONE(8, idx4, wv0, wv1);  ACC_NV_ONE(9, idx4, wv0, wv1); \
+        ACC_NV_ONE(10, idx4, wv0, wv1); ACC_NV_ONE(11, idx4, wv0, wv1); \
+        ACC_NV_ONE(12, idx4, wv0, wv1); ACC_NV_ONE(13, idx4, wv0, wv1); \
+        ACC_NV_ONE(14, idx4, wv0, wv1); ACC_NV_ONE(15, idx4, wv0, wv1); \
+    } else { \
+        ACC_NV_ONE(0, idx4, wv0, wv1); \
+        if (nt > 1u)  { ACC_NV_ONE(1, idx4, wv0, wv1); \
+        if (nt > 2u)  { ACC_NV_ONE(2, idx4, wv0, wv1); \
+        if (nt > 3u)  { ACC_NV_ONE(3, idx4, wv0, wv1); \
+        if (nt > 4u)  { ACC_NV_ONE(4, idx4, wv0, wv1); \
+        if (nt > 5u)  { ACC_NV_ONE(5, idx4, wv0, wv1); \
+        if (nt > 6u)  { ACC_NV_ONE(6, idx4, wv0, wv1); \
+        if (nt > 7u)  { ACC_NV_ONE(7, idx4, wv0, wv1); \
+        if (nt > 8u)  { ACC_NV_ONE(8, idx4, wv0, wv1); \
+        if (nt > 9u)  { ACC_NV_ONE(9, idx4, wv0, wv1); \
+        if (nt > 10u) { ACC_NV_ONE(10, idx4, wv0, wv1); \
+        if (nt > 11u) { ACC_NV_ONE(11, idx4, wv0, wv1); \
+        if (nt > 12u) { ACC_NV_ONE(12, idx4, wv0, wv1); \
+        if (nt > 13u) { ACC_NV_ONE(13, idx4, wv0, wv1); \
+        if (nt > 14u) { ACC_NV_ONE(14, idx4, wv0, wv1); \
+        }}}}}}}}}}}}}} \
+    }
+
+void main(void) {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint rloc = gl_LocalInvocationID.y;
+    const uint lid = rloc * 64u + tid;
+    const uint r0 = gl_WorkGroupID.x * 8u + rloc * 2u;
+    const uint t0 = gl_WorkGroupID.y * 16u;
+    const uint n = pc.n;
+    const uint n4 = n >> 2u;
+    const uint nt = min(16u, pc.n_tok - t0);
+
+    if (lid < 16u) sh_e2m1[lid] = tables[lid];
+    sh_e4m3[lid] = tables[16u + lid];
+    barrier();
+
+    const bool ok0 = (r0 + 0u) < pc.m;
+    const bool ok1 = (r0 + 1u) < pc.m;
+    const uint row_code_bytes = n >> 1u;
+    const uint row_bs_bytes = n >> 4u;
+    const uint cb0 = pc.codes_off + r0 * row_code_bytes;
+    const uint cb1 = ok1 ? (cb0 + row_code_bytes) : cb0;
+    const uint bsb0 = pc.block_scales_off + r0 * row_bs_bytes;
+    const uint bsb1 = ok1 ? (bsb0 + row_bs_bytes) : bsb0;
+
+    float sc0 = ok0 ? pc.outer : 0.0;
+    float sc1 = ok1 ? pc.outer : 0.0;
+    if (pc.has_row_scale != 0u) {
+        if (ok0) sc0 *= row_scale[pc.row_scale_off + r0 + 0u];
+        if (ok1) sc1 *= row_scale[pc.row_scale_off + r0 + 1u];
+    }
+
+    float a0_0 = 0.0, a0_1 = 0.0, a0_2 = 0.0, a0_3 = 0.0, a0_4 = 0.0, a0_5 = 0.0, a0_6 = 0.0, a0_7 = 0.0;
+    float a0_8 = 0.0, a0_9 = 0.0, a0_10 = 0.0, a0_11 = 0.0, a0_12 = 0.0, a0_13 = 0.0, a0_14 = 0.0, a0_15 = 0.0;
+    float a1_0 = 0.0, a1_1 = 0.0, a1_2 = 0.0, a1_3 = 0.0, a1_4 = 0.0, a1_5 = 0.0, a1_6 = 0.0, a1_7 = 0.0;
+    float a1_8 = 0.0, a1_9 = 0.0, a1_10 = 0.0, a1_11 = 0.0, a1_12 = 0.0, a1_13 = 0.0, a1_14 = 0.0, a1_15 = 0.0;
+
+    if (ok0) {
+        const uint xb0 = t0 * n4;
+        for (uint base = 0u; base < n; base += 256u) {
+            uint i = base + tid * 4u;
+            if (i < n) {
+                uint p0 = u16_at_codes(cb0 + (i >> 1u));
+                uint p1 = u16_at_codes(cb1 + (i >> 1u));
+                float bs0 = sh_e4m3[u8_at_bs(bsb0 + (i >> 4u))];
+                float bs1 = sh_e4m3[u8_at_bs(bsb1 + (i >> 4u))];
+                vec4 wv0 = vec4(sh_e2m1[p0 & 15u], sh_e2m1[(p0 >> 4u) & 15u],
+                                sh_e2m1[(p0 >> 8u) & 15u], sh_e2m1[(p0 >> 12u) & 15u]) * bs0;
+                vec4 wv1 = vec4(sh_e2m1[p1 & 15u], sh_e2m1[(p1 >> 4u) & 15u],
+                                sh_e2m1[(p1 >> 8u) & 15u], sh_e2m1[(p1 >> 12u) & 15u]) * bs1;
+                uint idx4 = i >> 2u;
+                ACC_NV_2X16(idx4, wv0, wv1);
+            }
+        }
+    }
+
+#define RED_NV_ONE(acc_v, sc_v, ok_v, row_v, b) \
+    if (gl_SubgroupSize == 64u) { \
+        float v = subgroupAdd((acc_v) * (sc_v)); \
+        if ((ok_v) && tid == 0u) y[(t0 + (b)) * pc.m + (row_v)] = v; \
+    } else { \
+        float ws = subgroupAdd((acc_v) * (sc_v)); \
+        if ((tid & 31u) == 0u) red32[rloc][tid >> 5u] = ws; \
+        barrier(); \
+        if ((ok_v) && tid == 0u) y[(t0 + (b)) * pc.m + (row_v)] = red32[rloc][0] + red32[rloc][1]; \
+        barrier(); \
+    }
+
+#define RED_NV_2ROWS(b) \
+    RED_NV_ONE(a0_##b, sc0, ok0, r0 + 0u, b); \
+    RED_NV_ONE(a1_##b, sc1, ok1, r0 + 1u, b);
+
+    RED_NV_2ROWS(0);
+    if (nt > 1u)  { RED_NV_2ROWS(1);
+    if (nt > 2u)  { RED_NV_2ROWS(2);
+    if (nt > 3u)  { RED_NV_2ROWS(3);
+    if (nt > 4u)  { RED_NV_2ROWS(4);
+    if (nt > 5u)  { RED_NV_2ROWS(5);
+    if (nt > 6u)  { RED_NV_2ROWS(6);
+    if (nt > 7u)  { RED_NV_2ROWS(7);
+    if (nt > 8u)  { RED_NV_2ROWS(8);
+    if (nt > 9u)  { RED_NV_2ROWS(9);
+    if (nt > 10u) { RED_NV_2ROWS(10);
+    if (nt > 11u) { RED_NV_2ROWS(11);
+    if (nt > 12u) { RED_NV_2ROWS(12);
+    if (nt > 13u) { RED_NV_2ROWS(13);
+    if (nt > 14u) { RED_NV_2ROWS(14);
+    if (nt > 15u) { RED_NV_2ROWS(15);
+    }}}}}}}}}}}}}}}
+}

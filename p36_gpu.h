@@ -115,6 +115,7 @@ int p36_gpu_lamq_gemv(const p36_gpu_lamq_gemv_req *w);
 int p36_gpu_lamq_gemm(const p36_gpu_lamq_gemv_req *w, uint32_t n_tok);
 int p36_gpu_lamq_rowdot(const p36_gpu_lamq_rowdot_req *w);
 int p36_gpu_lamq_nvfp4_gemv(const p36_gpu_lamq_nvfp4_req *w);
+int p36_gpu_lamq_nvfp4_gemm(const p36_gpu_lamq_nvfp4_req *w, uint32_t n_tok);
 /* y += B(A(x)); A [rank, n] and B [m, rank] are f32 at byte offsets in `aux`. */
 int p36_gpu_lamq_lora(const p36_gpu_tensor *x, const p36_gpu_tensor *aux, p36_gpu_tensor *y,
                       uint32_t m, uint32_t n, uint32_t rank, uint64_t a_off, uint64_t b_off);

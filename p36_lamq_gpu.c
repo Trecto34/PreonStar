@@ -1051,16 +1051,26 @@ int p36_lamq_gpu_apply_op_batch(const p36_lamq_gpu *g, uint32_t layer, const cha
     const uint32_t n = w->n, m = w->m;
     if (w->fmt == P36_LAMQ_FMT_FP16) return 0;
     if (w->fmt == P36_LAMQ_FMT_NVFP4R) {
-        /* Only 2 nvfp4r linears in the whole model: fall back per-token cleanly. */
-        for (uint32_t t = 0; t < n_tok; t++) {
-            p36_gpu_tensor *xt = p36_gpu_tensor_view((p36_gpu_tensor *)x, (uint64_t)t * n * 4u, (uint64_t)n * 4u);
-            p36_gpu_tensor *yt = p36_gpu_tensor_view(y, (uint64_t)t * m * 4u, (uint64_t)m * 4u);
-            int ok = xt && yt && p36_lamq_gpu_apply_linear(g, layer, (uint32_t)idx, xt, yt);
-            p36_gpu_tensor_free(xt);
-            p36_gpu_tensor_free(yt);
-            if (!ok) return 0;
+        p36_gpu_tensor *xr = p36_gpu_tensor_alloc_scratch((uint64_t)n_tok * n * 4u);
+        if (!xr) return 0;
+        int ok = p36_gpu_lamq_rotate(x, gl->packed, w->s_blk, xr, n, n_tok,
+                                     P36_GPU_LAMQ_ROT_BLOCK16);
+        if (ok) {
+            p36_gpu_lamq_nvfp4_req req = {
+                .x = xr, .y = y, .packed = gl->packed, .tables = g->nv_tables,
+                .row_scale = gl->aux, .codes_off = w->codes,
+                .block_scales_off = w->block_scales, .row_scale_off = w->row_scale,
+                .m = m, .n = n,
+                .has_row_scale = (w->flags & P36_LAMQ_GPU_LINEAR_ROW_SCALE) != 0,
+            };
+            memcpy(&req.outer, &w->outer, 4);
+            ok = p36_gpu_lamq_nvfp4_gemm(&req, n_tok);
         }
-        return 1;
+        if (ok && (w->flags & P36_LAMQ_GPU_LINEAR_LORA)) {
+            ok = p36_gpu_lamq_lora_batch(x, gl->aux, y, m, n, w->rank, w->lora_a, w->lora_b, n_tok);
+        }
+        p36_gpu_tensor_free(xr);
+        return ok;
     }
 
     p36_gpu_tensor *xr = p36_gpu_tensor_alloc_scratch((uint64_t)n_tok * n * 4u);
