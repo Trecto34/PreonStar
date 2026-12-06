@@ -103,8 +103,10 @@ struct p36_lamq_session {
     float *hmoe, *he, *hmid;
     uint8_t *ple_raw;
     uint32_t ple_eos;
-    float ple_mult[Q4_PLE_NGRAM];
-    float ple_off[Q4_PLE_HEADS], ple_vocab[Q4_PLE_HEADS];
+    /* Hash constants stay exact integers: multipliers reach ~2.4e13 and offsets
+     * ~8e7, far past float's 24-bit mantissa. */
+    int64_t ple_mult[Q4_PLE_NGRAM];
+    int64_t ple_off[Q4_PLE_HEADS], ple_vocab[Q4_PLE_HEADS];
 
     uint32_t hist[Q4_PLE_NGRAM];
     bool hist_valid;
@@ -604,7 +606,7 @@ static bool load_ple_params(p36_lamq_session *s, char *err, size_t errlen) {
         "model.language_model.layers.%u.ple.ple_embedding.ngram_heads_vocab_sizes",
     };
     char key[512];
-    float *dst[3] = { s->ple_mult, s->ple_off, s->ple_vocab };
+    int64_t *dst[3] = { s->ple_mult, s->ple_off, s->ple_vocab };
     const uint32_t want[3] = { Q4_PLE_NGRAM, Q4_PLE_HEADS, Q4_PLE_HEADS };
     for (int i = 0; i < 3; i++) {
         snprintf(key, sizeof(key), keys[i], (unsigned)s->ple_layer);
@@ -622,12 +624,13 @@ static bool load_ple_params(p36_lamq_session *s, char *err, size_t errlen) {
         /* The packer stores these as i64 (the hash constants are integers). */
         if (t->dtype == P36_LAMQ_DT_I64) {
             const int64_t *v = (const int64_t *)(map + st->offset);
-            for (uint32_t j = 0; j < want[i]; j++) dst[i][j] = (float)v[j];
+            for (uint32_t j = 0; j < want[i]; j++) dst[i][j] = v[j];
         } else if (t->dtype == P36_LAMQ_DT_F32) {
-            memcpy(dst[i], map + st->offset, (size_t)want[i] * 4u);
+            const float *f = (const float *)(map + st->offset);
+            for (uint32_t j = 0; j < want[i]; j++) dst[i][j] = (int64_t)llroundf(f[j]);
         } else if (t->dtype == P36_LAMQ_DT_BF16) {
             const uint16_t *h = (const uint16_t *)(map + st->offset);
-            for (uint32_t j = 0; j < want[i]; j++) dst[i][j] = bf16_to_f32(h[j]);
+            for (uint32_t j = 0; j < want[i]; j++) dst[i][j] = (int64_t)llroundf(bf16_to_f32(h[j]));
         } else {
             return fail(err, errlen, "%s is %s", key, p36_lamq_dtype_name(t->dtype));
         }
@@ -725,6 +728,16 @@ bool p36_lamq_session_open(p36_lamq_session **out, p36_lamq_gpu *g, uint32_t kv_
         return fail(err, errlen, "out of memory allocating the decode scratch");
     }
     /* The recurrent states start at zero: no history for the first token. */
+    if (s->ple_state) {
+        const uint32_t n = Q4_PLE_HIST * Q4_HC_DIM;
+        float *z = calloc(n, 4u);
+        if (!z || !p36_gpu_tensor_write(s->ple_state, 0, z, (uint64_t)n * 4u)) {
+            free(z);
+            p36_lamq_session_free(s);
+            return fail(err, errlen, "ple conv state zeroing failed");
+        }
+        free(z);
+    }
     for (uint32_t i = 0; i < s->n_layers; i++) {
         if (s->gdn_conv[i]) {
             memset(s->he, 0, (size_t)Q4_HIDDEN * 4u);
@@ -880,6 +893,13 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
     p36_gpu_synchronize();
     s->stats.stage_ms[P36_LAMQ_STAGE_EMBED] += now_ms() - t0;
 
+    /* History for the PLE hashes, pushed before the layers run: hist[0] is the
+     * current id (ple_block reads it), hist[1..2] the two before it. */
+    s->hist[2] = s->hist[1];
+    s->hist[1] = s->hist[0];
+    s->hist[0] = token;
+    s->hist_valid = true;
+
     for (uint32_t il = 0; il < s->n_layers; il++) {
         const bool show = trace && (il == 0 || il == s->ple_layer || il == 3);
         if (show) printf("  layer %u (%s)\n", il, s->m->layer_type[il] ? "full attn" : "gdn");
@@ -962,11 +982,6 @@ bool p36_lamq_step(p36_lamq_session *s, uint32_t token, uint32_t pos, bool trace
         return fail(err, errlen, "logit read failed");
     p36_gpu_synchronize();
     s->stats.stage_ms[P36_LAMQ_STAGE_HEAD] += now_ms() - t0;
-    /* History for the PLE hashes: current id first, then the two before it. */
-    s->hist[2] = s->hist[1];
-    s->hist[1] = s->hist[0];
-    s->hist[0] = token;
-    s->hist_valid = true;
     s->stats.steps++;
     return true;
 }
