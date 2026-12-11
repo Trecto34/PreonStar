@@ -510,13 +510,18 @@ int p36_qwen4_stage_prefill_f(p36_engine *e, p36_session *s, const int *tokens, 
                               const void *in_boundary, size_t in_bytes,
                               void *out_boundary, size_t out_cap, size_t *out_bytes,
                               float *logits_out, char *err, size_t errlen, uint32_t flags);
-/* Decode step of 1 to 4 sessions, one token each.  Each row runs as its own single-session forward.
- * flags: 0 or P36_STAGE_TOP2. */
+/* Decode step of 1 to 4 sessions, one token each.  2-4 rows run as ONE forward of the range through the Qwen4 rows
+ * driver (p36_qwen4_batch_rows) when every row allows it (no MTP fill, BCQ, ...), else
+ * each row as its own single-session forward.  flags: 0, P36_STAGE_TOP2 or P36_STAGE_LOGITS_DEV. */
 int p36_qwen4_stage_run_f(p36_engine *e, p36_session **sessions, uint32_t n_rows, const int *tokens,
                           uint32_t il_start, uint32_t il_end,
                           const void *in_boundary, size_t in_bytes,
                           void *out_boundary, size_t out_cap, size_t *out_bytes,
                           float *logits_out, char *err, size_t errlen, uint32_t flags);
+/* Pool batch counters of this process: fwd_by_rows[k] = batched stage_run_f forwards of k rows (k < n,
+ * P36_QWEN4_BATCH_HIST), *serial = multi-row calls that ran row by row (support check refused). */
+#define P36_QWEN4_BATCH_HIST 5u
+void p36_qwen4_stage_batch_stats(uint64_t *fwd_by_rows, uint32_t n, uint64_t *serial);
 /* Accept the first commit_n rows of the pending verify on this stage's layers (no boundary traffic).
  * A failed partial replay restores the snapshot and returns -EIO: the caller replays the accepted rows
  * through every stage or invalidates the session. */
@@ -583,9 +588,9 @@ int p36_sessions_eval_batch(p36_decode_item *items, int count,
 /* ---- Qwen4 BCQ pool coordinator, the p36_pool_* interface -----------------------------------------------------------
  * The server (server_15, server_16) calls these only behind `s->qpool`. Implemented in src/core/core_qwen4_pool.inc
  * A CPU-only build reports "not available".
- * Names and semantics follow an earlier pool interface, so the server code ports with few edits. Deviations: no JSON
- * fields in p36_remote_sample (a --qpool server refuses response_format), err/errlen on the spec calls, and the three additions
- * marked NEW (p36_qpool_available, p36_pool_spec_supported, p36_pool_session_set_mtp). */
+ * Names and semantics follow an earlier pool interface, so the server code ports with few edits. Deviations: err/errlen on
+ * the spec calls, and the additions marked NEW (p36_qpool_available, p36_pool_spec_supported, p36_pool_session_set_mtp,
+ * p36_pool_json_supported). */
 
 /* NEW. True when the coordinator is built in. A server started with --qpool refuses to run when this is false (the
  * engine open would otherwise ignore the option and serve on S1 alone). */
@@ -598,6 +603,15 @@ bool p36_pool_decode_supported(p36_engine *e);
 int p36_pool_decode_submit(p36_session *s, int token, char *err, size_t errlen);
 int p36_pool_decode_wait_next(p36_engine *e, int timeout_ms, p36_session **out);
 int p36_pool_decode_finish(p36_session *s, char *err, size_t errlen);
+/* Pool batch: submit n plain continuous steps at once. The coordinator sends them in
+ * groups (one QS_STEP_BATCH per group, sized to keep every stage busy) or one by one; each is finished through
+ * wait_next / decode_finish as before. Returns the number submitted; rc[i] 0 or 1 with errs + i * errlen set. */
+int p36_pool_decode_submit_many(p36_engine *e, p36_session **ss, const int *tokens, int n, int *rc, char *errs, size_t errlen);
+/* Largest group the pool may form now (1 = batching off: no QS_CAP_BATCH worker, P36_QPOOL_BATCH=0, two workers). */
+int p36_pool_batch_rows(p36_engine *e);
+/* 1 when the server should hold `pending` posted plain steps a little longer so they join one group (a partial group is
+ * in flight, whose sessions will post soon). The server bounds the hold (P36_QPOOL_BATCH_COALESCE_US). */
+int p36_pool_batch_want(p36_engine *e, int pending);
 /* Interleaved prefill: drop arrived prefill acks, return prefill chunks still in flight (0 = settled, -1 = broken). */
 int p36_pool_prefill_settle(p36_engine *e);
 /* core_qwen4_pool.inc. Roll every stage of a pool session back to its newest snapshot at or before `keep`
@@ -619,9 +633,24 @@ typedef struct {
     bool ignore_eos;
     p36_logit_bias bias;
     uint64_t rng;
+    /* response_format: json != 0 constrains this token on the last stage with the single-node pick
+     * (p36_session_json_pick, after the sampler, before the ignore_eos replacement), unless the think close is taken by
+     * its rank. json_st is the validator state before the token. Never with the p36_pool_spec_* calls (refused). */
+    bool json;
+    p36_json_state json_st;
 } p36_remote_sample;
-typedef struct { int token, close_rank; uint64_t rng_after; } p36_remote_sample_result;
+/* json_ok: the last stage ran the pick (json set, no think-close rank); json_st is then the state after the token and
+ * json_how p36_json_pick's *how (3 = nothing continues the object: the token is EOS). */
+typedef struct { int token, close_rank; uint64_t rng_after; bool json_ok; int json_how; p36_json_state json_st; } p36_remote_sample_result;
+/* Two JSON validator states are the same state (the literal compared by its text, not its pointer). */
+static inline bool p36_json_state_eq(const p36_json_state *a, const p36_json_state *b) {
+    return a->st == b->st && a->depth == b->depth && a->uni_left == b->uni_left && a->str_is_key == b->str_is_key &&
+           a->lit_len == b->lit_len && a->lit_pos == b->lit_pos && a->is_obj == b->is_obj &&
+           ((a->lit == NULL && b->lit == NULL) || (a->lit && b->lit && !strcmp(a->lit, b->lit)));
+}
 bool p36_pool_head_remote(p36_engine *e);
+/* NEW. True when the last stage serves JSON mode (its CREATE reply carried QS_CAP_JSON). */
+bool p36_pool_json_supported(p36_engine *e);
 /* Arm: the session's next evaluated token (p36_session_eval, a continuous step) also samples on the last stage;
  * p36_pool_sample_take returns that result afterwards (-1: none arrived). 0 = ok, -1 = refused. */
 int p36_pool_sample_arm(p36_session *s, const p36_remote_sample *rq, char *err, size_t errlen);

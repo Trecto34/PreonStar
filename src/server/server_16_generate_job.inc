@@ -109,6 +109,20 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     if (s->qpool) {
         req_mtp = j->req.mtp_set ? j->req.mtp : s->qpool_mtp_default;
         if (req_mtp && (multimodal || !p36_pool_spec_supported(s->engine))) req_mtp = false;
+        /* response_format picks every token with the JSON constraint, so it never speculates (the single-node path skips
+         * spec under json_mode as well): no MTP rows, no MTP KV fill for this request */
+        if (req_mtp && j->req.json_mode) req_mtp = false;
+        if (j->req.json_mode && p36_pool_head_remote(s->engine) && !p36_pool_json_supported(s->engine)) {
+            /* the last stage did not report QS_CAP_JSON (an older worker): refuse before any prefill or stream header,
+             * with the reason in the response body (HTTP 400), instead of answering unconstrained */
+            const char *msg = "response_format with --qpool needs a last-stage worker that serves JSON mode (QS_CAP_JSON)";
+            server_log(P36_LOG_GENERATION, "p36-server: %s", msg);
+            http_error(j->fd, 400, msg);
+            p36_tokens_free(&effective_prompt);
+            free(disk_cache_path);
+            telemetry_record_interrupted(s, slot, &j->req, prompt_tokens, now_sec());
+            return;
+        }
         p36_pool_session_set_mtp(slot->session, req_mtp);
         telemetry_set_mtp(s, slot, req_mtp ? MTP_STATE_ON : MTP_STATE_OFF);
     }
@@ -379,11 +393,12 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             trace_event(s, trace_id, "client disconnected after %d generated tokens", completion);
             break;
         }
-        if (head_remote && j->req.json_mode) {
-            /* response_format picks each token against the logits on this engine. With --qpool the logits stay on
-             * the last stage, so the request is refused instead of answered unconstrained. */
+        if (head_remote && j->req.json_mode && !p36_pool_json_supported(s->engine)) {
+            /* response_format picks each token against the logits. With --qpool the logits stay on the last stage, which
+             * runs the pick when it serves JSON mode (QS_CAP_JSON). An older worker cannot: the request is refused
+             * instead of answered unconstrained. */
             finish = "error";
-            snprintf(err, sizeof(err), "response_format is not supported with --qpool (the sampler runs on the last stage)");
+            snprintf(err, sizeof(err), "response_format with --qpool needs a last-stage worker that serves JSON mode");
             break;
         }
         qwen_tool_decode_state qwen_tool_state = j->req.kind == REQ_CHAT && j->req.has_tools ?
@@ -440,11 +455,19 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         int blk_n_draft = 0;   /* drafts that go with `token` into this iteration's spec cycle, in spec_drafts */
         int draft_for = -1;    /* the token S_last drafted for this iteration (-1: none) */
         uint64_t rng_acc = 0, rng_smp = 0;
+        /* response_format on the last stage: the rule of json_active below, with in_think_now for the session (the
+         * pending token is not in it yet); the think-close rank is checked by the last stage. Never with pool_spec. */
+        const bool json_remote = head_remote && j->req.json_mode && !in_think_now && !hard_think_close &&
+                                 !in_tool_call && !greedy_tool_syntax;
+        p36_remote_sample_result jres;
+        memset(&jres, 0, sizeof(jres));
         if (head_remote) {
             p36_remote_sample rq = {
                 temperature, top_p, min_p, presence_penalty, frequency_penalty, repeat_penalty, top_k,
                 remote_close_limit > 0 ? think_close_id : -1, remote_close_limit, (int)generated_tokens.len,
-                j->req.ignore_eos, bias, rng };
+                j->req.ignore_eos, bias, rng, false, {0} };
+            rq.json = json_remote;
+            if (json_remote) rq.json_st = json_st;
             if (pool_spec && spec_have) {
                 /* t0 was sampled by the last cycle, with the settings of that cycle. A forced think close replaces it
                  * (and drops its drafts: they follow the old t0), as it does on the plain path. */
@@ -465,7 +488,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                     req_mtp = false;
                     pool_spec = false;
                     err[0] = '\0';
-                    token = server_remote_select(s, slot, pend, false, think_close_id, &rq, &close_rank,
+                    token = server_remote_select(s, slot, pend, false, think_close_id, &rq, &close_rank, &jres,
                                                  err, sizeof(err));
                 } else if (src != 0) {
                     token = -1;
@@ -479,7 +502,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                 }
                 if (token >= 0 && close_rank > 0) token = think_close_id;
             } else {
-                token = server_remote_select(s, slot, pend, hard_think_close, think_close_id, &rq, &close_rank,
+                token = server_remote_select(s, slot, pend, hard_think_close, think_close_id, &rq, &close_rank, &jres,
                                              err, sizeof(err));
                 pend = -1;
             }
@@ -489,6 +512,43 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                 break;
             }
             rng = rq.rng;
+            if (json_remote && close_rank == 0) {
+                /* the last stage ran the json_active pick below: same checks, same order */
+                if (!jres.json_ok) {
+                    finish = "error";
+                    snprintf(err, sizeof(err), "json mode: the last stage returned no JSON state");
+                    break;
+                }
+                if (jres.json_how == 3 && !p36_json_complete(&jres.json_st)) {
+                    finish = "error";
+                    snprintf(err, sizeof(err), "json mode: no token continues the JSON object");
+                    break;
+                }
+                if (jres.json_how != 0)
+                    trace_event(s, trace_id, "json mode: sampler token rejected, picked %d (%s)", token,
+                                jres.json_how == 1 ? "top64" : jres.json_how == 2 ? "full scan" : "end of answer");
+                /* The server owns the JSON state: it advances its own copy over the returned token's text and checks it
+                 * against the worker's. The worker keeps no JSON state (the state rides in every STEP), so a rollback or
+                 * a reconnect needs no worker-side restore. EOS (how 3) leaves the state as it was, as on a single node. */
+                if (jres.json_how != 3) {
+                    p36_json_state mine;
+                    size_t tn = 0;
+                    char *tt = p36_token_text(s->engine, token, &tn);
+                    const bool ok = tt && p36_json_try(&json_st, tt, tn, &mine) && p36_json_state_eq(&mine, &jres.json_st);
+                    free(tt);
+                    if (!ok) {
+                        finish = "error";
+                        snprintf(err, sizeof(err), "json mode: the last stage's JSON state disagrees with token %d", token);
+                        break;
+                    }
+                    json_st = mine;
+                } else if (!p36_json_state_eq(&json_st, &jres.json_st)) {
+                    finish = "error";
+                    snprintf(err, sizeof(err), "json mode: the last stage changed the JSON state on EOS");
+                    break;
+                }
+                if (p36_json_complete(&json_st)) json_done = true;
+            }
         } else {
             token = close_rank > 0 || hard_think_close ? think_close_id :
                 p36_session_sample_penalized(
@@ -554,7 +614,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             rng = hard_think_close ? rng_acc : rng_smp;
             p36_remote_sample rq2 = {
                 temperature, top_p, min_p, presence_penalty, frequency_penalty, repeat_penalty, top_k,
-                -1, 0, (int)generated_tokens.len, j->req.ignore_eos, bias, rng };
+                -1, 0, (int)generated_tokens.len, j->req.ignore_eos, bias, rng, false, {0} };
             p36_pool_spec_result rr;
             const int rrc = server_spec_redraft(s, slot, token, &rq2, (uint32_t)(max_tokens - completion), &rr, err,
                                                 sizeof(err));
@@ -602,7 +662,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             for (int di = 0; di < nd; di++) verify[1 + di] = spec_drafts[di];
             p36_remote_sample rq = {
                 temperature, top_p, min_p, presence_penalty, frequency_penalty, repeat_penalty, top_k,
-                -1, 0, (int)generated_tokens.len, j->req.ignore_eos, bias, rng };
+                -1, 0, (int)generated_tokens.len, j->req.ignore_eos, bias, rng, false, {0} };
             p36_pool_spec_result sr;
             const int src = server_spec_step(s, slot, verify, 1 + nd, &rq, (uint32_t)(max_tokens - completion), &sr, err,
                                              sizeof(err));

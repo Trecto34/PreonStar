@@ -72,7 +72,7 @@ extern char **environ;   /* HELLO_EXT: the numerics env list (qs_env_collect) */
 #define Q4P_DL_DECODE_MS 10000
 #define Q4P_DL_PREFILL_MS 60000
 #define Q4P_DL_CTRL_MS 30000
-#define Q4P_EXTRA_CAP (sizeof(qs_sample_req) + (size_t)QS_MAX_BIAS * 8u + sizeof(qs_spec_req))
+#define Q4P_EXTRA_CAP (sizeof(qs_sample_req) + (size_t)QS_MAX_BIAS * 8u + sizeof(qs_json_wire) + sizeof(qs_spec_req))
 
 enum { Q4P_ST_A = 0, Q4P_ST_LAST = 1, Q4P_ST_DONE = 2 };     /* sent to worker A (relay pending), to the last stage, done */
 /* last-stage reply body: int32 ack, qs_sample_res, logits rows, qs_spec_res */
@@ -87,10 +87,16 @@ typedef struct {
     p36_session *rsess;                 /* QS_F_SAMPLE: the session that receives the result */
     const uint8_t *extra;               /* relay: qs_sample_req + bias for the last stage (the session's q4p_extra) */
     uint32_t extra_len;
+    bool rjson;                         /* the sample request carried QS_SF_JSON: the reply adds a qs_json_wire */
     float *lg_dst;                      /* QS_F_LOGITS_OUT: the rows land here */
+    /* pool batch (QS_STEP_BATCH, one worker only): nb rows of continuous decode, matched by bseq; 0 = a STEP entry */
+    uint8_t nb;
+    uint32_t bseq;
+    uint32_t bslot[QS_MAX_BATCH], bpos[QS_MAX_BATCH];
+    p36_session *bsess[QS_MAX_BATCH];
     uint32_t snap_id, snap_ep;          /* Q4P_R_SNAP: snapshot slot and the slot's snapshot epoch when it was sent */
     double snap_t;                      /* Q4P_R_SNAP: send time (P36_SNAP_PROF) */
-    int32_t toks[QS_MAX_CHUNK];        /* relay: the tokens travel to the last stage too */
+    int32_t toks[QS_MAX_CHUNK];         /* relay: the tokens travel to the last stage too */
 } q4p_ent;
 
 typedef struct {
@@ -148,6 +154,11 @@ typedef struct {
     uint32_t cont_n;                    /* continuous steps not yet handed out by wait_next */
     uint32_t park[QS_MAX_SLOTS], park_head, park_n;
     double last_reconnect_ms;
+    /* pool batch */
+    bool batch_on;                      /* P36_QPOOL_BATCH != 0 (the worker must also report QS_CAP_BATCH) */
+    uint32_t batch_max, batch_split;    /* P36_QPOOL_BATCH_MAX (QS_MAX_BATCH), P36_QPOOL_BATCH_SPLIT (stages = nw + 1) */
+    uint32_t bseq;                      /* last batch sequence number sent */
+    uint64_t n_groups[QS_MAX_BATCH + 1u], n_single;   /* groups sent by size; continuous single steps */
     uint8_t *m1;                        /* main: frame to the first worker */
     uint8_t *m2;                        /* relay: worker A's reply lands at Q4P_RA_OFF, the frame to worker B is built in front */
     uint8_t *rl;                        /* main: last-stage reply */
@@ -437,6 +448,16 @@ static bool q4pool_open(p36_engine *e, const p36_engine_options *opt) {
     }
     Q->snap_grid = Q->prefill_cap;
     Q->dl_ckpt = q4p_env_ms("P36_QPOOL_CKPT_MS", 300000);
+    {
+        const char *b = getenv("P36_QPOOL_BATCH");
+        Q->batch_on = !(b && b[0] == '0');
+        const char *bm = getenv("P36_QPOOL_BATCH_MAX");
+        long v = bm && bm[0] ? strtol(bm, NULL, 10) : (long)QS_MAX_BATCH;
+        Q->batch_max = v >= 1 && v <= (long)QS_MAX_BATCH ? (uint32_t)v : QS_MAX_BATCH;
+        const char *bs = getenv("P36_QPOOL_BATCH_SPLIT");
+        v = bs && bs[0] ? strtol(bs, NULL, 10) : (long)(nw + 1);
+        Q->batch_split = v >= 1 && v <= 8 ? (uint32_t)v : (uint32_t)(nw + 1);
+    }
     pthread_mutex_init(&Q->op_mu, NULL); pthread_mutex_init(&Q->wl_mu, NULL); pthread_mutex_init(&Q->mu, NULL);
     pthread_cond_init(&Q->cv, NULL);
     if (!Q->fp) { fprintf(stderr, "p36 qpool: cannot fingerprint %s\n", opt->model_path); q4p_free(Q); return false; }
@@ -484,6 +505,8 @@ static bool q4pool_open(p36_engine *e, const p36_engine_options *opt) {
     if (Q->nw == 2)
         fprintf(stderr, "p36 qpool: pooled MTP is OFF with two workers (3 stages): SPEC_COMMIT/REWIND replies on worker A's "
                         "socket collide with the relay thread (not solved yet); requests decode plain\n");
+    fprintf(stderr, "p36 qpool: decode batching %s (groups of up to %u rows over %u stages; the worker must report it)\n",
+            Q->batch_on && Q->nw == 1 ? "on" : "OFF", Q->batch_max, Q->batch_split);
     return true;
 }
 
@@ -566,26 +589,86 @@ static int q4p_pump(q4p_pool *Q, bool block) {
     else if (type == P36_RPC_MSG_ERROR) q4p_err_frame(why, sizeof(why), q4p_who(Q, Q->nw - 1), Q->rl, len);
     else if (type != P36_RPC_MSG_RESULT || len < sizeof(h)) snprintf(why, sizeof(why), "%s reply type %u of %zu bytes", q4p_who(Q, Q->nw - 1), type, len);
     else memcpy(&h, Q->rl, sizeof(h));
+    if (!why[0] && h.slot == QS_BSTEP_MAGIC) {   /* pool batch reply: qs_bstep echo (magic first) + rows + body */
+        qs_bstep bh;
+        memcpy(&bh, Q->rl, sizeof(bh));
+        pthread_mutex_lock(&Q->mu);
+        q4p_ent *en = NULL;
+        for (uint32_t i = Q->head; i != Q->tail; i++) {
+            q4p_ent *x = &Q->ring[i % Q4P_RING];
+            if (x->st == Q4P_ST_LAST && x->nb && x->bseq == bh.seq) { en = x; break; }
+        }
+        if (!en || bh.n_rows != en->nb || bh.flags != en->lflags || len < qs_bstep_echo_len(en->nb))
+            snprintf(why, sizeof(why), "last-stage batch reply seq %u (%u rows) matches no open batch", bh.seq, bh.n_rows);
+        else {
+            const size_t ech = qs_bstep_echo_len(en->nb), blen = len - ech;
+            for (uint32_t k = 0; k < en->nb && !why[0]; k++) {
+                qs_brow br;
+                memcpy(&br, Q->rl + sizeof(bh) + (size_t)k * sizeof(br), sizeof(br));
+                if (br.slot != en->bslot[k] || br.pos0 != en->bpos[k])
+                    snprintf(why, sizeof(why), "batch reply seq %u row %u is slot %u position %u, sent slot %u position %u",
+                             bh.seq, k, br.slot, br.pos0, en->bslot[k], en->bpos[k]);
+            }
+            if (!why[0] && blen != qs_breply_body_len(en->lflags, en->nb, Q->n_vocab))
+                snprintf(why, sizeof(why), "batch reply seq %u body of %zu bytes", bh.seq, blen);
+            if (!why[0]) {
+                __atomic_store_n(&Q->dec_warm, 1, __ATOMIC_RELEASE);
+                for (uint32_t k = 0; k < en->nb; k++) {
+                    p36_session *bs = en->bsess[k];
+                    if (en->lflags & QS_F_SAMPLE) {
+                        qs_sample_res res;
+                        memcpy(&res, Q->rl + ech + (size_t)k * sizeof(res), sizeof(res));
+                        bs->q4p_res_token = res.token;
+                        bs->q4p_res_rank = res.close_rank;
+                        bs->q4p_res_rng = res.rng_after;
+                        bs->q4p_res_json_ok = false;   /* JSON rows never join a batch */
+                        bs->q4p_res_valid = true;
+                    }
+                    bs->q4p_pref_pos = en->bpos[k];
+                    if (Q->cont_sess[en->bslot[k]] == bs && Q->park_n < QS_MAX_SLOTS) {
+                        Q->park[(Q->park_head + Q->park_n) % QS_MAX_SLOTS] = en->bslot[k];
+                        Q->park_n++;
+                    }
+                }
+                en->st = Q4P_ST_DONE;
+                while (Q->head != Q->tail && Q->ring[Q->head % Q4P_RING].st == Q4P_ST_DONE) Q->head++;
+                pthread_cond_broadcast(&Q->cv);
+            }
+        }
+        pthread_mutex_unlock(&Q->mu);
+        if (why[0]) { q4p_set_broken(Q, why); return -1; }
+        return 1;
+    }
     if (!why[0]) {
         pthread_mutex_lock(&Q->mu);
         q4p_ent *en = NULL;
         for (uint32_t i = Q->head; i != Q->tail; i++) {
             q4p_ent *x = &Q->ring[i % Q4P_RING];
-            if (x->st == Q4P_ST_LAST && x->slot == h.slot && x->pos0 == h.pos0 && x->n_tok == h.n_tok && x->lflags == h.flags) { en = x; break; }
+            if (x->st == Q4P_ST_LAST && !x->nb && x->slot == h.slot && x->pos0 == h.pos0 && x->n_tok == h.n_tok &&
+                x->lflags == h.flags) { en = x; break; }
         }
         const uint8_t *body = Q->rl + sizeof(h);
         const size_t blen = len - sizeof(h);
         if (!en) snprintf(why, sizeof(why), "last-stage reply for slot %u position %u flags 0x%x matches no open step", h.slot, h.pos0, h.flags);
-        else if (blen != qs_reply_body_len(en->lflags, en->n_tok, Q->n_vocab))
+        else if (blen != qs_reply_body_len_j(en->lflags, en->n_tok, Q->n_vocab, en->rjson))
             snprintf(why, sizeof(why), "last-stage reply of %zu bytes at slot %u position %u", blen, h.slot, h.pos0);
         else {
             if (en->rk == Q4P_R_SAMPLE && en->rsess) {
                 qs_sample_res res;
                 memcpy(&res, body, sizeof(res));
+                en->rsess->q4p_res_json_ok = false;
+                if (en->rjson) {   /* the validator state after the token */
+                    qs_json_wire jw;
+                    memcpy(&jw, body + sizeof(res), sizeof(jw));
+                    if (qs_json_unpack(&en->rsess->q4p_res_json, &jw) != 0 || jw.how > 3u)
+                        snprintf(why, sizeof(why), "%s returned an invalid JSON state at slot %u position %u",
+                                 q4p_who(Q, Q->nw - 1), h.slot, h.pos0);
+                    else { en->rsess->q4p_res_json_ok = true; en->rsess->q4p_res_how = jw.how; }
+                }
                 en->rsess->q4p_res_token = res.token;
                 en->rsess->q4p_res_rank = res.close_rank;
                 en->rsess->q4p_res_rng = res.rng_after;
-                en->rsess->q4p_res_valid = true;
+                en->rsess->q4p_res_valid = !why[0];
             } else if (en->rk == Q4P_R_ROWS && en->lg_dst) {
                 memcpy(en->lg_dst, body, blen);
             } else if (en->rk == Q4P_R_SPEC && en->slot < QS_MAX_SLOTS) {   /* read by the spec finish/start */
@@ -636,6 +719,19 @@ static bool q4p_drain_ex(q4p_pool *Q, uint32_t keep, bool with_snap) {
     }
 }
 static bool q4p_drain(q4p_pool *Q, uint32_t keep) { return q4p_drain_ex(Q, keep, false); }
+
+/* Continuous steps on the workers (ring entries, not sessions: a pool batch of k sessions is ONE entry). The prefill
+ * window counts entries; before pool batching this equalled cont_n - park_n. */
+static uint32_t q4p_cont_inflight(q4p_pool *Q) {
+    uint32_t n = 0;
+    pthread_mutex_lock(&Q->mu);
+    for (uint32_t i = Q->head; i != Q->tail; i++) {
+        const q4p_ent *x = &Q->ring[i % Q4P_RING];
+        if (x->st != Q4P_ST_DONE && (x->nb || x->sess)) n++;
+    }
+    pthread_mutex_unlock(&Q->mu);
+    return n;
+}
 
 /* Empty ring and idle relay: main owns every fd in both directions (CREATE, FREE). */
 static bool q4p_quiesce(q4p_pool *Q) {
@@ -697,7 +793,9 @@ static bool q4p_push_send(q4p_pool *Q, const q4p_ent *tmpl, const int *tokens, s
     q4p_ent *en = &Q->ring[Q->tail % Q4P_RING];
     en->slot = tmpl->slot; en->pos0 = tmpl->pos0; en->n_tok = tmpl->n_tok; en->lflags = tmpl->lflags;
     en->rk = tmpl->rk; en->sess = tmpl->sess; en->rsess = tmpl->rsess; en->extra = tmpl->extra; en->extra_len = tmpl->extra_len;
+    en->rjson = tmpl->rjson;
     en->lg_dst = tmpl->lg_dst;
+    en->nb = 0;   /* a STEP entry (pool batch entries go through q4p_push_send_batch) */
     en->st = Q->nw == 1 ? Q4P_ST_LAST : Q4P_ST_A;
     if (Q->nw == 2) { memcpy(en->toks, tokens, (size_t)tmpl->n_tok * 4u); Q->n_a++; }
     Q->tail++;
@@ -731,6 +829,7 @@ static bool q4p_step(q4p_pool *Q, p36_session *s, const int *tokens, uint32_t n_
             if (sample_after) *sample_after = s->q4p_armed;
         } else if (s->q4p_armed) {
             t.lflags |= QS_F_SAMPLE; t.rk = Q4P_R_SAMPLE; t.rsess = s; t.extra = s->q4p_extra; t.extra_len = s->q4p_extra_len;
+            t.rjson = s->q4p_json;
             armed = true;
         } else {
             t.lflags |= QS_F_LOGITS;
@@ -786,6 +885,7 @@ static int q4p_send_sample_only(q4p_pool *Q, p36_session *s, uint32_t *idx, char
     memset(en, 0, offsetof(q4p_ent, toks));
     en->slot = slot; en->pos0 = pos; en->n_tok = 0u; en->lflags = h.flags; en->st = Q4P_ST_LAST;
     en->rk = draft ? Q4P_R_SPEC : Q4P_R_SAMPLE; en->rsess = s;
+    en->rjson = !draft && (r.flags & QS_SF_JSON) != 0u;
     *idx = Q->tail;
     s->q4p_res_valid = false;
     if (draft) Q->spec_valid[slot] = false;
@@ -1437,7 +1537,7 @@ static bool q4pool_forward(p36_session *s, const int *tokens, uint32_t n_tok, ui
      * Not while continuous steps are in flight: the snapshot quiesces the pool (interleaved prefill keeps decoding). */
     if (!Q->cont_n) q4p_maybe_snapshot(Q, s, n_tok, pos0, compute_logits);
     /* prefill chunks in flight besides this one; continuous steps in the ring do not count (interleaved prefill) */
-    if (!q4p_drain(Q, Q->window + (Q->cont_n - Q->park_n))) goto out;
+    if (!q4p_drain(Q, Q->window + q4p_cont_inflight(Q))) goto out;
     const bool defer = compute_logits && s->q4p_more;
     const bool need_head = compute_logits && !defer;
     s->q4p_logits_deferred = defer;
@@ -1472,34 +1572,247 @@ bool p36_pool_head_remote(p36_engine *e) { return q4p_of(e) != NULL; }
 
 /* Continuous decode: the local layers and the send for one session's next token. The step samples on the last stage when
  * the session is armed. 0 = submitted, 1 = refused (err set). */
-int p36_pool_decode_submit(p36_session *s, int token, char *err, size_t errlen) {
-    q4p_pool *Q = s ? q4p_of(s->engine) : NULL;
-    if (!Q) { if (err && errlen) snprintf(err, errlen, "continuous decode needs --qpool"); return 1; }
-    int rc = 1;
-    pthread_mutex_lock(&Q->op_mu);
+/* The checks of a continuous step and the KV reserve, before any local layer runs (op_mu held). 0 or 1 (err set). */
+static int q4p_cont_check(q4p_pool *Q, p36_session *s, char *err, size_t errlen) {
     const uint32_t pos = (uint32_t)s->checkpoint.len;
-    if (q4p_is_broken(Q)) { if (err && errlen) snprintf(err, errlen, "pool broken"); goto out; }
+    if (q4p_is_broken(Q)) { if (err && errlen) snprintf(err, errlen, "pool broken"); return 1; }
     if (!s->checkpoint_valid || s->q4p_slot < 0 || !Q->used[s->q4p_slot] || pos != Q->remote_len[s->q4p_slot] ||
         Q->cont_sess[s->q4p_slot]) {
         if (err && errlen) snprintf(err, errlen, "continuous step for slot %d at position %u does not continue the workers' tokens", s->q4p_slot, pos);
-        goto out;
+        return 1;
     }
     /* context and KV reserve BEFORE the local layers write the KV at pos */
-    if (pos >= (uint32_t)s->ctx_size) { if (err && errlen) snprintf(err, errlen, "context exhausted"); goto out; }
-    if (!p36_session_reserve_kv(s, pos + 1u, pos)) { if (err && errlen) snprintf(err, errlen, "failed to grow KV cache"); goto out; }
-    s->q4p_pref_valid = false;
-    if (!q4p_step(Q, s, &token, 1u, pos, true, true, true, NULL)) { if (err && errlen) snprintf(err, errlen, "continuous submit failed"); goto out; }
+    if (pos >= (uint32_t)s->ctx_size) { if (err && errlen) snprintf(err, errlen, "context exhausted"); return 1; }
+    if (!p36_session_reserve_kv(s, pos + 1u, pos)) { if (err && errlen) snprintf(err, errlen, "failed to grow KV cache"); return 1; }
+    return 0;
+}
+
+/* The bookkeeping of a submitted continuous step (op_mu held). */
+static void q4p_cont_mark(q4p_pool *Q, p36_session *s, int token, uint32_t pos, double t) {
     const uint32_t slot = (uint32_t)s->q4p_slot;
     Q->remote_len[slot] = pos + 1u;
     Q->cont_sess[slot] = s;
     Q->cont_tok[slot] = token;
     Q->cont_kind[slot] = Q4P_K_PLAIN;
-    Q->cont_t[slot] = q4p_now_ms();
+    Q->cont_t[slot] = t;
     Q->cont_n++;
-    rc = 0;
-out:
+}
+
+/* One continuous single-slot step (op_mu held, q4p_cont_check passed). 0 or 1. */
+static int q4p_submit_one(q4p_pool *Q, p36_session *s, int token, char *err, size_t errlen) {
+    const uint32_t pos = (uint32_t)s->checkpoint.len;
+    s->q4p_pref_valid = false;
+    if (!q4p_step(Q, s, &token, 1u, pos, true, true, true, NULL)) { if (err && errlen) snprintf(err, errlen, "continuous submit failed"); return 1; }
+    q4p_cont_mark(Q, s, token, pos, q4p_now_ms());
+    Q->n_single++;
+    return 0;
+}
+
+int p36_pool_decode_submit(p36_session *s, int token, char *err, size_t errlen) {
+    q4p_pool *Q = s ? q4p_of(s->engine) : NULL;
+    if (!Q) { if (err && errlen) snprintf(err, errlen, "continuous decode needs --qpool"); return 1; }
+    pthread_mutex_lock(&Q->op_mu);
+    int rc = q4p_cont_check(Q, s, err, errlen);
+    if (rc == 0) rc = q4p_submit_one(Q, s, token, err, errlen);
     pthread_mutex_unlock(&Q->op_mu);
     return rc;
+}
+
+/* ---- pool batch: N sessions per STEP ---- */
+
+static bool q4p_batch_ok(q4p_pool *Q) {
+    return Q->batch_on && Q->nw == 1 && qs_caps_batch(__atomic_load_n(&Q->caps, __ATOMIC_ACQUIRE));
+}
+
+/* Push a batch ring entry, then send the QS_STEP_BATCH frame in Q->m1 to the worker (one worker: the last stage). */
+static bool q4p_push_send_batch(q4p_pool *Q, const q4p_ent *tmpl, size_t frame_len) {
+    pthread_mutex_lock(&Q->mu);
+    while (Q->tail - Q->head >= Q4P_RING && !Q->broken) pthread_cond_wait(&Q->cv, &Q->mu);
+    if (Q->broken) { pthread_mutex_unlock(&Q->mu); return false; }
+    q4p_ent *en = &Q->ring[Q->tail % Q4P_RING];
+    memset(en, 0, offsetof(q4p_ent, toks));
+    en->slot = tmpl->bslot[0]; en->pos0 = tmpl->bpos[0]; en->n_tok = 1u; en->lflags = tmpl->lflags;
+    en->rk = (tmpl->lflags & QS_F_SAMPLE) ? Q4P_R_SAMPLE : Q4P_R_ACK;
+    en->nb = tmpl->nb; en->bseq = tmpl->bseq;
+    for (uint32_t k = 0; k < tmpl->nb; k++) { en->bslot[k] = tmpl->bslot[k]; en->bpos[k] = tmpl->bpos[k]; en->bsess[k] = tmpl->bsess[k]; }
+    en->st = Q4P_ST_LAST;
+    Q->tail++;
+    pthread_cond_broadcast(&Q->cv);
+    pthread_mutex_unlock(&Q->mu);
+    int r = q4p_send(Q, Q->fd[0], QS_STEP_BATCH, Q->m1, frame_len, q4p_dl_dec(Q), false);
+    if (r != 0) {
+        char why[200];
+        snprintf(why, sizeof(why), "%s batch send (seq %u, %u rows): %s", q4p_who(Q, 0), tmpl->bseq, tmpl->nb, p36_rpc_strerror(r));
+        if (r != P36_RPC_E_CANCELLED) q4p_set_broken(Q, why);
+        return false;
+    }
+    return true;
+}
+
+/* One group of n (2..QS_MAX_BATCH) continuous steps that passed q4p_cont_check, all armed (sample) or none: S1's layers
+ * [0, c1) in ONE batched forward, written into a QS_STEP_BATCH frame, sent as ONE ring entry. op_mu held.
+ * 0 = sent; 1 = S1 cannot batch these rows (nothing done: the caller sends them one by one); -1 = failed after the
+ * local forward started (the caller fails every row: their S1 state advanced together). */
+static int q4p_submit_group(q4p_pool *Q, p36_session **ss, const int *tokens, uint32_t n, bool sample) {
+    p36_engine *e = ss[0]->engine;
+    if (n < 2u || n > QS_MAX_BATCH || !p36_qwen4_batch_rows_supported(ss, (int)n, e, 0u, Q->cut[0])) return 1;
+    q4p_ent t;
+    memset(&t, 0, offsetof(q4p_ent, toks));
+    t.lflags = QS_F_PRIO | (sample ? QS_F_SAMPLE : QS_F_LOGITS);
+    t.nb = (uint8_t)n;
+    t.bseq = ++Q->bseq;
+    qs_bstep bh = { QS_BSTEP_MAGIC, n, t.lflags, t.bseq };
+    qs_brow rows[QS_MAX_BATCH];
+    const uint8_t *extras[QS_MAX_BATCH];
+    int32_t tk[QS_MAX_BATCH];
+    memset(rows, 0, sizeof(rows));
+    for (uint32_t r = 0; r < n; r++) {
+        p36_session *s = ss[r];
+        t.bslot[r] = (uint32_t)s->q4p_slot;
+        t.bpos[r] = (uint32_t)s->checkpoint.len;
+        t.bsess[r] = s;
+        rows[r].slot = t.bslot[r];
+        rows[r].pos0 = t.bpos[r];
+        rows[r].extra_len = sample ? s->q4p_extra_len : 0u;
+        extras[r] = sample ? s->q4p_extra : NULL;
+        tk[r] = (int32_t)tokens[r];
+    }
+    size_t off = qs_bstep_build(Q->m1, &bh, rows, extras, tk);
+    p36_rpc_boundary_hdr bd;
+    memset(&bd, 0, sizeof(bd));
+    bd.magic = P36_RPC_MAGIC;
+    bd.il = (uint16_t)Q->cut[0];
+    bd.pass = -1;
+    bd.n_rows = (uint8_t)n;
+    bd.n_tok = (uint16_t)n;
+    bd.dtype = P36_RPC_DTYPE_FP32;
+    const size_t rb = (size_t)n * QS_EMBD * sizeof(float);
+    if (off + sizeof(bd) + (size_t)n * sizeof(p36_rpc_row_desc) + rb > Q->m1_cap) return 1;
+    memcpy(Q->m1 + off, &bd, sizeof(bd)); off += sizeof(bd);
+    for (uint32_t r = 0; r < n; r++) {
+        const p36_rpc_row_desc rd = { r, t.bpos[r] };
+        memcpy(Q->m1 + off, &rd, sizeof(rd)); off += sizeof(rd);
+    }
+    for (uint32_t r = 0; r < n; r++) {
+        ss[r]->q4p_pref_valid = false;
+        ss[r]->mtp_draft_valid = false;
+        ss[r]->spec_bonus_valid = false;
+    }
+    if (!q4s_forward_batch(ss, tokens, n, 0u, Q->cut[0], NULL, (float *)(void *)(Q->m1 + off), false)) {
+        fprintf(stderr, "p36 qpool: batched local layers [0,%u) failed for %u rows\n", Q->cut[0], n);
+        return -1;
+    }
+    pthread_mutex_lock(&Q->mu);
+    for (uint32_t r = 0; r < n; r++) {   /* as q4p_step for each row (pos0 > 0: a decode never restarts a slot) */
+        p36_session *s = ss[r];
+        const uint32_t slot = t.bslot[r];
+        Q->mtp_end[slot] = qs_mtp_kv_advance(Q->mtp_end[slot], t.bpos[r], 1u, 0);
+        if (sample) {
+            qs_sample_req rq;
+            memcpy(&rq, s->q4p_extra, sizeof(rq));
+            s->q4p_armed = false;
+            s->q4p_res_valid = false;
+            if (rq.flags & QS_SF_BIAS_SET) { Q->bias_hash[slot] = s->q4p_bias_hash; Q->bias_known[slot] = true; }
+        }
+        Q->logits_pos[slot] = t.bpos[r] + 1u;
+    }
+    pthread_mutex_unlock(&Q->mu);
+    if (!q4p_push_send_batch(Q, &t, off + rb)) return -1;
+    const double now = q4p_now_ms();
+    for (uint32_t r = 0; r < n; r++) q4p_cont_mark(Q, ss[r], tokens[r], t.bpos[r], now);
+    Q->n_groups[n]++;
+    static long every = -1;   /* P36_QPOOL_BATCH_STATS_EVERY: a stats line every N groups (default 64) */
+    if (every < 0) { const char *ev = getenv("P36_QPOOL_BATCH_STATS_EVERY"); every = ev && atol(ev) > 0 ? atol(ev) : 64L; }
+    const uint64_t ng = Q->n_groups[2] + Q->n_groups[3] + Q->n_groups[4];
+    if (ng % (uint64_t)every == 0u)
+        fprintf(stderr, "p36 qpool: batch stats: singles=%llu groups rows2=%llu rows3=%llu rows4=%llu\n",
+                (unsigned long long)Q->n_single, (unsigned long long)Q->n_groups[2], (unsigned long long)Q->n_groups[3],
+                (unsigned long long)Q->n_groups[4]);
+    return 0;
+}
+
+/* Rows of continuous steps in flight (sessions; op_mu held). */
+static uint32_t q4p_cont_rows(q4p_pool *Q) { return Q->cont_n - Q->park_n; }
+
+int p36_pool_decode_submit_many(p36_engine *e, p36_session **ss, const int *tokens, int n, int *rc, char *errs, size_t errlen) {
+    q4p_pool *Q = q4p_of(e);
+    int ok = 0;
+    for (int i = 0; i < n; i++) { rc[i] = 1; if (errs && errlen) errs[(size_t)i * errlen] = 0; }
+    if (!Q) {
+        for (int i = 0; i < n; i++) if (errs && errlen) snprintf(errs + (size_t)i * errlen, errlen, "continuous decode needs --qpool");
+        return 0;
+    }
+#define Q4P_ERR(i) (errs && errlen ? errs + (size_t)(i) * errlen : NULL)
+    pthread_mutex_lock(&Q->op_mu);
+    /* every row's checks and KV reserve first; batchable rows go into one list per head kind */
+    int lst[2][64], nl[2] = {0, 0}, single[64], ns = 0;
+    for (int i = 0; i < n && i < 64; i++) {
+        p36_session *s = ss[i];
+        if (!s || q4p_of(s->engine) != Q) { if (Q4P_ERR(i)) snprintf(Q4P_ERR(i), errlen, "not a session of this pool"); continue; }
+        if (q4p_cont_check(Q, s, Q4P_ERR(i), errlen) != 0) continue;
+        /* a JSON-mode sample (QS_SF_JSON) runs as a single STEP: QS_STEP_BATCH carries no JSON state */
+        const bool batchable = q4p_batch_ok(Q) && !s->q4p_mtp && Q->mtp_fill != 2 && !(s->q4p_armed && s->q4p_json);
+        if (!batchable) { single[ns++] = i; continue; }
+        const int k = s->q4p_armed ? 1 : 0;
+        lst[k][nl[k]++] = i;
+    }
+    const uint32_t g = q4p_batch_ok(Q) ? qs_batch_group((uint32_t)(nl[0] + nl[1]) + q4p_cont_rows(Q), Q->batch_split, Q->batch_max) : 1u;
+    for (int k = 0; k < 2; k++) {
+        for (int at = 0; at < nl[k];) {
+            const int m = nl[k] - at < (int)g ? nl[k] - at : (int)g;
+            if (m >= 2) {
+                p36_session *gs[QS_MAX_BATCH];
+                int gt[QS_MAX_BATCH];
+                for (int j = 0; j < m; j++) { gs[j] = ss[lst[k][at + j]]; gt[j] = tokens[lst[k][at + j]]; }
+                const int gr = q4p_submit_group(Q, gs, gt, (uint32_t)m, k == 1);
+                if (gr == 0) { for (int j = 0; j < m; j++) rc[lst[k][at + j]] = 0; ok += m; at += m; continue; }
+                if (gr < 0) {
+                    for (int j = 0; j < m; j++) if (Q4P_ERR(lst[k][at + j])) snprintf(Q4P_ERR(lst[k][at + j]), errlen, "batched submit failed");
+                    at += m;
+                    continue;
+                }
+            }
+            for (int j = 0; j < m; j++) single[ns++] = lst[k][at + j];   /* a group of 1, or S1 cannot batch them */
+            at += m;
+        }
+    }
+    for (int j = 0; j < ns; j++) {
+        const int i = single[j];
+        rc[i] = q4p_submit_one(Q, ss[i], tokens[i], Q4P_ERR(i), errlen);
+        if (rc[i] == 0) ok++;
+    }
+#undef Q4P_ERR
+    pthread_mutex_unlock(&Q->op_mu);
+    return ok;
+}
+
+/* Largest group the pool may form now (1 = batching off). */
+int p36_pool_batch_rows(p36_engine *e) {
+    q4p_pool *Q = q4p_of(e);
+    return Q && q4p_batch_ok(Q) ? (int)Q->batch_max : 1;
+}
+
+/* 1 when the server should hold `pending` posted plain steps a little longer: the group size for them plus the rows in
+ * flight is larger than pending, and a continuous entry with fewer rows than that is in flight (its sessions will post
+ * soon and can join). Full groups in flight (np3: {2} + the odd one) never make it wait. */
+int p36_pool_batch_want(p36_engine *e, int pending) {
+    q4p_pool *Q = q4p_of(e);
+    if (!Q || pending < 1 || !q4p_batch_ok(Q)) return 0;
+    pthread_mutex_lock(&Q->op_mu);
+    const uint32_t g = qs_batch_group((uint32_t)pending + q4p_cont_rows(Q), Q->batch_split, Q->batch_max);
+    int want = 0;
+    if ((uint32_t)pending < g) {
+        pthread_mutex_lock(&Q->mu);
+        for (uint32_t i = Q->head; i != Q->tail && !want; i++) {
+            const q4p_ent *x = &Q->ring[i % Q4P_RING];
+            if (x->st == Q4P_ST_DONE || x->rk == Q4P_R_SPEC) continue;   /* MTP cycles never join a group */
+            const uint32_t rows = x->nb ? x->nb : (x->sess ? 1u : 0u);
+            if (rows && rows < g) want = 1;
+        }
+        pthread_mutex_unlock(&Q->mu);
+    }
+    pthread_mutex_unlock(&Q->op_mu);
+    return want;
 }
 
 /* 1 = *out is the session whose step came back (call p36_pool_decode_finish next), 0 = nothing within timeout_ms,
@@ -1527,6 +1840,9 @@ int p36_pool_decode_wait_next(p36_engine *e, int timeout_ms, p36_session **out) 
                 const q4p_ent *x = &Q->ring[i % Q4P_RING];
                 if (x->st != Q4P_ST_DONE && x->sess && Q->cont_sess[x->slot] == x->sess && (oldest == 0.0 || Q->cont_t[x->slot] < oldest))
                     oldest = Q->cont_t[x->slot];
+                if (x->st != Q4P_ST_DONE && x->nb && Q->cont_sess[x->bslot[0]] == x->bsess[0] &&
+                    (oldest == 0.0 || Q->cont_t[x->bslot[0]] < oldest))   /* pool batch: its first row's submit time */
+                    oldest = Q->cont_t[x->bslot[0]];
             }
             pthread_mutex_unlock(&Q->mu);
             if (oldest > 0.0 && q4p_now_ms() - oldest > (double)q4p_dl_dec(Q)) { q4p_set_broken(Q, "last-stage decode reply deadline"); goto broken; }
@@ -1772,9 +2088,27 @@ static int q4p_build_extra(q4p_pool *Q, p36_session *s, const p36_remote_sample 
         }
         s->q4p_bias_hash = hsh;
     }
+    s->q4p_json = false;
+    if (rq->json) {   /* response_format: the validator state before this token follows the bias block */
+        if (!qs_caps_json(__atomic_load_n(&Q->caps, __ATOMIC_ACQUIRE))) {
+            if (err && errlen) snprintf(err, errlen, "response_format needs a last-stage worker that serves JSON mode (QS_CAP_JSON)");
+            return -1;
+        }
+        r.flags |= QS_SF_JSON;
+        qs_json_wire jw;
+        qs_json_pack(&jw, &rq->json_st, 0);
+        memcpy(s->q4p_extra + len, &jw, sizeof(jw));
+        len += (uint32_t)sizeof(jw);
+        s->q4p_json = true;
+    }
     memcpy(s->q4p_extra, &r, sizeof(r));
     s->q4p_extra_len = len;
     return 0;
+}
+
+bool p36_pool_json_supported(p36_engine *e) {
+    q4p_pool *Q = q4p_of(e);
+    return Q && qs_caps_json(__atomic_load_n(&Q->caps, __ATOMIC_ACQUIRE));
 }
 
 int p36_pool_sample_arm(p36_session *s, const p36_remote_sample *rq, char *err, size_t errlen) {
@@ -1793,7 +2127,12 @@ int p36_pool_sample_take(p36_session *s, p36_remote_sample_result *out) {
     if (!Q || !out) return -1;
     pthread_mutex_lock(&Q->mu);   /* the pump writes the result under mu */
     const bool ok = s->q4p_res_valid;
-    if (ok) { out->token = s->q4p_res_token; out->close_rank = s->q4p_res_rank; out->rng_after = s->q4p_res_rng; s->q4p_res_valid = false; }
+    if (ok) {
+        out->token = s->q4p_res_token; out->close_rank = s->q4p_res_rank; out->rng_after = s->q4p_res_rng; s->q4p_res_valid = false;
+        out->json_ok = s->q4p_res_json_ok; out->json_how = s->q4p_res_how;
+        if (s->q4p_res_json_ok) out->json_st = s->q4p_res_json; else p36_json_init(&out->json_st);
+        s->q4p_res_json_ok = false;
+    }
     s->q4p_armed = false;   /* an armed request that no step took (the eval failed before sending) is dropped */
     pthread_mutex_unlock(&Q->mu);
     return ok ? 0 : -1;
@@ -1867,6 +2206,10 @@ static int q4p_spec_refusal(q4p_pool *Q, char *err, size_t errlen) {
 /* s->q4p_extra = sample request (+ bias) + qs_spec_req {budget}. */
 static int q4p_spec_extra(q4p_pool *Q, p36_session *s, const p36_remote_sample *rq, uint32_t budget, int forced,
                           char *err, size_t errlen) {
+    if (rq && rq->json) {   /* JSON mode never speculates (the single-node path skips spec under json_mode too) */
+        if (err && errlen) snprintf(err, errlen, "pooled MTP is refused for a response_format request");
+        return -1;
+    }
     if (q4p_build_extra(Q, s, rq, err, errlen) != 0) return -1;
     const qs_spec_req sq = { budget, 0u, forced >= 0 ? QS_SQ_TOKEN : 0u, forced >= 0 ? (uint32_t)forced : 0u };
     memcpy(s->q4p_extra + s->q4p_extra_len, &sq, sizeof(sq));
@@ -2083,10 +2426,18 @@ bool p36_pool_decode_supported(p36_engine *e) { (void)e; return false; }
 int p36_pool_decode_submit(p36_session *s, int token, char *err, size_t errlen) {
     (void)s; (void)token; if (err && errlen) snprintf(err, errlen, "no GPU"); return 1;
 }
+int p36_pool_decode_submit_many(p36_engine *e, p36_session **ss, const int *tokens, int n, int *rc, char *errs, size_t errlen) {
+    (void)e; (void)ss; (void)tokens;
+    for (int i = 0; i < n; i++) { rc[i] = 1; if (errs && errlen) snprintf(errs + (size_t)i * errlen, errlen, "no GPU"); }
+    return 0;
+}
+int p36_pool_batch_rows(p36_engine *e) { (void)e; return 1; }
+int p36_pool_batch_want(p36_engine *e, int pending) { (void)e; (void)pending; return 0; }
 int p36_pool_decode_wait_next(p36_engine *e, int timeout_ms, p36_session **out) { (void)e; (void)timeout_ms; if (out) *out = NULL; return -1; }
 int p36_pool_decode_finish(p36_session *s, char *err, size_t errlen) { (void)s; if (err && errlen) snprintf(err, errlen, "no GPU"); return 1; }
 int p36_pool_prefill_settle(p36_engine *e) { (void)e; return 0; }
 bool p36_pool_head_remote(p36_engine *e) { (void)e; return false; }
+bool p36_pool_json_supported(p36_engine *e) { (void)e; return false; }
 int p36_pool_sample_arm(p36_session *s, const p36_remote_sample *rq, char *err, size_t errlen) {
     (void)s; (void)rq; if (err && errlen) snprintf(err, errlen, "no GPU"); return -1;
 }
