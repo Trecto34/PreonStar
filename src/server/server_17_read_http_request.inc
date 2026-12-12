@@ -1011,6 +1011,7 @@ typedef struct {
     int mixed_prefill_quantum;
     bool enable_metrics;
     bool enable_slots;
+    const char *qpool_mtp_load;   /* --qpool-mtp-load TABLE|default|fixed (NULL = fixed) */
 } server_config;
 
 static int parse_int_arg(const char *s, const char *opt) {
@@ -1158,6 +1159,15 @@ static void usage(FILE *fp) {
         "      Whether a request without an \"mtp\" field runs MTP on the last stage. Default: off\n"
         "  --qpool-mtp-fill request|always\n"
         "      Fill the MTP KV only for MTP-on requests (default) or for every row (no holes, prefill pays for it).\n"
+        "  --qpool-mtp-load TABLE|default|strong|weak|fixed\n"
+        "      MTP by load: an MTP-on request drafts k tokens per step, k chosen from the number of active decode\n"
+        "      streams. TABLE = N:V[,N:V...], N = streams (first 1, increasing; the last holds for every larger count),\n"
+        "      V = d (the worker's depth) or 0..16 (0 = plain steps, batchable; the MTP KV stays filled).\n"
+        "      default = strong = " P36_MTP_LOAD_DEFAULT " (MTP at every load: a strong MTP head such as stock BCQ v3.0,\n"
+        "      which beats batching even at 4 streams). weak = " P36_MTP_LOAD_WEAK " (an nf4b-class head: MTP at 1\n"
+        "      stream, batched plain steps from 2). The model files carry no hint, so pick weak by hand for such a\n"
+        "      model. Acts only when the last stage has an MTP head. fixed = a request is MTP or not for its whole\n"
+        "      life. Default: fixed\n"
         "  --parity\n"
         "      Pool parity mode: FP32 hop only, the last stage can return logits rows. Needs --qpool.\n"
         "  -ctk, --cache-type-k TYPE\n"

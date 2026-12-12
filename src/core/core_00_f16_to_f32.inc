@@ -936,11 +936,17 @@ struct p36_session {
     bool q4p_armed;             /* p36_pool_sample_arm: the next head step also samples */
     bool q4p_res_valid;         /* a remote sample result is waiting for p36_pool_sample_take */
     bool q4p_mtp;               /* p36_pool_session_set_mtp: this request runs MTP (pooled) */
+    uint32_t q4p_draft_cap;     /* p36_pool_session_set_draft_cap: qs_spec_req.draft_cap, 0 = the worker's own */
     int q4p_res_token, q4p_res_rank;
     uint64_t q4p_res_rng;
     uint8_t *q4p_extra;         /* qs_sample_req + bias pairs for the last stage */
     uint32_t q4p_extra_len;
     uint64_t q4p_bias_hash;
+    /* Card #280: the last stage's MTP KV watermark carried through WP7 (core_qwen4_stage_snap.inc). The owner of the
+     * watermark (the p36-stage worker) sets q4_mtp_end before a SNAPSHOT or SAVE and reads it after a ROLLBACK or LOAD
+     * (p36_qwen4_stage_set_mtp_end / _mtp_end). q4_mtp_cov: MTP KV rows [0, cov) restored by the KV parts loaded so far. */
+    uint32_t q4_mtp_end;
+    uint32_t q4_mtp_cov;
 };
 
 /* Qwen4 BCQ pool coordinator entry points used by the engine, the session and the forward (core_qwen4_pool.inc). */
@@ -1068,6 +1074,7 @@ typedef struct {
     uint64_t bytes;
     uint64_t tok_hash;     /* FNV-1a of checkpoint[0..pos) */
     uint32_t pos, lo, hi, gen;
+    uint32_t mtp_end;      /* card #280: the session's MTP KV watermark at the snapshot (<= pos) */
     uint64_t mark_seq;     /* p36_session_mark: write order, so the oldest of the two marks is replaced */
     bool valid;
     bool logits_valid;

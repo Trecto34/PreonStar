@@ -46,8 +46,10 @@
 #define QS_SPEC_COMMIT 43u   /* qs_spec_ctl (n = commit_n) -> RESULT int32: 0, or -errno (-EIO: replay the accepted rows) */
 #define QS_SPEC_REWIND 44u   /* qs_spec_ctl (n = keep_n)   -> RESULT int32: 0, or -errno */
 #define QS_SPEC_ABORT 45u    /* qs_spec_ctl (n = 0): drop a pending verify (p36_qwen4_stage_abort_verify) -> RESULT int32 */
-/* 46: RESERVED for a future batched decode step (one STEP for 2-4 sessions). Not served: not in qs_msg_id_known, so a
- * worker answers an ERROR frame (unknown id) and stops. The coordinator sends it only to a worker that announced it. */
+/* Pool batch: one decode token for each of 2..QS_MAX_BATCH slots in ONE stage forward.
+ * qs_bstep + n_rows x qs_brow + per-row extras + n_rows tokens + an n_rows decode boundary -> RESULT qs_bstep echo +
+ * the rows + body (qs_breply_body_len). Sent only to a worker whose CREATE reply carried QS_CAP_BATCH. */
+#define QS_STEP_BATCH 46u
 
 /* ---- STEP flags ---- */
 #define QS_F_NEED_HIDDEN 1u      /* non-last worker: reply body = the outgoing boundary message */
@@ -71,8 +73,6 @@ typedef struct { uint32_t slot, ctx; } qs_create;
 /* config_hash = p36_qwen4_stage_config_hash of the slot's new session. The coordinator
  * compares it with the hash of its own slot session and refuses the slot on a difference. 0 = not a Qwen4 session. */
 typedef struct { int32_t status; uint32_t pad; uint64_t config_hash; } qs_create_res;
-/* qs_create_res.pad capability bit 1 (value 2): RESERVED for a future batched decode step (2-4 sessions per STEP).
- * A worker sends it as 0. */
 /* qs_create_res.pad carries the worker's capabilities (it was always 0 before, so an older worker reads as "no
  * capability"): bit 0 QS_CAP_MTP = this last stage holds an MTP head and serves QS_F_DRAFT; bits 8..15 = its
  * mtp_draft_tokens. Layout unchanged. */
@@ -83,7 +83,44 @@ static inline uint32_t qs_caps_make(int mtp, int mtp_draft_tokens) {
 }
 static inline int qs_caps_mtp(uint32_t caps) { return (caps & QS_CAP_MTP) != 0u && ((caps >> 8) & 0xffu) > 1u; }
 static inline int qs_caps_mtp_draft(uint32_t caps) { return (int)((caps >> 8) & 0xffu); }
+/* Pool batch: bit 1 = this worker serves QS_STEP_BATCH (rows run through the Qwen4 batched rows driver).
+ * An older worker sends 0 and gets one STEP per session. */
+#define QS_CAP_BATCH 2u
+static inline int qs_caps_batch(uint32_t caps) { return (caps & QS_CAP_BATCH) != 0u; }
+/* The bit a worker advertises. It means "batches WILL run as one forward": a worker whose sessions are MTP-enabled (last
+ * stage with an MTP head) would run every row serially (the rows driver refuses mtp_enabled), so it does not set it;
+ * disabled = P36_QSTAGE_BATCH=0. */
+static inline uint32_t qs_caps_batch_bit(int mtp_sessions, int disabled) {
+    return (mtp_sessions || disabled) ? 0u : QS_CAP_BATCH;
+}
+/* MTP by load (rebase/mtp_by_load/DESIGN.md, PROPOSED, needs Enki's sign-off): bit 2 QS_CAP_BATCH_MTP = this last stage
+ * holds an MTP head AND runs a QS_STEP_BATCH whose rows carry QS_BR_MTP_FILL as one forward plus a per-row MTP fill
+ * (the single-session fill call of a 1-row STEP). Such a worker also sets QS_CAP_BATCH: the bit means "batches run as
+ * one forward" again, now true for MTP workers. batch_mtp_disabled = P36_QSTAGE_BATCH_MTP=0: the old rule. */
+#define QS_CAP_BATCH_MTP 4u
+static inline int qs_caps_batch_mtp(uint32_t caps) { return qs_caps_batch(caps) && (caps & QS_CAP_BATCH_MTP) != 0u; }
+static inline uint32_t qs_caps_batch_bits(int mtp_sessions, int disabled, int batch_mtp_disabled) {
+    if (disabled) return 0u;
+    if (!mtp_sessions) return QS_CAP_BATCH;
+    return batch_mtp_disabled ? 0u : (QS_CAP_BATCH | QS_CAP_BATCH_MTP);
+}
+/* May a plain continuous row go into a QS_STEP_BATCH? fill = the row fills the MTP KV on the last stage. */
+static inline int qs_batch_row_ok(uint32_t caps, int fill) { return fill ? qs_caps_batch_mtp(caps) : qs_caps_batch(caps); }
 typedef struct { uint32_t slot, pos0, n_tok, flags; } qs_step;
+/* QS_STEP_BATCH header and row. magic tells a batch reply from a STEP reply (a STEP echo starts with its slot, which is
+ * < QS_MAX_SLOTS). seq: chosen by the coordinator, echoed, matches the reply to its ring entry. extra_len: bytes of this
+ * row's qs_sample_req (+ bias pairs) in the extras block, 0 without QS_F_SAMPLE. */
+#define QS_BSTEP_MAGIC 0x31425351u   /* "QSB1" */
+#define QS_MAX_BATCH 4u              /* == P36_RPC_MAX_ROWS: rows of one decode boundary */
+typedef struct { uint32_t magic, n_rows, flags, seq; } qs_bstep;
+typedef struct { uint32_t slot, pos0, extra_len, rflags; } qs_brow;
+/* qs_brow.rflags (was the reserved pad, which had to be 0): per-row flags. MTP by load (PROPOSED): bit 0
+ * QS_BR_MTP_FILL = last stage only, fill this row's MTP KV (as QS_F_MTP_FILL on a 1-row STEP); only to a worker with
+ * QS_CAP_BATCH_MTP. Every other bit is reserved and must be 0 (QS_PE_BATCH). */
+#define QS_BR_MTP_FILL 1u
+#define QS_BR_KNOWN QS_BR_MTP_FILL
+/* Does the last stage fill this row? (--mtp-fill always fills every row, as for a STEP.) */
+static inline int qs_brow_fill(uint32_t rflags, int fill_always) { return fill_always || (rflags & QS_BR_MTP_FILL) != 0u; }
 /* commit: n = commit_n; rewind: n = keep_n. start = position of the verify's first row (the session position before
  * the verify). verify_n = rows of that verify. The worker keeps the verify tokens from the STEP, none travel here. */
 typedef struct { uint32_t slot, start, verify_n, n; } qs_spec_ctl;
@@ -95,8 +132,10 @@ typedef struct { uint32_t slot, snap_id, pos, pad; } qs_snap;
 typedef struct { uint32_t slot, rows; uint64_t key; } qs_save;
 typedef struct { int32_t status; uint32_t pad; uint64_t bytes; } qs_save_res;
 typedef struct { uint32_t slot, n_tok; uint64_t key; } qs_load;
-/* logits = 1: the record held the last stage's logits for position rows (a sample-only STEP at rows is served). */
-typedef struct { int32_t status; uint32_t rows, logits, pad; } qs_load_res;
+/* logits = 1: the record held the last stage's logits for position rows (a sample-only STEP at rows is served).
+ * mtp_end (card #280, PROPOSED, was pad = 0): the last stage's MTP KV watermark after the load (version 2 record), <= rows.
+ * 0 = a hole: a version 1 record, a stage without MTP, or a worker from before card #280 (which sends 0 here). */
+typedef struct { int32_t status; uint32_t rows, logits, mtp_end; } qs_load_res;
 /* Record file name of a stage (worker side). */
 static inline int qs_ckpt_name(char *out, size_t cap, const char *dir, uint64_t key, uint32_t lo, uint32_t hi) {
     return snprintf(out, cap, "%s/q4p-%016llx-%u-%u.q4sc", dir, (unsigned long long)key, lo, hi);
@@ -107,7 +146,7 @@ static inline int qs_msg_id_known(uint32_t id) {
     switch (id) {
     case QS_HELLO_EXT: case QS_CREATE: case QS_STEP: case QS_FREE: case QS_SNAPSHOT: case QS_ROLLBACK:
     case QS_SAVE_STAGE: case QS_LOAD_STAGE: case QS_VENC: case QS_VENC_CAP: case QS_SPEC_COMMIT: case QS_SPEC_REWIND:
-    case QS_SPEC_ABORT:
+    case QS_SPEC_ABORT: case QS_STEP_BATCH:
         return 1;
     default:
         return 0;
@@ -116,7 +155,7 @@ static inline int qs_msg_id_known(uint32_t id) {
 /* 1 for an id this worker serves, 0 for a reserved or unknown one (refused with an ERROR frame). */
 static inline int qs_msg_id_served(uint32_t id) {
     return id == QS_HELLO_EXT || id == QS_CREATE || id == QS_STEP || id == QS_FREE || id == QS_SPEC_COMMIT || id == QS_SPEC_REWIND ||
-           id == QS_SPEC_ABORT ||
+           id == QS_SPEC_ABORT || id == QS_STEP_BATCH ||
            id == QS_SNAPSHOT || id == QS_ROLLBACK || id == QS_SAVE_STAGE || id == QS_LOAD_STAGE;
 }
 _Static_assert((QS_F_NEED_HIDDEN | QS_F_VERIFY | QS_F_HIDDEN_F16 | QS_F_PRIO | QS_F_SAMPLE | QS_F_LOGITS | QS_F_POS3 |
@@ -124,6 +163,8 @@ _Static_assert((QS_F_NEED_HIDDEN | QS_F_VERIFY | QS_F_HIDDEN_F16 | QS_F_PRIO | Q
                (QS_F_NEED_HIDDEN + QS_F_VERIFY + QS_F_HIDDEN_F16 + QS_F_PRIO + QS_F_SAMPLE + QS_F_LOGITS + QS_F_POS3 +
                 QS_F_DRAFT + QS_F_MTP_FILL + QS_F_LOGITS_OUT + QS_F_TOP2), "qs step flags share a bit");
 _Static_assert(sizeof(qs_step) == 16 && sizeof(qs_spec_ctl) == 16 && sizeof(qs_create_res) == 16 && sizeof(qs_hello_ext_res) == 8, "fixed wire sizes");
+_Static_assert(sizeof(qs_bstep) == 16 && sizeof(qs_brow) == 16 && QS_MAX_BATCH == P36_RPC_MAX_ROWS, "fixed batch wire sizes");
+_Static_assert(QS_BSTEP_MAGIC >= QS_MAX_SLOTS, "a batch echo must not read as a STEP slot");
 _Static_assert(sizeof(qs_snap) == 16 && sizeof(qs_save) == 16 && sizeof(qs_save_res) == 16 && sizeof(qs_load) == 16 &&
                sizeof(qs_load_res) == 16, "fixed snapshot wire sizes");
 
@@ -314,5 +355,12 @@ static inline uint32_t qs_mtp_kv_rewind(uint32_t end, uint32_t start_pos, uint32
 }
 /* A speculative cycle may start at pos only when the MTP KV is complete up to it. */
 static inline int qs_mtp_kv_ready(uint32_t end, uint32_t pos) { return end == pos; }
+/* Card #280. WP7 ROLLBACK to a snapshot at pos taken with watermark snap_end (<= pos): the snapshot's watermark, unless
+ * the live one was cut below it since (a rollback to a lower snapshot, after which a draft may have written MTP KV rows
+ * under snap_end): then the hole stays at the live value. Coordinator mirror and worker use the same rule. */
+static inline uint32_t qs_mtp_kv_after_rollback(uint32_t live_end, uint32_t snap_end, uint32_t pos) {
+    uint32_t e = snap_end < pos ? snap_end : pos;
+    return live_end < e ? live_end : e;
+}
 
 #endif

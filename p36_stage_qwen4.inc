@@ -11,6 +11,9 @@
  *       (Snapshots: frames 37..40 snapshot / roll back / save / load the slot session, core_qwen4_stage_snap.inc; SAVE and
  *       LOAD need --ckpt-dir, records q4p-<key>-<lo>-<hi>.q4sc, --ckpt-max-gb removes the oldest.)
  *       serves layers [LO,HI) of every slot. HI == 40: the last stage (logits, top2, sampling on this process).
+ *       (Pool batch: frame 46 QS_STEP_BATCH runs 2..4 slots in one stage forward, CREATE
+ *       reports QS_CAP_BATCH unless P36_QSTAGE_BATCH=0; P36_QSTAGE_DUMP_DIR writes every logits row per request for the
+ *       parity gate; P36_QSTAGE_BATCH_STATS_EVERY sets the "batch stats" line interval.)
  *   coordinator: p36-stage --qwen4 --role coordinator --connect IP PORT -m BCQ_DIR --cut C --corpus FILE [--depth 1500]
  *                [--steps 32] [--ctx 4096] [--prefill-chunk N] [--no-spec] [--dump PREFIX]
  *                [--kill-at-step K --kill-cmd CMD] [--recover-budget-s S] [--step-deadline-ms MS]
@@ -99,7 +102,49 @@ typedef struct {
     p36_stage_spec *spec;               /* the drafted cycle held between a DRAFT reply and its verify STEP */
     bool nd_pending;                    /* the last draft was gated at nd_pos: the "no-draft" record is due when */
     uint32_t nd_pos;                    /*        the plain step for nd_pos arrives (P36_MTP_TIMING) */
+    FILE *dump;                         /* pool batch gate: P36_QSTAGE_DUMP_DIR, this slot's request's logits rows */
 } q4w_slot;
+
+/* ---- pool batch gate: P36_QSTAGE_DUMP_DIR=DIR (last stage, debug only) ----
+ * Every logits row the last stage computes for a slot (the final prefill row, each decode row; not verify, not TOP2) is
+ * appended, after the step's sampling, to DIR/k<key>-<seq>.f32. key = FNV-1a of the slot's first prompt chunk (the STEP
+ * at position 0), seq = the first free number for that key in this directory. So the same prompt run alone and then in a
+ * batch writes k<key>-0.f32 and k<key>-1.f32, and cmp decides bitwise parity per request. */
+static const char *q4w_dump_dir(void) {
+    static int init;
+    static const char *d;
+    if (!init) { init = 1; d = getenv("P36_QSTAGE_DUMP_DIR"); if (d && !d[0]) d = NULL; }
+    return d;
+}
+
+static void q4w_dump_open(q4w_slot *sl, const int32_t *tok, uint32_t n) {
+    const char *dir = q4w_dump_dir();
+    if (sl->dump) { fclose(sl->dump); sl->dump = NULL; }
+    if (!dir || !n) return;
+    uint64_t h = 1469598103934665603ull;
+    const uint8_t *p = (const uint8_t *)tok;
+    for (size_t i = 0; i < (size_t)n * 4u; i++) { h ^= p[i]; h *= 1099511628211ull; }
+    char path[700];
+    for (int seq = 0; seq < 10000; seq++) {
+        snprintf(path, sizeof(path), "%s/k%016llx-%d.f32", dir, (unsigned long long)h, seq);
+        struct stat st;
+        if (stat(path, &st) == 0) continue;
+        sl->dump = fopen(path, "wb");
+        if (!sl->dump) fprintf(stderr, "worker: P36_QSTAGE_DUMP_DIR: cannot create %s\n", path);
+        return;
+    }
+}
+
+static void q4w_dump_row(q4w_slot *sl) {
+    if (!sl->dump) return;
+    int nv = 0;
+    const float *lg = p36_session_logits(sl->s, &nv);
+    if (!lg || nv <= 0 || fwrite(lg, sizeof(float), (size_t)nv, sl->dump) != (size_t)nv) {
+        fprintf(stderr, "worker: P36_QSTAGE_DUMP_DIR: logits row not written\n");
+        return;
+    }
+    fflush(sl->dump);
+}
 
 typedef struct {
     int fd;
@@ -140,6 +185,7 @@ static void *q4w_reader(void *arg) {
 }
 
 static void q4w_free_slot(q4w_slot *sl) {
+    if (sl->dump) fclose(sl->dump);
     if (sl->spec) p36_qwen4_stage_spec_free(sl->s, sl->spec);   /* before the session: it cleans the session's penalty map */
     if (sl->s) p36_session_free(sl->s);
     free(sl->toks); free(sl->bias_ids); free(sl->bias_vals);
@@ -215,7 +261,21 @@ typedef struct {
     uint8_t *out;          /* reply: qs_step echo + body */
     size_t out_cap;
     float *lg;             /* QS_MAX_VERIFY x n_vocab */
+    uint64_t n_dec1;       /* pool batch counters: single-slot decode STEPs, QS_STEP_BATCH frames by rows */
+    uint64_t n_batch[QS_MAX_BATCH + 1u];
+    uint64_t n_batch_fill;  /* MTP by load: batch rows that carried QS_BR_MTP_FILL (or --mtp-fill always) */
 } q4w_t;
+
+/* "worker: batch stats ..." every P36_QSTAGE_BATCH_STATS_EVERY (64) batch frames and at FREE (the gate reads the last line). */
+static void q4w_batch_stats(const q4w_t *W, const char *when) {
+    uint64_t fwd[P36_QWEN4_BATCH_HIST] = {0}, serial = 0;
+    p36_qwen4_stage_batch_stats(fwd, P36_QWEN4_BATCH_HIST, &serial);
+    fprintf(stderr, "worker: batch stats (%s): decode_steps=%llu batch_frames rows2=%llu rows3=%llu rows4=%llu "
+                    "batched_forwards rows2=%llu rows3=%llu rows4=%llu serial_fallbacks=%llu mtp_fill_rows=%llu\n", when,
+            (unsigned long long)W->n_dec1, (unsigned long long)W->n_batch[2], (unsigned long long)W->n_batch[3],
+            (unsigned long long)W->n_batch[4], (unsigned long long)fwd[2], (unsigned long long)fwd[3],
+            (unsigned long long)fwd[4], (unsigned long long)serial, (unsigned long long)W->n_batch_fill);
+}
 
 static int q4w_reply_int(int fd, int32_t v) { return rpc_send(fd, P36_RPC_MSG_RESULT, &v, sizeof(v), NULL); }
 
@@ -297,6 +357,12 @@ static int q4w_spec_step(q4w_t *W, int fd, q4w_slot *sl, const qs_step_view *v, 
     uint64_t rng = 0;
     p36_spec_params sp;
     if (!sl->spec || !fill) { worker_err(fd, "STEP refused", "a spec cycle needs a drafted cycle and QS_F_MTP_FILL"); return 1; }
+    /* MTP by load (Enki condition): never verify drafts over an MTP KV with a gap (a batched row without the fill bit
+     * leaves mtp_kv_end < position). The held-cycle rule below already implies it; this does not rely on it. */
+    if (!qs_mtp_kv_ready(sl->mtp_kv_end, h.pos0)) {
+        worker_err(fd, "STEP refused", "spec cycle over an MTP KV gap (mtp_kv_end < position): no draft or verify from a hole");
+        return 1;
+    }
     if (q4w_spec_params(sl, &v->req, &bias, &rng, &sp) != 0) { worker_err(fd, "STEP", "penalty history out of range"); return 1; }
     if (p36_qwen4_stage_mtp_fill(sl->s, 1) < 0) { worker_err(fd, "STEP", "cannot switch the MTP fill"); return 1; }
     uint32_t commit = 0;
@@ -355,6 +421,13 @@ static int q4w_step(q4w_t *W, int fd, const uint8_t *buf, size_t len) {
         worker_err(fd, "STEP refused", err);
         return 1;
     }
+    if (W->last && h.n_tok && h.pos0 == 0u && q4w_dump_dir()) {   /* pool batch gate: a new request in this slot */
+        int32_t t0[256];
+        const uint32_t nk = h.n_tok < 256u ? h.n_tok : 256u;
+        memcpy(t0, v.toks, (size_t)nk * 4u);
+        q4w_dump_open(sl, t0, nk);
+    }
+    if (h.n_tok == 1u && !v.prefill) W->n_dec1++;
     if ((h.flags & QS_F_SAMPLE) && (v.req.flags & QS_SF_BIAS_SET) && q4w_store_bias(sl, &v) != 0) {
         worker_err(fd, "STEP", "bias allocation failed");
         return 1;
@@ -454,8 +527,109 @@ static int q4w_step(q4w_t *W, int fd, const uint8_t *buf, size_t len) {
         memcpy(body, &ack, sizeof(ack));
         blen = sizeof(ack);
     }
+    if (sl->dump && h.n_tok && !verify && (h.flags & (QS_F_SAMPLE | QS_F_LOGITS | QS_F_LOGITS_OUT))) q4w_dump_row(sl);
     memcpy(W->out, &h, sizeof(h));
     return rpc_send(fd, P36_RPC_MSG_RESULT, W->out, sizeof(h) + blen, NULL) != 0;
+}
+
+/* Pool batch (QS_STEP_BATCH): 2..4 slots, one decode token each, ONE stage forward
+ * (p36_qwen4_stage_run_f with n_rows sessions takes the Qwen4 batched rows driver). Per row afterwards exactly what q4w_step
+ * does for a plain 1-row decode STEP, in row order. 0 = go on, 1 = stop. */
+static int q4w_step_batch(q4w_t *W, int fd, const uint8_t *buf, size_t len) {
+    char err[256] = {0};
+    qs_bstep_view v;
+    const int prc = qs_bstep_parse(buf, len, W->last, W->parity, &v);
+    if (prc != 0) { worker_err(fd, "STEP_BATCH refused", qs_parse_strerror(prc)); return 1; }
+    const uint32_t n = v.h.n_rows, f = v.h.flags;
+    p36_session *ss[QS_MAX_BATCH];
+    q4w_slot *sl[QS_MAX_BATCH];
+    int tk[QS_MAX_BATCH];
+    bool fillr[QS_MAX_BATCH] = {false};
+    for (uint32_t r = 0; r < n; r++) {
+        int32_t t;
+        memcpy(&t, v.toks + (size_t)r * 4u, 4);
+        tk[r] = (int)t;
+        sl[r] = &W->slot[v.rows[r].slot];
+        if (!sl[r]->s) { worker_err(fd, "STEP_BATCH refused", "slot does not exist"); return 1; }
+        ss[r] = sl[r]->s;
+        if (v.rows[r].pos0 == 0u || v.rows[r].pos0 != (uint32_t)p36_session_pos(ss[r])) {
+            snprintf(err, sizeof(err), "row %u: slot %u is at %d, batch row at %u (a batch row continues a slot)", r,
+                     v.rows[r].slot, p36_session_pos(ss[r]), v.rows[r].pos0);
+            worker_err(fd, "STEP_BATCH refused", err);
+            return 1;
+        }
+    }
+    for (uint32_t r = 0; r < n; r++) {
+        if ((f & QS_F_SAMPLE) && (v.rv[r].req.flags & QS_SF_BIAS_SET)) {
+            qs_step_view tv;
+            memset(&tv, 0, sizeof(tv));
+            tv.req = v.rv[r].req; tv.bias_ids = v.rv[r].bias_ids; tv.bias_vals = v.rv[r].bias_vals;
+            if (q4w_store_bias(sl[r], &tv) != 0) { worker_err(fd, "STEP_BATCH", "bias allocation failed"); return 1; }
+        }
+        if (sl[r]->spec) p36_qwen4_stage_spec_drop(ss[r], sl[r]->spec);   /* any other STEP ends a drafted cycle */
+        sl[r]->nd_pending = false;
+        /* MTP by load: QS_BR_MTP_FILL (or --mtp-fill always) fills this row's MTP KV; the rows driver runs the
+         * single-session fill per row after the batched layers (rebase/mtp_by_load/DESIGN.md section 3) */
+        if ((v.rows[r].rflags & QS_BR_MTP_FILL) && !W->mtp_cap) {
+            worker_err(fd, "STEP_BATCH refused", "QS_BR_MTP_FILL on a worker without an MTP head (--no-mtp)");
+            return 1;
+        }
+        fillr[r] = W->last && W->mtp_cap && qs_brow_fill(v.rows[r].rflags, W->fill_always);
+        if (W->last && W->mtp_cap && p36_qwen4_stage_mtp_fill(ss[r], fillr[r] ? 1 : 0) < 0) {
+            worker_err(fd, "STEP_BATCH", "cannot switch the MTP fill");
+            return 1;
+        }
+    }
+    const size_t echo = qs_bstep_echo_len(n);
+    uint8_t *body = W->out + echo;
+    const size_t body_cap = W->out_cap - echo;
+    size_t ob = 0, blen = 0;
+    void *lg = (f & (QS_F_LOGITS_OUT | QS_F_TOP2)) ? (void *)W->lg : NULL;
+    const bool dev = (f & (QS_F_SAMPLE | QS_F_LOGITS)) != 0u;
+    const uint32_t api = ((f & QS_F_TOP2) ? P36_STAGE_TOP2 : 0u) | (dev ? P36_STAGE_LOGITS_DEV : 0u);
+    const int rc = p36_qwen4_stage_run_f(W->e, ss, n, tk, W->lo, W->hi, v.bnd, v.bnd_bytes,
+                                         W->last ? NULL : body, W->last ? 0 : body_cap, W->last ? NULL : &ob,
+                                         (float *)lg, err, sizeof(err), api);
+    if (rc != 0) { worker_err(fd, "stage batch forward failed", err); return 1; }
+    for (uint32_t r = 0; r < n; r++) {
+        const uint32_t pos0 = v.rows[r].pos0;
+        sl[r]->v_pending = false;
+        sl[r]->mtp_kv_end = qs_mtp_kv_advance(sl[r]->mtp_kv_end, pos0, 1u, fillr[r]);
+        if (fillr[r]) W->n_batch_fill++;
+        if (q4w_store_toks(sl[r], pos0, &tk[r], 1u) != 0) { worker_err(fd, "STEP_BATCH", "token history allocation failed"); return 1; }
+        sl[r]->logits_pos = (f & (QS_F_SAMPLE | QS_F_LOGITS | QS_F_LOGITS_OUT)) ? pos0 + 1u : UINT32_MAX;
+    }
+    if (f & QS_F_SAMPLE) {
+        for (uint32_t r = 0; r < n; r++) {
+            qs_sample_res res;
+            memset(&res, 0, sizeof(res));
+            if (q4w_sample(W->e, sl[r], &v.rv[r].req, &res) != 0) { worker_err(fd, "STEP_BATCH", "sampling failed"); return 1; }
+            memcpy(body + (size_t)r * sizeof(res), &res, sizeof(res));
+        }
+        blen = (size_t)n * sizeof(qs_sample_res);
+    } else if (f & QS_F_LOGITS_OUT) {
+        blen = (size_t)n * (size_t)W->n_vocab * sizeof(float);
+        memcpy(body, W->lg, blen);
+    } else if (f & QS_F_TOP2) {
+        blen = (size_t)n * 2u * sizeof(int32_t);
+        memcpy(body, W->lg, blen);
+    } else if (f & QS_F_NEED_HIDDEN) {
+        blen = ob;
+    } else {
+        const int32_t ack = 0;
+        memcpy(body, &ack, sizeof(ack));
+        blen = sizeof(ack);
+    }
+    if (f & (QS_F_SAMPLE | QS_F_LOGITS | QS_F_LOGITS_OUT))
+        for (uint32_t r = 0; r < n; r++) if (sl[r]->dump) q4w_dump_row(sl[r]);
+    W->n_batch[n]++;
+    static long every = -1;   /* P36_QSTAGE_BATCH_STATS_EVERY: a stats line every N batch frames (default 64) */
+    if (every < 0) { const char *ev = getenv("P36_QSTAGE_BATCH_STATS_EVERY"); every = ev && atol(ev) > 0 ? atol(ev) : 64L; }
+    const uint64_t nb = W->n_batch[2] + W->n_batch[3] + W->n_batch[4];
+    if (nb % (uint64_t)every == 0u) q4w_batch_stats(W, "running");
+    memcpy(W->out, &v.h, sizeof(v.h));
+    memcpy(W->out + sizeof(v.h), v.rows, (size_t)n * sizeof(qs_brow));
+    return rpc_send(fd, P36_RPC_MSG_RESULT, W->out, echo + blen, NULL) != 0;
 }
 
 /* ---- snapshot frames 37..40 (p36_qstage_proto.h). A refusal is a status in the RESULT and the worker
@@ -482,12 +656,17 @@ static int q4w_snap(q4w_t *W, int fd, uint32_t type, const uint8_t *buf, size_t 
     int32_t rc;
     if (!sl) { rc = -ENOENT; snprintf(err, sizeof(err), "slot does not exist"); }
     else if (sl->v_pending) { rc = -EBUSY; snprintf(err, sizeof(err), "a verify is pending (commit or rewind it first)"); }
-    else if (type == QS_SNAPSHOT) rc = p36_qwen4_stage_snapshot(W->e, sl->s, W->lo, W->hi, q.snap_id, q.pos, err, sizeof(err));
-    else {
+    else if (type == QS_SNAPSHOT) {
+        p36_qwen4_stage_set_mtp_end(sl->s, sl->mtp_kv_end);   /* card #280: the snapshot keeps the watermark */
+        rc = p36_qwen4_stage_snapshot(W->e, sl->s, W->lo, W->hi, q.snap_id, q.pos, err, sizeof(err));
+    } else {
         rc = p36_qwen4_stage_rollback(W->e, sl->s, W->lo, W->hi, q.snap_id, q.pos, err, sizeof(err));
         if (rc == 0) {
-            sl->mtp_kv_end = qs_mtp_kv_rewind(sl->mtp_kv_end, q.pos, 0u);
+            /* card #280: the snapshot's watermark, cut to the live one if that went below it since */
+            sl->mtp_kv_end = qs_mtp_kv_after_rollback(sl->mtp_kv_end, p36_qwen4_stage_mtp_end(sl->s), q.pos);
             sl->logits_pos = UINT32_MAX;   /* the coordinator evaluates at least one token after a rollback */
+            if (sl->spec) p36_qwen4_stage_spec_drop(sl->s, sl->spec);   /* a held cycle belongs to another position */
+            sl->nd_pending = false;
         }
     }
     if (rc != 0) fprintf(stderr, "worker: %s slot %u pos %u id %u: %d %s\n", type == QS_SNAPSHOT ? "snapshot" : "rollback",
@@ -544,6 +723,7 @@ static int q4w_save(q4w_t *W, int fd, const uint8_t *buf, size_t len) {
         FILE *f = fopen(tmp, "wb");
         if (!f) { r.status = -errno; snprintf(err, sizeof(err), "cannot create %s: %s", tmp, strerror(errno)); }
         else {
+            p36_qwen4_stage_set_mtp_end(sl->s, sl->mtp_kv_end);   /* card #280: a version 2 record carries it */
             int rc = p36_qwen4_stage_save(sl->s, W->lo, W->hi, 0u, P36_CKPT_KV | P36_CKPT_TAIL, f, err, sizeof(err));
             if (fflush(f) != 0 && rc == 0) { rc = -EIO; snprintf(err, sizeof(err), "write %s: %s", tmp, strerror(errno)); }
             if (fclose(f) != 0 && rc == 0) { rc = -EIO; snprintf(err, sizeof(err), "close %s: %s", tmp, strerror(errno)); }
@@ -556,6 +736,8 @@ static int q4w_save(q4w_t *W, int fd, const uint8_t *buf, size_t len) {
         }
     }
     if (r.status != 0) fprintf(stderr, "worker: save slot %u rows %u: %d %s\n", q.slot, q.rows, (int)r.status, err);
+    else fprintf(stderr, "worker: saved slot %u rows %u bytes %llu mtp_end %u\n", q.slot, q.rows, (unsigned long long)r.bytes,
+                 sl ? sl->mtp_kv_end : 0u);
     return rpc_send(fd, P36_RPC_MSG_RESULT, &r, sizeof(r), NULL) != 0;
 }
 
@@ -606,10 +788,18 @@ static int q4w_load(q4w_t *W, int fd, const uint8_t *buf, size_t len) {
         } else {
             (void)utime(path, NULL);   /* recently used: last to be evicted */
             sl->v_pending = false;
-            sl->mtp_kv_end = 0u;       /* the record does not say where the MTP KV ends: no MTP cycle until a new fill */
+            if (sl->spec) p36_qwen4_stage_spec_drop(sl->s, sl->spec);   /* a held cycle is not slot state */
+            sl->nd_pending = false;
+            /* card #280: a version 2 record restores its MTP KV watermark; a version 1 record gives 0 (the hole stays:
+             * no MTP cycle until the request refills). The draft guard (qs_mtp_kv_ready) needs it == the position. */
+            const uint32_t me = W->last && W->mtp_cap ? p36_qwen4_stage_mtp_end(sl->s) : 0u;
+            sl->mtp_kv_end = me <= rows ? me : 0u;
             r.rows = rows;
             r.logits = (W->last && (h.flags & P36_Q4SC_F_LOGITS)) ? 1u : 0u;
+            r.mtp_end = sl->mtp_kv_end;   /* PROPOSED wire (was pad = 0): the coordinator's mirror */
             sl->logits_pos = r.logits ? rows : UINT32_MAX;
+            fprintf(stderr, "worker: loaded slot %u rows %u record v%u mtp_end %u%s\n", q.slot, rows, h.version, sl->mtp_kv_end,
+                    sl->mtp_kv_end == rows ? "" : " (MTP KV hole: no draft until refilled)");
         }
         r.status = rc;
     }
@@ -623,6 +813,7 @@ reply:
 static int q4w_handle(q4w_t *W, int fd, uint32_t type, const uint8_t *buf, size_t len) {
     char err[256] = {0};
     if (type == QS_STEP) return q4w_step(W, fd, buf, len);
+    if (type == QS_STEP_BATCH) return q4w_step_batch(W, fd, buf, len);
     if (type == QS_HELLO_EXT) {   /* the numerics env list. A difference is refused and the worker stops */
         char mine[QS_ENV_MAX + 1u];
         uint8_t reply[sizeof(qs_hello_ext_res) + QS_ENV_NAMES_MAX + 1u];
@@ -654,7 +845,14 @@ static int q4w_handle(q4w_t *W, int fd, uint32_t type, const uint8_t *buf, size_
         else {
             r.config_hash = p36_qwen4_stage_config_hash(W->slot[c.slot].s);
             /* capability bits in the former pad (0 from an older worker = no MTP) */
-            r.pad = qs_caps_make(W->last && W->mtp_cap && p36_engine_has_mtp(W->e), p36_engine_mtp_draft_tokens(W->e));
+            const int mtp_sessions = W->last && W->mtp_cap && p36_engine_has_mtp(W->e);
+            r.pad = qs_caps_make(mtp_sessions, p36_engine_mtp_draft_tokens(W->e));
+            /* pool batch: QS_STEP_BATCH will run batched. With MTP sessions also QS_CAP_BATCH_MTP: rows that carry
+             * QS_BR_MTP_FILL are filled one by one after the batched layers (MTP by load). P36_QSTAGE_BATCH=0: no
+             * batching (A/B); P36_QSTAGE_BATCH_MTP=0: the old rule (an MTP worker does not batch) */
+            const char *qb = getenv("P36_QSTAGE_BATCH");
+            const char *qbm = getenv("P36_QSTAGE_BATCH_MTP");
+            r.pad |= qs_caps_batch_bits(mtp_sessions, qb && qb[0] == '0', qbm && qbm[0] == '0');
         }
         return rpc_send(fd, P36_RPC_MSG_RESULT, &r, sizeof(r), NULL) != 0;
     }
@@ -709,7 +907,7 @@ static int q4w_handle(q4w_t *W, int fd, uint32_t type, const uint8_t *buf, size_
     if (type == QS_SNAPSHOT || type == QS_ROLLBACK) return q4w_snap(W, fd, type, buf, len);
     if (type == QS_SAVE_STAGE) return q4w_save(W, fd, buf, len);
     if (type == QS_LOAD_STAGE) return q4w_load(W, fd, buf, len);
-    if (type == P36_RPC_MSG_FREE) return 2;
+    if (type == P36_RPC_MSG_FREE) { q4w_batch_stats(W, "end"); return 2; }
     if (qs_msg_id_known(type)) {   /* reserved (vision, SPEC_ABORT): refused, nothing changed */
         snprintf(err, sizeof(err), "frame type %u is reserved and not served by this v%u worker", type, QS_PROTO_VERSION);
         worker_err(fd, "refused", err);
@@ -732,12 +930,18 @@ static int q4_run_worker(const char *model, const char *ip, int port, uint32_t l
     for (uint32_t i = 0; i < QS_MAX_SLOTS; i++) W.slot[i].logits_pos = UINT32_MAX;
     const uint32_t cap_rows = p36_engine_prefill_chunk(e);
     const size_t lg_bytes = (size_t)QS_MAX_VERIFY * (size_t)W.n_vocab * sizeof(float);
-    W.out_cap = sizeof(qs_step) + (lg_bytes > q4_bnd_bytes(cap_rows) ? lg_bytes : q4_bnd_bytes(cap_rows));
+    W.out_cap = qs_bstep_echo_len(QS_MAX_BATCH) + (lg_bytes > q4_bnd_bytes(cap_rows) ? lg_bytes : q4_bnd_bytes(cap_rows));
     W.out = malloc(W.out_cap);
     W.lg = malloc(lg_bytes);
     q4w_ra R;
     memset(&R, 0, sizeof(R));
     R.cap = sizeof(qs_step) + sizeof(qs_sample_req) + (size_t)QS_MAX_BIAS * 8u + (size_t)cap_rows * 4u + q4_bnd_bytes(cap_rows);
+    {   /* pool batch: the largest QS_STEP_BATCH (4 rows, each with a full bias set) */
+        const size_t bcap = qs_bstep_echo_len(QS_MAX_BATCH) +
+                            (size_t)QS_MAX_BATCH * (sizeof(qs_sample_req) + (size_t)QS_MAX_BIAS * 8u + 4u) +
+                            q4_bnd_bytes(QS_MAX_BATCH);
+        if (R.cap < bcap) R.cap = bcap;
+    }
     for (int i = 0; i < Q4W_RA; i++) R.buf[i] = malloc(R.cap);
     if (!W.out || !W.lg || !R.buf[0] || !R.buf[1] || !R.buf[2]) { fprintf(stderr, "worker: out of memory\n"); return 1; }
 
@@ -780,9 +984,23 @@ static int q4_run_worker(const char *model, const char *ip, int port, uint32_t l
         for (int i = 0; i < R.n; i++) {
             const int k = R.ord[i];
             qs_step hs = {0};
+            uint32_t mask = 0;
             if (R.rc[k] == 0 && R.type[k] == QS_STEP && R.len[k] >= sizeof(hs)) memcpy(&hs, R.buf[k], sizeof(hs));
+            if (R.rc[k] == 0 && R.type[k] == QS_STEP_BATCH && R.len[k] >= sizeof(qs_bstep)) {
+                qs_bstep bh;   /* pool batch: STEP-like over the slots of its rows; a short or bad one runs in order */
+                memcpy(&bh, R.buf[k], sizeof(bh));
+                hs.flags = bh.flags;
+                if (bh.n_rows <= QS_MAX_BATCH && R.len[k] >= qs_bstep_echo_len(bh.n_rows)) {
+                    for (uint32_t j = 0; j < bh.n_rows; j++) {
+                        qs_brow br;
+                        memcpy(&br, R.buf[k] + sizeof(bh) + (size_t)j * sizeof(br), sizeof(br));
+                        mask |= br.slot < 32u ? (1u << br.slot) : 0xffffffffu;
+                    }
+                }
+                if (!mask) hs.flags = 0;   /* not parsable here: no priority, q4w_step_batch refuses it in order */
+            }
             q[i].type = R.rc[k] == 0 ? R.type[k] : 0u;
-            q[i].slot = hs.slot; q[i].flags = hs.flags; q[i].skipped = R.skipped[k];
+            q[i].slot = hs.slot; q[i].flags = hs.flags; q[i].skipped = R.skipped[k]; q[i].mask = mask;
         }
         const int pi = qs_pick(q, R.n);
         for (int i = 0; i < R.n; i++) R.skipped[R.ord[i]] = q[i].skipped;
