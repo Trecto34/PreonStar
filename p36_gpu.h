@@ -827,6 +827,9 @@ int p36_gpu_clover_bd_gdn_tensor(
         float                 log_ratio);
 
 void p36_gpu_set_attn_bidirectional(bool enabled);
+/* Pick the decode-attention split-K span from context length (128..512 keys) instead
+ * of a fixed 512.  Changes attention float order, so it is opt-in per model. */
+void p36_gpu_set_attn_span_auto(bool enabled);
 
 /* p36_full_attn_cache_store(): append n_tok K/V row pairs starting at pos0. */
 int p36_gpu_attn_kv_store_tensor(

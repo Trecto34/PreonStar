@@ -2,6 +2,16 @@
 
 ## 2026-12-12
 
+### BCQ: decode attention span follows the context length
+
+- Below 2K context Qwen4 decode attention (attn_decode_split) used 512-key
+  spans: at 1K that is n_head x 3 workgroups on 24 CUs, latency bound (0.9 MB
+  of KV in 79 us per layer). BCQ packs now halve the span down to 128 until
+  there are >= 192 workgroups. Unbound Qwen4 BCQ, 1K bench, 3 pairs: plain
+  97.51 -> 102.34 t/s (+5.0%), MTP d5m1 178.3 -> 182.4 (+2.3%). Attention
+  float order changes (greedy text drifts at near-ties, stays coherent);
+  other models keep 512. `P36_VK_ATTN_SPAN=512` restores the old span.
+
 ### Qwen4: GPU starts layer 0 before the PLE row gather
 
 - The PLE n-gram gather (CPU, ~0.5 ms) ran before the first submit of every

@@ -2112,6 +2112,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         p36_gpu_set_dense_model(false);
         p36_gpu_set_recurrent_gate_sigmoid(1);
         p36_gpu_set_recurrent_group_interleaved(1);
+        p36_gpu_set_attn_span_auto(true);
         p36_gpu_set_ssd_streaming(false);
         /* Prewarm the ~11 MiB raw host arena (norms, conv1d, output_hc F16) into p36_vk.arena */
         if (!p36_vulkan_set_model_spans(e)) {

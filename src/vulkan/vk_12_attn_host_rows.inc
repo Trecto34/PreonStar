@@ -29,6 +29,22 @@ static void p36_vk_attn_host_rows(void *opaque, uint64_t row0, uint64_t row1) {
 }
 
 static bool p36_vk_attn_bidir = false;
+static bool p36_vk_attn_span_auto = false;
+
+void p36_gpu_set_attn_span_auto(bool enabled) {
+    p36_vk_attn_span_auto = enabled;
+}
+
+/* Split-K span for decode attention.  Auto (opt-in per model): halve the 512-key
+ * span, down to 128, until the dispatch has >= 192 workgroups per token.  At 1K
+ * context a 512-key span gives n_head * 3 workgroups on 24 CUs and the kernel is
+ * latency bound (0.9 MB of KV in 79 us).  P36_VK_ATTN_SPAN still overrides. */
+static uint32_t p36_vk_attn_span_for(uint32_t n_head, uint32_t kv_max) {
+    uint32_t span = p36_vk_attn_span();
+    if (!p36_vk_attn_span_auto || getenv("P36_VK_ATTN_SPAN")) return span;
+    while (span > 128u && n_head * ((kv_max + span - 1u) / span) < 192u) span >>= 1u;
+    return span;
+}
 
 void p36_gpu_set_attn_bidirectional(bool enabled) {
     p36_vk_attn_bidir = enabled;
@@ -277,7 +293,7 @@ int p36_gpu_attn_decode_tensor(p36_gpu_tensor *out,
             return ok;
         }
 
-        uint32_t span_keys = p36_vk_attn_span();
+        uint32_t span_keys = p36_vk_attn_span_for(n_head, kv_max);
         uint32_t n_spans = (kv_max + span_keys - 1u) / span_keys;
         if (n_spans > 1u && head_dim <= 256u && p36_vk_use_attn_splitk()) {
             uint64_t part_bytes = (uint64_t)n_tok * n_head * n_spans * (head_dim + 2u) * sizeof(float);
