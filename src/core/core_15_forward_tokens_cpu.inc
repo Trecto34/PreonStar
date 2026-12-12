@@ -1767,7 +1767,12 @@ static bool p36_qwen4_stage_rows(p36_session *s, const int *tokens,
     for (uint32_t il = lo; il < hi; il++) {
         const p36_layer_weights *l = &e->weights.layer[il];
         const p36_qwen4_layer *ql = &q->layer[il];
-        bool ok = (il != P36_Q4_PLE_LAYER || p36_qwen4_ple_vulkan(s, rt, tokens, n_tok, pos0)) &&
+        /* Kick the layers recorded so far before the PLE gather (CPU, ~0.5 ms), so the
+         * GPU is not idle through it.  P36_PLE_KICK=0 disables. */
+        static int ple_kick = -1;
+        if (ple_kick < 0) { const char *k = getenv("P36_PLE_KICK"); ple_kick = !(k && !strcmp(k, "0")); }
+        bool ok = (il != P36_Q4_PLE_LAYER ||
+                   ((!ple_kick || p36_gpu_flush_commands()) && p36_qwen4_ple_vulkan(s, rt, tokens, n_tok, pos0))) &&
                   p36_qwen4_mix_vulkan(e, rt, ql->hc_attn_norm, ql->hc_attn_down_inject,
                                        ql->hc_attn_up, n_tok) &&
                   (l->kind == P36_LAYER_FULL_ATTN

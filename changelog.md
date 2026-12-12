@@ -2,6 +2,13 @@
 
 ## 2026-12-12
 
+### Qwen4: GPU starts layer 0 before the PLE row gather
+
+- The PLE n-gram gather (CPU, ~0.5 ms) ran before the first submit of every
+  forward, leaving the GPU idle. The layers recorded so far are now submitted
+  (non-blocking) first. Greedy output identical; plain decode 96.96 -> 97.42
+  t/s (3 pairs, 2K bench), MTP within noise. `P36_PLE_KICK=0` disables.
+
 ### MTP drafts from the hot rows of a bucketed lm_head
 
 - **Cheaper drafts on bucketed BCQ heads:** an MTP draft ran the full lm_head

@@ -738,8 +738,14 @@ int p36_gpu_begin_commands(void) {
     return 1;
 }
 
+/* Submit the open batch without waiting, so the GPU starts on it while the host
+ * does CPU-side work (e.g. the Qwen4 PLE row gather).  No-op when nothing is
+ * recorded. */
 int p36_gpu_flush_commands(void) {
-    return p36_gpu_commands_open ? 1 : 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    const int ok = p36_vk_batch_recording ? p36_vk_submit_eager_unlocked() : 1;
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
 }
 
 int p36_gpu_end_commands(void) {
