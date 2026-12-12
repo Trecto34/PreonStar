@@ -686,6 +686,17 @@ int p36_gpu_bcq_dense_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *x,
     return has_cold ? p36_gpu_bcq_dense_one(out, x, cold_id, M) : 1;
 }
 
+/* Bucketed lm_head, hot rows only: the cold nf4b sibling is skipped and its rows of
+ * `out` are left as they are.  Returns 0 when dense_id has no cold sibling. */
+int p36_gpu_bcq_dense_hot_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *x,
+                                 int32_t dense_id, uint32_t M) {
+    if (dense_id < 0) return 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    const bool has_cold = (uint32_t)dense_id < p36_vk_bcq.n_dense && p36_vk_bcq.dense[dense_id].has_cold;
+    pthread_mutex_unlock(&p36_vk_mu);
+    return has_cold ? p36_gpu_bcq_dense_one(out, x, dense_id, M) : 0;
+}
+
 int p36_gpu_bcq_register_head_bucket(int32_t hot_id, int32_t cold_id, const uint32_t *perm, uint32_t V) {
     pthread_mutex_lock(&p36_vk_mu);
     if (!p36_vk.ready || hot_id < 0 || cold_id < 0 || !perm ||

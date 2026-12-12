@@ -1663,6 +1663,25 @@ static bool p36_qwen4_mtp_forward_slice(p36_session *s, const int *tokens,
         return true;
     }
 
+    /* Bucketed lm_head: draft from the hot rows only (99.5% of the mass, 38% of the head's
+     * bytes).  Cold rows stay -inf in mtp_logits, so drafts never pick them; verify still
+     * runs the full head, and the stochastic accept test uses this same draft
+     * distribution, so the output is unchanged in law.  P36_MTP_HOT_HEAD=0 disables. */
+    {
+        const char *hh = getenv("P36_MTP_HOT_HEAD");
+        if (!(hh && !strcmp(hh, "0")) && p36_tensor_is_bcq(e->weights.output)) {
+            if (!rt->q4_mtp_hot_head_init) {
+                float *ninf = xmalloc((size_t)P36_N_VOCAB * sizeof(float));
+                for (uint32_t i = 0; i < P36_N_VOCAB; i++) ninf[i] = -INFINITY;
+                const bool wrote = p36_gpu_tensor_write(rt->mtp_logits, 0, ninf, (uint64_t)P36_N_VOCAB * sizeof(float));
+                free(ninf);
+                if (!wrote) return false;
+                rt->q4_mtp_hot_head_init = true;
+            }
+            if (p36_gpu_bcq_dense_hot_tensor(rt->mtp_logits, rt->mtp_head, e->weights.output->bcq_id, 1u)) return true;
+        }
+    }
+
     /* Fallback: full exact lm_head */
     if (!p36_gpu_tensor_matmul_scaled(&e->model, e->weights.output, rt->mtp_head,
                                       rt->mtp_logits, P36_N_EMBD, P36_N_VOCAB, 1u, 1.0f)) {

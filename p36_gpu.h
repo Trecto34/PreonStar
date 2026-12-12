@@ -1729,6 +1729,10 @@ int p36_gpu_bcq_set_moe_signs(uint32_t layer, const uint32_t *words, uint32_t n_
 int p36_gpu_bcq_register_flashhead(int32_t lm_dense_id, const uint32_t *perm, uint32_t V,
                                    const void *centroids_f16, uint32_t C, uint32_t K);
 int p36_gpu_bcq_has_flashhead(void);
+/* Bucketed lm_head (head_bucket): hot q8r rows only, scattered through the perm; the
+ * cold rows of `out` are not written.  0 when dense_id is not a bucketed head. */
+int p36_gpu_bcq_dense_hot_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *x,
+                                 int32_t dense_id, uint32_t M);
 int p36_gpu_bcq_register_head_bucket(int32_t hot_id, int32_t cold_id, const uint32_t *perm, uint32_t V);
 #define P36_GPU_FH_TOPK 32u
 int p36_gpu_bcq_flashhead_top2(const p36_gpu_tensor *h, uint32_t top_p,

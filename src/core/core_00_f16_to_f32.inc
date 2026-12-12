@@ -1189,6 +1189,7 @@ typedef struct {
     p36_gpu_tensor *q4_mtp_e_norm;     /* [prefill_cap * 2048] MTP pre_fc_norm_embedding(e) */
     bool q4_mtp_fh_valid;
     bool q4_mtp_fh_want_topk;
+    bool q4_mtp_hot_head_init;   /* mtp_logits cold rows hold -inf (hot-only draft head) */
     bool q4_mtp_fh_topk_valid;
     int q4_mtp_fh_topk_n;
     int32_t q4_mtp_fh_top1;

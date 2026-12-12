@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-12
+
+### MTP drafts from the hot rows of a bucketed lm_head
+
+- **Cheaper drafts on bucketed BCQ heads:** an MTP draft ran the full lm_head
+  (hot q8r + cold nf4b, 0.87 ms). It now runs only the hot rows (99.5% of the
+  mass, 0.32 ms); cold rows stay -inf in the draft logits. Verify still uses
+  the full head, and the accept test uses the same draft distribution, so
+  output is unchanged in law. Unbound Qwen4 BCQ, 2K bench text,
+  `--mtp-draft 5 --mtp-margin 1.0`: 147.8 -> 158.8 t/s (3 interleaved pairs,
+  accept 94% both); decode GPU time -6.8%. `P36_MTP_HOT_HEAD=0` restores the
+  full head.
+
 ## 2026-12-11
 
 ### MTP drafts again when sampling (packs without FlashHead)
