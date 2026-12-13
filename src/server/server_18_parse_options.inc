@@ -6393,6 +6393,21 @@ static void test_response_language(void) {
     TEST_ASSERT(reply_script_mismatch(r.response_language, "かな", strlen("かな")));
     TEST_ASSERT(!reply_script_mismatch(r.response_language, "한글 API 2× 🙂", strlen("한글 API 2× 🙂")));
     TEST_ASSERT(!reply_script_mismatch(r.response_language, "漢", 2));
+    const char *mixed[] = {"ส", "ປ", "ក", "က", "đ", "ệ", "�", NULL};
+    const char *keep[] = {"한", "฿", "€", "🙂", NULL};
+    for (int group = 0; group < 2; group++) {
+        const char **cases = group ? keep : mixed;
+        for (int j = 0; cases[j]; j++) {
+            const char *str = cases[j];
+            size_t len = strlen(str);
+            for (size_t k = 0; k < len; k++) {
+                TEST_ASSERT(reply_candidate_mismatch(r.response_language, str, k, str + k, len - k) == !group);
+            }
+        }
+    }
+    TEST_ASSERT(!reply_candidate_mismatch(r.response_language, "ส", 1, "ส" + 1, 1));
+    TEST_ASSERT(reply_candidate_mismatch(r.response_language, "ส", 2, "X", 1));
+    TEST_ASSERT(!reply_candidate_mismatch(r.response_language, "฿", 2, "฿" + 2, 1));
     TEST_ASSERT(reply_script_mismatch(r.response_language, " blue", 5));
     TEST_ASSERT(reply_script_mismatch(r.response_language, "Good", 4));
     TEST_ASSERT(!reply_script_mismatch(r.response_language, " https", 6));

@@ -489,18 +489,22 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                     presence_penalty, frequency_penalty, repeat_penalty, &bias, &rng);
             if (j->req.response_language && token >= 0 && !reply_code && !in_think_now && !in_tool_call &&
                 !j->req.json_mode && !bias.n && !p36_engine_spec_enabled(s->engine)) {
+                size_t safe = utf8_stream_safe_len(text.ptr, 0, text.len, false);
+                const char *tail = text.ptr ? text.ptr + safe : "";
+                size_t pending = text.len - safe;
                 int candidate = token;
                 enum { MAX_RETRIES = 3 };
                 int rejected[MAX_RETRIES];
                 float penalties[MAX_RETRIES];
                 for (int i = 0; candidate >= 0; i++) {
                     if (candidate == p36_token_eos(s->engine)) {
-                        token = candidate;
+                        if (!pending) token = candidate;
                         break;
                     }
                     size_t len = 0;
                     char *piece = p36_token_text(s->engine, candidate, &len);
-                    bool retry = piece && reply_script_mismatch(j->req.response_language, piece, len);
+                    bool retry = !piece || reply_candidate_mismatch(j->req.response_language,
+                                                                  tail, pending, piece, len);
                     free(piece);
                     if (!retry) {
                         token = candidate;

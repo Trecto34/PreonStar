@@ -52,6 +52,19 @@ static void apply_response_language(chat_msgs *msgs, const request *r) {
     append_owned_text(content, r->response_language->instruction);
 }
 
+/* Thai, Lao, Myanmar and Khmer blocks. Keep the baht sign in prices. */
+static bool reply_ko_mixed(unsigned cp) {
+    return (cp >= 0x0e00 && cp <= 0x0eff && cp != 0x0e3f) ||
+           (cp >= 0x1000 && cp <= 0x109f) ||
+           (cp >= 0x1780 && cp <= 0x17ff) ||
+           (cp >= 0x19e0 && cp <= 0x19ff) ||
+           (cp >= 0xa9e0 && cp <= 0xa9ff) ||
+           (cp >= 0xaa60 && cp <= 0xaa7f) ||
+           (cp >= 0x116d0 && cp <= 0x116ff) ||
+           cp == 0xfffd || cp == 0x110 || cp == 0x111 ||
+           (cp >= 0x1ea0 && cp <= 0x1ef9);
+}
+
 static unsigned reply_script_of(unsigned cp) {
     if ((cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0x1100 && cp <= 0x11ff) ||
         (cp >= 0x3131 && cp <= 0x318e)) return REPLY_HANGUL;
@@ -97,16 +110,42 @@ static bool reply_script_mismatch(const struct reply_language *lang, const char 
     for (size_t i = 0; i < len;) {
         unsigned char lead = (unsigned char)piece[i++];
         int n = utf8_expected_len(lead);
-        if (n == 1) continue;
+        if (lead < 0x80) continue;
+        if (n == 1) return true;
         unsigned cp = lead & (0x7fu >> n);
         for (int j = 1; j < n; j++) {
-            if (i == len || (piece[i] & 0xc0) != 0x80) return false;
+            if (i == len) return false;
+            if ((piece[i] & 0xc0) != 0x80) return true;
             cp = (cp << 6) | (piece[i++] & 0x3f);
         }
+        if ((n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) ||
+            (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return true;
+        if (lang->scripts == REPLY_HANGUL && reply_ko_mixed(cp)) return true;
         unsigned script = reply_script_of(cp);
         if (script && !(lang->scripts & script)) return true;
     }
     return false;
+}
+
+/* Test a character split across tokens without changing the streamed bytes.
+ * Never retry a partial prefix alone: Thai letters and ฿ can share two bytes. */
+static bool reply_candidate_mismatch(const struct reply_language *lang,
+                                     const char *tail, size_t pending,
+                                     const char *piece, size_t len) {
+    if (pending) {
+        char joined[4];
+        size_t need = utf8_expected_len((unsigned char)tail[0]);
+        if (pending >= need) return true;
+        memcpy(joined, tail, pending);
+        while (pending < need && len) {
+            if (((unsigned char)*piece & 0xc0) != 0x80) return true;
+            joined[pending++] = *piece++;
+            len--;
+        }
+        if (pending < need) return false;
+        if (reply_script_mismatch(lang, joined, need)) return true;
+    }
+    return reply_script_mismatch(lang, piece, len);
 }
 
 static bool parse_chat_request(p36_engine *e, server *s, const char *body, int def_tokens,
