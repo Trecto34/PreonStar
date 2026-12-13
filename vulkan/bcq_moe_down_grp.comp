@@ -50,12 +50,10 @@ f16vec2 read_scale_u8(uint base_sc, uint row, uint g, uint ng, uint rows) {
      * q_g[rows][ng] then s_row f16[rows]. scale = q * s_row; s_row == 0 (dead/sub-fp16 row) decodes to 0. */
     const uint qb = (base_sc << 2u) + row * ng + g;
     const uint q0 = (w1[qb >> 2u] >> ((qb & 3u) << 3u)) & 0xffu;
-    const uint qb1 = qb + 1u;
-    const uint q1 = (w1[qb1 >> 2u] >> ((qb1 & 3u) << 3u)) & 0xffu;
     const uint sb = (base_sc << 2u) + rows * ng + row * 2u;
     const f16vec2 sp = unpackFloat2x16(w1[sb >> 2u]);
     const float srow = float((row & 1u) == 0u ? sp.x : sp.y);
-    return f16vec2(float(q0) * srow, float(q1) * srow);
+    return f16vec2(float(q0) * srow);
 }
 
 f16vec2 read_scale_sel(uint base_sc, uint row, uint g, uint ng, uint rows, bool u8sc) {
@@ -117,9 +115,9 @@ void main(void) {
     const uint lane_tok = (lid >> 3u) & 7u; /* 0..7 -> pair lane_tok + tier*8 */
     const uint a_row_base = (qid * 32u + lane_row * 4u) * KK;
 
-    f16vec2 sum[4][4];
+    vec2 sum[4][4];
     [[unroll]] for (uint i = 0u; i < 4u; i++) {
-        [[unroll]] for (uint t = 0u; t < 4u; t++) sum[i][t] = f16vec2(0.0hf);
+        [[unroll]] for (uint t = 0u; t < 4u; t++) sum[i][t] = vec2(0.0);
     }
 
     /* Weight loader: 64 rows x 4 threads/row (2 rows per thread: r_lo, r_hi = r_lo + 64) */
@@ -217,6 +215,10 @@ void main(void) {
                     if (ok_b) rb = a2[ab_b];
                 }
 
+                f16vec2 psum[4][4];
+                [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                    [[unroll]] for (uint t = 0u; t < 4u; t++) psum[i][t] = f16vec2(0.0hf);
+                }
                 [[unroll]] for (uint kp = 0u; kp < 8u; kp++) {
                     const uint ak = kp ^ lane_row;
                     f16vec4 av4[4];
@@ -231,7 +233,7 @@ void main(void) {
                             const f16vec2 bo = buf_b[b_odd];
                             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                                 const f16vec2 a = subk == 0u ? av4[i].xy : av4[i].zw;
-                                sum[i][0] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, sum[i][0]));
+                                psum[i][0] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, psum[i][0]));
                             }
                         }
                         if (live1) {
@@ -239,7 +241,7 @@ void main(void) {
                             const f16vec2 bo = buf_b[b_odd  + 8u];
                             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                                 const f16vec2 a = subk == 0u ? av4[i].xy : av4[i].zw;
-                                sum[i][1] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, sum[i][1]));
+                                psum[i][1] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, psum[i][1]));
                             }
                         }
                         if (live2) {
@@ -247,7 +249,7 @@ void main(void) {
                             const f16vec2 bo = buf_b[b_odd  + 16u];
                             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                                 const f16vec2 a = subk == 0u ? av4[i].xy : av4[i].zw;
-                                sum[i][2] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, sum[i][2]));
+                                psum[i][2] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, psum[i][2]));
                             }
                         }
                         if (live3) {
@@ -255,10 +257,16 @@ void main(void) {
                             const f16vec2 bo = buf_b[b_odd  + 24u];
                             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                                 const f16vec2 a = subk == 0u ? av4[i].xy : av4[i].zw;
-                                sum[i][3] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, sum[i][3]));
+                                psum[i][3] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, psum[i][3]));
                             }
                         }
                     }
+                }
+                [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                    sum[i][0] += vec2(psum[i][0]);
+                    if (live1) sum[i][1] += vec2(psum[i][1]);
+                    if (live2) sum[i][2] += vec2(psum[i][2]);
+                    if (live3) sum[i][3] += vec2(psum[i][3]);
                 }
                 barrier();
             }
@@ -315,6 +323,10 @@ void main(void) {
                     if (ok_b) rb = a2[ab_b];
                 }
 
+                f16vec2 psum[4][4];
+                [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                    [[unroll]] for (uint t = 0u; t < 4u; t++) psum[i][t] = f16vec2(0.0hf);
+                }
                 [[unroll]] for (uint kp = 0u; kp < 8u; kp++) {
                     const uint ak = kp ^ lane_row;
                     f16vec4 av4[4];
@@ -329,7 +341,7 @@ void main(void) {
                             const f16vec2 bo = buf_b[b_odd];
                             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                                 const f16vec2 a = subk == 0u ? av4[i].xy : av4[i].zw;
-                                sum[i][0] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, sum[i][0]));
+                                psum[i][0] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, psum[i][0]));
                             }
                         }
                         if (live1) {
@@ -337,7 +349,7 @@ void main(void) {
                             const f16vec2 bo = buf_b[b_odd  + 8u];
                             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                                 const f16vec2 a = subk == 0u ? av4[i].xy : av4[i].zw;
-                                sum[i][1] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, sum[i][1]));
+                                psum[i][1] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, psum[i][1]));
                             }
                         }
                         if (live2) {
@@ -345,7 +357,7 @@ void main(void) {
                             const f16vec2 bo = buf_b[b_odd  + 16u];
                             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                                 const f16vec2 a = subk == 0u ? av4[i].xy : av4[i].zw;
-                                sum[i][2] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, sum[i][2]));
+                                psum[i][2] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, psum[i][2]));
                             }
                         }
                         if (live3) {
@@ -353,10 +365,16 @@ void main(void) {
                             const f16vec2 bo = buf_b[b_odd  + 24u];
                             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                                 const f16vec2 a = subk == 0u ? av4[i].xy : av4[i].zw;
-                                sum[i][3] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, sum[i][3]));
+                                psum[i][3] = fma(f16vec2(a.x), be, fma(f16vec2(a.y), bo, psum[i][3]));
                             }
                         }
                     }
+                }
+                [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                    sum[i][0] += vec2(psum[i][0]);
+                    if (live1) sum[i][1] += vec2(psum[i][1]);
+                    if (live2) sum[i][2] += vec2(psum[i][2]);
+                    if (live3) sum[i][3] += vec2(psum[i][3]);
                 }
                 barrier();
             }
@@ -371,10 +389,10 @@ void main(void) {
             const uint t0 = tier * 16u + lane_tok * 2u;
             const uint t1 = t0 + 1u;
             if (t0 < cnt) {
-                dtmp[sh_pidx[t0] * pc.N + r] = float(sum[i][tier].x) * sh_wt[t0];
+                dtmp[sh_pidx[t0] * pc.N + r] = sum[i][tier].x * sh_wt[t0];
             }
             if (t1 < cnt) {
-                dtmp[sh_pidx[t1] * pc.N + r] = float(sum[i][tier].y) * sh_wt[t1];
+                dtmp[sh_pidx[t1] * pc.N + r] = sum[i][tier].y * sh_wt[t1];
             }
         }
     }

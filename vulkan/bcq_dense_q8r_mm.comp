@@ -54,8 +54,8 @@ void main(void) {
     const uint tp0 = lane_tok * 4u;
     const uint a_row_base = (qid * 32u + lane_row * 4u) * KK;
 
-    f16vec2 sum[16];
-    [[unroll]] for (uint i = 0u; i < 16u; i++) sum[i] = f16vec2(0.0hf);
+    vec2 sum[16];
+    [[unroll]] for (uint i = 0u; i < 16u; i++) sum[i] = vec2(0.0);
 
     /* Stage A: 128 rows x 2 halves = 256 threads; 1 uvec4 (16 int8) -> 4 f16vec4 */
     const uint r = lid >> 1u;
@@ -128,6 +128,8 @@ void main(void) {
             }
         }
 
+        f16vec2 psum[16];
+        [[unroll]] for (uint i = 0u; i < 16u; i++) psum[i] = f16vec2(0.0hf);
         [[unroll]] for (uint kp = 0u; kp < 8u; kp++) {
             f16vec4 av4[4];
             const uint ak = kp ^ lane_row;
@@ -144,11 +146,12 @@ void main(void) {
                 [[unroll]] for (uint i = 0u; i < 4u; i++) {
                     const f16vec2 a = subk == 0u ? av4[i].xy : av4[i].zw;
                     [[unroll]] for (uint tp = 0u; tp < 4u; tp++)
-                        sum[i * 4u + tp] = fma(f16vec2(a.x), be[tp],
-                            fma(f16vec2(a.y), bo[tp], sum[i * 4u + tp]));
+                        psum[i * 4u + tp] = fma(f16vec2(a.x), be[tp],
+                            fma(f16vec2(a.y), bo[tp], psum[i * 4u + tp]));
                 }
             }
         }
+        [[unroll]] for (uint i = 0u; i < 16u; i++) sum[i] += vec2(psum[i]);
         barrier();
     }
 
@@ -163,9 +166,9 @@ void main(void) {
         [[unroll]] for (uint t = 0u; t < 8u; t++) {
             const uint tok = out_tok0 + t;
             if (tok < pc.M) {
-                const float v = float((t & 1u) == 0u ?
+                const float v = (t & 1u) == 0u ?
                     sum[i * 4u + (t >> 1u)].x :
-                    sum[i * 4u + (t >> 1u)].y);
+                    sum[i * 4u + (t >> 1u)].y;
 #ifdef OUT_PERM
                 const uint idx = tok * pc.ldy + dst_row;
 #else
