@@ -699,14 +699,17 @@ int p36_gpu_tensor_fill_zero(p36_gpu_tensor *dst, uint64_t dst_offset, uint64_t 
                     p36_vk_hazard_in(p36_vk_hazard_written, p36_vk_hazard_written_n, dst_root, root_dst_offset, root_dst_offset + bytes) ||
                     p36_vk_hazard_in(p36_vk_hazard_read, p36_vk_hazard_read_n, dst_root, root_dst_offset, root_dst_offset + bytes);
                 if (need_barrier) {
+                    /* Match p36_gpu_tensor_copy: p36_vk_hazard_reset() drops prior compute
+                     * write hazards below, so dst must cover COMPUTE_SHADER too. */
                     VkMemoryBarrier barrier = {
                         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-                        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT |
+                                         VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                     };
                     vkCmdPipelineBarrier(cmd,
                                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                                          0, 1, &barrier, 0, NULL, 0, NULL);
                     p36_vk_hazard_reset();
                 }

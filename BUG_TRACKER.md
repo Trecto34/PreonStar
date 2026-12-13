@@ -26,7 +26,7 @@
 
 | ID | Priority | Title | Location | Status | Commit / Evidence |
 |---|---|---|---|---|---|
-| **PS-01** | P0 | Missing compute sync (`COMPUTE_SHADER_BIT` / `SHADER_READ\|WRITE`) before `p36_vk_hazard_reset()` in `p36_gpu_tensor_fill_zero` | `src/vulkan/vk_06_prof_report.inc:701-712` | OPEN | — |
+| **PS-01** | P0 | Missing compute sync (`COMPUTE_SHADER_BIT` / `SHADER_READ\|WRITE`) before `p36_vk_hazard_reset()` in `p36_gpu_tensor_fill_zero` | `src/vulkan/vk_06_prof_report.inc:701-712` | DONE | Mirrored `p36_gpu_tensor_copy` dst stage/access masks; `test_qwen4_kernels` PASS |
 | **PS-02** | P0 | Mid-block `p36_vulkan_spec_rewind` does not restore MTP layer-40 `qsa_kraw_tail[P36_N_LAYER]` | `src/core/core_15_forward_tokens_cpu.inc:3318-3332` | OPEN | — |
 | **PS-03** | P0 | Unscaled FP16 inner accumulators (`f16vec2 a[4]`) in BCQ MoE decode `dot_pv`/`dot_nf4` + missing `pv3` unit test coverage | `vulkan/bcq_moe_gate_up.comp:51-86`, `vulkan/bcq_moe_down.comp:60-95`, `tests/test_bcq_moe_grp.c:249-253` | OPEN | — |
 | **PS-04** | P1 | Latent safety fixes: clear `x16_src_root = NULL` on `x16_buf` realloc; hoist `cb` loads above `row >= N` early return in `bcq_moe_down.comp`/`bcq_dense.comp`; fail loudly instead of silently skipping `codebook_overrides`/`nf4_levels` in `core_bcq.inc`; bounds-check BCQ PLE offsets | `src/vulkan/vk_16_bcq.inc:615-621`, `vulkan/bcq_moe_down.comp:101-108`, `vulkan/bcq_dense.comp:62-107`, `src/core/core_bcq.inc:920-941,1506-1520` | OPEN | — |
