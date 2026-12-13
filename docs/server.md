@@ -492,6 +492,25 @@ prompt again.
 
 All optional and ignored unless sent:
 
+- `response_language` (string) requests a language for the final answer.
+  For example, send `{"messages":[{"role":"user","content":"Why is the sky blue?"}],"response_language":"ja"}`.
+  Supported codes are `ar`, `de`, `el`, `en`, `es`, `fr`, `hi`, `it`, `ja`,
+  `ko`, `pt`, `ru`, `uk`, `vi`, and `zh` (case-insensitive). Omit the field
+  or send `"auto"` or `null` to keep the original prompt and sampler. Other
+  values return HTTP 400. JSON mode skips language steering.
+  The server adds a fixed system instruction. During local, non-speculative
+  decoding without logit bias, it can retry a sampled answer token up to
+  three times with a lower score for unexpected script characters. A repeated
+  rejection can stop retries early. The server honors an end token
+  and keeps the original choice if no alternative passes. The check skips
+  thinking, tool calls and spans enclosed by single or triple backticks.
+  It recognizes common ranges of Arabic,
+  Cyrillic, Devanagari, Greek, Han, Hangul and kana within individual tokens.
+  For non-Latin languages, it also flags word-like tokens of at least three
+  ASCII letters in lowercase or title case, except common URL prefixes. The
+  prompt alone distinguishes languages sharing a script. This is best effort.
+  Omit the field for exact
+  transcription, multilingual text or code that must be copied verbatim.
 - `thinking_budget` (int): hard cap; `</think>` is forced at N reasoning tokens.
 - `action_budget` (int): leak abort as above; the reply ends with
   `finish_reason: "action_budget"`.

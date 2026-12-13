@@ -254,6 +254,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     }
 
     buf text = {0};
+    bool reply_code = false;
     p36_tokens generated_tokens = {0};
     size_t plain_stream_pos = 0;
     size_t stop_scan_from = 0;
@@ -486,6 +487,35 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                     slot->session, temperature, top_k, top_p, min_p,
                     generated_tokens.v, generated_tokens.len,
                     presence_penalty, frequency_penalty, repeat_penalty, &bias, &rng);
+            if (j->req.response_language && token >= 0 && !reply_code && !in_think_now && !in_tool_call &&
+                !j->req.json_mode && !bias.n && !p36_engine_spec_enabled(s->engine)) {
+                int candidate = token;
+                enum { MAX_RETRIES = 3 };
+                int rejected[MAX_RETRIES];
+                float penalties[MAX_RETRIES];
+                for (int i = 0; candidate >= 0; i++) {
+                    if (candidate == p36_token_eos(s->engine)) {
+                        token = candidate;
+                        break;
+                    }
+                    size_t len = 0;
+                    char *piece = p36_token_text(s->engine, candidate, &len);
+                    bool retry = piece && reply_script_mismatch(j->req.response_language, piece, len);
+                    free(piece);
+                    if (!retry) {
+                        token = candidate;
+                        break;
+                    }
+                    if (i == MAX_RETRIES || (i && candidate == rejected[i - 1])) break;
+                    rejected[i] = candidate;
+                    penalties[i] = -6.0f;
+                    const p36_logit_bias correction = {rejected, penalties, i + 1};
+                    candidate = p36_session_sample_penalized(
+                        slot->session, temperature, top_k, top_p, min_p,
+                        generated_tokens.v, generated_tokens.len,
+                        presence_penalty, frequency_penalty, repeat_penalty, &correction, &rng);
+                }
+            }
         }
         const bool json_active = !head_remote && j->req.json_mode && !p36_session_in_think(slot->session) && !hard_think_close &&
                                  close_rank == 0 && !in_tool_call && !greedy_tool_syntax;
@@ -678,6 +708,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
             size_t piece_len = 0;
             char *piece = p36_token_text(s->engine, token, &piece_len);
+            if (j->req.response_language && !in_think_now && !in_tool_call && piece)
+                reply_code = reply_code_state(reply_code, piece, piece_len);
             completion++;
             kept++;
             p36_tokens_push(&generated_tokens, token);

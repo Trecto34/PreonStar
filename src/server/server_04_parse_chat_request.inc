@@ -1,3 +1,105 @@
+enum reply_script {
+    REPLY_LATIN = 1, REPLY_HANGUL = 2, REPLY_HAN = 4, REPLY_KANA = 8,
+    REPLY_CYRILLIC = 16, REPLY_GREEK = 32, REPLY_DEVANAGARI = 64, REPLY_ARABIC = 128,
+};
+
+struct reply_language {
+    const char *code;
+    const char *instruction;
+    unsigned scripts;
+};
+
+static bool parse_response_language(const char **p, request *r) {
+    static const struct reply_language languages[] = {
+        {"ar", "مهما كانت لغة السؤال، أجب بالعربية الفصحى فقط وبأسلوب طبيعي.", REPLY_ARABIC},
+        {"de", "Antworte unabhängig von der Sprache der Frage in natürlichem Deutsch.", REPLY_LATIN},
+        {"el", "Ανεξάρτητα από τη γλώσσα της ερώτησης, απάντησε μόνο σε φυσικά ελληνικά.", REPLY_GREEK},
+        {"en", "Respond directly in English only. Translate the user's intent into a natural English answer without commenting on the language.", REPLY_LATIN},
+        {"es", "Sea cual sea el idioma de la pregunta, responde solo en español natural.", REPLY_LATIN},
+        {"fr", "Quelle que soit la langue de la question, réponds uniquement dans un français naturel.", REPLY_LATIN},
+        {"hi", "प्रश्न किसी भी भाषा में हो, उत्तर केवल सहज हिंदी में लिखें।", REPLY_DEVANAGARI},
+        {"it", "Qualunque sia la lingua della domanda, rispondi solo in italiano naturale.", REPLY_LATIN},
+        {"ja", "質問の言語にかかわらず、回答は自然な日本語だけで書いてください。", REPLY_HAN | REPLY_KANA},
+        {"ko", "자연스러운 한국어로만 답하세요.", REPLY_HANGUL},
+        {"pt", "Independentemente do idioma da pergunta, responda apenas em português natural.", REPLY_LATIN},
+        {"ru", "Независимо от языка вопроса отвечайте только на естественном русском языке.", REPLY_CYRILLIC},
+        {"uk", "Незалежно від мови запитання відповідайте лише природною українською мовою.", REPLY_CYRILLIC},
+        {"vi", "Dù câu hỏi được viết bằng ngôn ngữ nào, hãy chỉ trả lời bằng tiếng Việt tự nhiên.", REPLY_LATIN},
+        {"zh", "你是一位中文助手。请始终直接用自然流畅的中文回答，即使问题是用外语提出的。", REPLY_HAN},
+    };
+    r->response_language = NULL;
+    json_ws(p);
+    if (json_lit(p, "null")) return true;
+    char *code = NULL;
+    if (!json_string(p, &code)) return false;
+    for (size_t i = 0; i < sizeof(languages) / sizeof(languages[0]); i++) {
+        if (!strcasecmp(code, languages[i].code)) r->response_language = &languages[i];
+    }
+    bool ok = r->response_language || !strcasecmp(code, "auto");
+    free(code);
+    return ok;
+}
+
+static void apply_response_language(chat_msgs *msgs, const request *r) {
+    if (!r->response_language || !msgs->len || r->json_mode) return;
+    if (!role_is_system(msgs->v[0].role)) {
+        chat_msgs_push(msgs, (chat_msg){0});
+        memmove(msgs->v + 1, msgs->v, (size_t)(msgs->len - 1) * sizeof(*msgs->v));
+        msgs->v[0] = (chat_msg){.role = xstrdup("system")};
+    }
+    char **content = &msgs->v[0].content;
+    if (*content && **content) append_owned_text(content, "\n\n");
+    append_owned_text(content, r->response_language->instruction);
+}
+
+static unsigned reply_script_of(unsigned cp) {
+    if ((cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0x1100 && cp <= 0x11ff) ||
+        (cp >= 0x3131 && cp <= 0x318e)) return REPLY_HANGUL;
+    if ((cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff) ||
+        (cp >= 0x20000 && cp <= 0x2a6df)) return REPLY_HAN;
+    if ((cp >= 0x3041 && cp <= 0x3096) || (cp >= 0x30a1 && cp <= 0x30fa) ||
+        (cp >= 0xff66 && cp <= 0xff9d)) return REPLY_KANA;
+    if (cp >= 0x0400 && cp <= 0x052f) return REPLY_CYRILLIC;
+    if ((cp >= 0x0391 && cp <= 0x03a9) || (cp >= 0x03b1 && cp <= 0x03c9)) return REPLY_GREEK;
+    if (cp >= 0x0904 && cp <= 0x0939) return REPLY_DEVANAGARI;
+    if ((cp >= 0x0620 && cp <= 0x063f) || (cp >= 0x0641 && cp <= 0x064a)) return REPLY_ARABIC;
+    return 0;
+}
+
+static bool reply_code_state(bool inside, const char *piece, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        if (piece[i] == '`') inside = !inside;
+    }
+    return inside;
+}
+
+static bool reply_script_mismatch(const struct reply_language *lang, const char *piece, size_t len) {
+    if (!(lang->scripts & REPLY_LATIN) && len >= 3) {
+        size_t start = piece[0] == ' ' ? 1 : 0;
+        size_t n = len - start;
+        const char *word = piece + start;
+        if (n >= 3 && !(n == 4 && !memcmp(word, "http", 4)) &&
+            !(n == 5 && !memcmp(word, "https", 5)) && !(n == 3 && !memcmp(word, "www", 3))) {
+            size_t i = word[0] >= 'A' && word[0] <= 'Z' ? 1 : 0;
+            while (i < n && word[i] >= 'a' && word[i] <= 'z') i++;
+            if (i == n) return true;
+        }
+    }
+    for (size_t i = 0; i < len;) {
+        unsigned char lead = (unsigned char)piece[i++];
+        int n = utf8_expected_len(lead);
+        if (n == 1) continue;
+        unsigned cp = lead & (0x7fu >> n);
+        for (int j = 1; j < n; j++) {
+            if (i == len || (piece[i] & 0xc0) != 0x80) return false;
+            cp = (cp << 6) | (piece[i++] & 0x3f);
+        }
+        unsigned script = reply_script_of(cp);
+        if (script && !(lang->scripts & script)) return true;
+    }
+    return false;
+}
+
 static bool parse_chat_request(p36_engine *e, server *s, const char *body, int def_tokens,
                                int ctx_size, request *r, char *err, size_t errlen) {
     request_init(r, REQ_CHAT, def_tokens);
@@ -58,6 +160,12 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
             } else if (!json_skip_value(&p)) {
                 free(key);
                 goto bad;
+            }
+        } else if (!strcmp(key, "response_language")) {
+            if (!parse_response_language(&p, r)) {
+                free(key);
+                snprintf(err, errlen, "unsupported response_language (expected a supported language code, auto or null)");
+                goto image_error;
             }
         } else if (!strcmp(key, "model")) {
             if (!json_string_replace(&p, &r->model)) {
@@ -232,6 +340,7 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
     if (!got_thinking && model_alias_disables_thinking(r->model)) thinking_enabled = false;
     if (!got_thinking && model_alias_enables_thinking(r->model)) thinking_enabled = true;
     apply_chat_thinking_controls(&msgs, &thinking_enabled);
+    apply_response_language(&msgs, r);
     r->think_mode = p36_think_mode_for_context(
         think_mode_from_enabled(thinking_enabled,
             think_mode_from_budget(r, reasoning_effort)), ctx_size);

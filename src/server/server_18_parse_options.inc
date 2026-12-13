@@ -6373,7 +6373,63 @@ static void test_qwen4_official_prompt(void) {
     chat_msgs_free(&msgs);
 }
 
+static void test_response_language(void) {
+    request r = {0};
+    const char *p = "\"JA\"";
+    TEST_ASSERT(parse_response_language(&p, &r) && r.response_language);
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "東京です", strlen("東京です")));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "A한", strlen("A한")));
+    p = "\"ko\"";
+    TEST_ASSERT(parse_response_language(&p, &r));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "加速화", strlen("加速화")));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "かな", strlen("かな")));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "한글 API 2× 🙂", strlen("한글 API 2× 🙂")));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "漢", 2));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, " blue", 5));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "Good", 4));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " https", 6));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "http", 4));
+    TEST_ASSERT(reply_code_state(false, "```python", 9));
+    TEST_ASSERT(!reply_code_state(true, "```", 3));
+    TEST_ASSERT(!reply_code_state(false, "`name`", 6));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " API", 4));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " GitHub", 7));
+    chat_msgs msgs = {0};
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("user"), .content = xstrdup("Hello")});
+    r.json_mode = true;
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(msgs.len == 1);
+    r.json_mode = false;
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(msgs.len == 2 && role_is_system(msgs.v[0].role));
+    TEST_ASSERT(strstr(msgs.v[0].content, "자연스러운 한국어") && !strcmp(msgs.v[1].content, "Hello"));
+    chat_msgs_free(&msgs);
+    msgs = (chat_msgs){0};
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("system"), .content = xstrdup("Be brief.")});
+    p = "\"fr\"";
+    TEST_ASSERT(parse_response_language(&p, &r));
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(msgs.len == 1 && !strncmp(msgs.v[0].content, "Be brief.\n\n", 11));
+    TEST_ASSERT(strstr(msgs.v[0].content, "français naturel"));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "été", strlen("été")));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "Ж", strlen("Ж")));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " bleu", 5));
+    p = "\"auto\"";
+    TEST_ASSERT(parse_response_language(&p, &r) && !r.response_language);
+    size_t before = strlen(msgs.v[0].content);
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(strlen(msgs.v[0].content) == before);
+    chat_msgs_free(&msgs);
+    p = "null";
+    TEST_ASSERT(parse_response_language(&p, &r) && !r.response_language);
+    p = "\"unknown\"";
+    TEST_ASSERT(!parse_response_language(&p, &r));
+    p = "123";
+    TEST_ASSERT(!parse_response_language(&p, &r));
+}
+
 static void p36_server_unit_tests_run(void) {
+    test_response_language();
     test_response_format_parse();
     test_qwen4_official_prompt();
     test_inkling2_prompt_and_tool_round();
