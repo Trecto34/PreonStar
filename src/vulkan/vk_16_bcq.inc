@@ -1070,9 +1070,17 @@ int p36_gpu_bcq_moe_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *x,
         }
         if (ok) {
             struct { uint32_t M, N, top_k, _pad; } rpc = { M, l->K, top_k, 0u };
-            const p36_gpu_tensor *rb[2] = { p36_vk_bcq.dtmp_buf, out };
-            ok = p36_vk_run_unlocked("bcq_moe_reduce", &p36_vk_bcq.moe_reduce, rb, &rpc, sizeof(rpc),
-                                     (l->K + 255u) >> 8u, M, 1u);
+            if (shared_out && shared_scalar) {
+                const p36_gpu_tensor *rb[4] = {
+                    p36_vk_bcq.dtmp_buf, out, shared_out, shared_scalar
+                };
+                ok = p36_vk_run_unlocked("bcq_moe_reduce_tail", &p36_vk_bcq.moe_reduce_tail,
+                                         rb, &rpc, sizeof(rpc), (l->K + 255u) >> 8u, M, 1u);
+            } else {
+                const p36_gpu_tensor *rb[2] = { p36_vk_bcq.dtmp_buf, out };
+                ok = p36_vk_run_unlocked("bcq_moe_reduce", &p36_vk_bcq.moe_reduce, rb, &rpc, sizeof(rpc),
+                                         (l->K + 255u) >> 8u, M, 1u);
+            }
         }
         pthread_mutex_unlock(&p36_vk_mu);
         return ok;

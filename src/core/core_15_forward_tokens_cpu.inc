@@ -455,16 +455,10 @@ static bool p36_forward_ffn_vulkan_model(p36_vulkan_runtime *rt,
             p36_gpu_tensor_matmul_scaled(m, l->ffn_down_shexp, rt->ffn_shared_mid, rt->ffn_shared_out,
                                          P36_N_FF_SHARED, P36_N_EMBD, n_tok, 1.0f);
         if (!ok) return false;
-        /* For small batches (M < 16), fuse ffn_tail directly into bcq_moe_down_tail! */
-        if (n_tok < 16u) {
-            return p36_gpu_bcq_moe_tensor(out, inp, rt->ffn_selected, rt->ffn_weights,
-                                          rt->ffn_shared_out, rt->ffn_scalar,
-                                          il, P36_N_EXPERT_USED, n_tok) != 0;
-        }
+        /* Fuse ffn_tail directly into bcq_moe_reduce_tail for ALL batch sizes (decode & grouped prefill, PS-10). */
         return p36_gpu_bcq_moe_tensor(out, inp, rt->ffn_selected, rt->ffn_weights,
-                                      NULL, NULL, il, P36_N_EXPERT_USED, n_tok) != 0 &&
-               p36_gpu_ffn_tail_tensor(out, rt->ffn_shared_out, rt->ffn_scalar,
-                                       P36_N_EMBD, n_tok) != 0;
+                                      rt->ffn_shared_out, rt->ffn_scalar,
+                                      il, P36_N_EXPERT_USED, n_tok) != 0;
     }
     /* The router and the shared-expert gate scalar run on the host from the
      * host-written norm, and the shared-expert gate/up dispatches record
