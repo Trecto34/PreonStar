@@ -113,12 +113,12 @@ void main(void) {
     const uint a_g_base = (qid * 16u + lane_row * 2u) * KK;
     const uint a_u_base = a_g_base + BM_G * KK;
 
-    vec2 gs[2][4];
-    vec2 us[2][4];
+    f16vec2 gs[2][4];
+    f16vec2 us[2][4];
     [[unroll]] for (uint i = 0u; i < 2u; i++) {
         [[unroll]] for (uint t = 0u; t < 4u; t++) {
-            gs[i][t] = vec2(0.0);
-            us[i][t] = vec2(0.0);
+            gs[i][t] = f16vec2(0.0hf);
+            us[i][t] = f16vec2(0.0hf);
         }
     }
 
@@ -215,13 +215,6 @@ void main(void) {
                     if (ok_b) rb = x2[xb_b];
                 }
 
-                f16vec2 pgs[2][4], pus[2][4];
-                [[unroll]] for (uint i = 0u; i < 2u; i++) {
-                    [[unroll]] for (uint t = 0u; t < 4u; t++) {
-                        pgs[i][t] = f16vec2(0.0hf);
-                        pus[i][t] = f16vec2(0.0hf);
-                    }
-                }
                 [[unroll]] for (uint kp = 0u; kp < 8u; kp++) {
                     const uint ak = kp ^ lane_row;
                     const f16vec4 ag0 = buf_a[a_g_base + ak];
@@ -239,42 +232,36 @@ void main(void) {
                         {
                             const f16vec2 be = buf_b[b_even];
                             const f16vec2 bo = buf_b[b_odd];
-                            pgs[0][0] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, pgs[0][0]));
-                            pgs[1][0] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, pgs[1][0]));
-                            pus[0][0] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, pus[0][0]));
-                            pus[1][0] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, pus[1][0]));
+                            gs[0][0] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, gs[0][0]));
+                            gs[1][0] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, gs[1][0]));
+                            us[0][0] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, us[0][0]));
+                            us[1][0] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, us[1][0]));
                         }
                         if (live1) {
                             const f16vec2 be = buf_b[b_even + 8u];
                             const f16vec2 bo = buf_b[b_odd  + 8u];
-                            pgs[0][1] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, pgs[0][1]));
-                            pgs[1][1] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, pgs[1][1]));
-                            pus[0][1] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, pus[0][1]));
-                            pus[1][1] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, pus[1][1]));
+                            gs[0][1] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, gs[0][1]));
+                            gs[1][1] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, gs[1][1]));
+                            us[0][1] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, us[0][1]));
+                            us[1][1] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, us[1][1]));
                         }
                         if (live2) {
                             const f16vec2 be = buf_b[b_even + 16u];
                             const f16vec2 bo = buf_b[b_odd  + 16u];
-                            pgs[0][2] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, pgs[0][2]));
-                            pgs[1][2] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, pgs[1][2]));
-                            pus[0][2] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, pus[0][2]));
-                            pus[1][2] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, pus[1][2]));
+                            gs[0][2] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, gs[0][2]));
+                            gs[1][2] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, gs[1][2]));
+                            us[0][2] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, us[0][2]));
+                            us[1][2] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, us[1][2]));
                         }
                         if (live3) {
                             const f16vec2 be = buf_b[b_even + 24u];
                             const f16vec2 bo = buf_b[b_odd  + 24u];
-                            pgs[0][3] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, pgs[0][3]));
-                            pgs[1][3] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, pgs[1][3]));
-                            pus[0][3] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, pus[0][3]));
-                            pus[1][3] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, pus[1][3]));
+                            gs[0][3] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, gs[0][3]));
+                            gs[1][3] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, gs[1][3]));
+                            us[0][3] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, us[0][3]));
+                            us[1][3] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, us[1][3]));
                         }
                     }
-                }
-                [[unroll]] for (uint i = 0u; i < 2u; i++) {
-                    gs[i][0] += vec2(pgs[i][0]); us[i][0] += vec2(pus[i][0]);
-                    if (live1) { gs[i][1] += vec2(pgs[i][1]); us[i][1] += vec2(pus[i][1]); }
-                    if (live2) { gs[i][2] += vec2(pgs[i][2]); us[i][2] += vec2(pus[i][2]); }
-                    if (live3) { gs[i][3] += vec2(pgs[i][3]); us[i][3] += vec2(pus[i][3]); }
                 }
                 barrier();
             }
@@ -333,13 +320,6 @@ void main(void) {
                     if (ok_b) rb = x2[xb_b];
                 }
 
-                f16vec2 pgs[2][4], pus[2][4];
-                [[unroll]] for (uint i = 0u; i < 2u; i++) {
-                    [[unroll]] for (uint t = 0u; t < 4u; t++) {
-                        pgs[i][t] = f16vec2(0.0hf);
-                        pus[i][t] = f16vec2(0.0hf);
-                    }
-                }
                 [[unroll]] for (uint kp = 0u; kp < 8u; kp++) {
                     const uint ak = kp ^ lane_row;
                     const f16vec4 ag0 = buf_a[a_g_base + ak];
@@ -357,42 +337,36 @@ void main(void) {
                         {
                             const f16vec2 be = buf_b[b_even];
                             const f16vec2 bo = buf_b[b_odd];
-                            pgs[0][0] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, pgs[0][0]));
-                            pgs[1][0] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, pgs[1][0]));
-                            pus[0][0] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, pus[0][0]));
-                            pus[1][0] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, pus[1][0]));
+                            gs[0][0] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, gs[0][0]));
+                            gs[1][0] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, gs[1][0]));
+                            us[0][0] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, us[0][0]));
+                            us[1][0] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, us[1][0]));
                         }
                         if (live1) {
                             const f16vec2 be = buf_b[b_even + 8u];
                             const f16vec2 bo = buf_b[b_odd  + 8u];
-                            pgs[0][1] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, pgs[0][1]));
-                            pgs[1][1] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, pgs[1][1]));
-                            pus[0][1] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, pus[0][1]));
-                            pus[1][1] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, pus[1][1]));
+                            gs[0][1] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, gs[0][1]));
+                            gs[1][1] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, gs[1][1]));
+                            us[0][1] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, us[0][1]));
+                            us[1][1] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, us[1][1]));
                         }
                         if (live2) {
                             const f16vec2 be = buf_b[b_even + 16u];
                             const f16vec2 bo = buf_b[b_odd  + 16u];
-                            pgs[0][2] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, pgs[0][2]));
-                            pgs[1][2] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, pgs[1][2]));
-                            pus[0][2] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, pus[0][2]));
-                            pus[1][2] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, pus[1][2]));
+                            gs[0][2] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, gs[0][2]));
+                            gs[1][2] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, gs[1][2]));
+                            us[0][2] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, us[0][2]));
+                            us[1][2] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, us[1][2]));
                         }
                         if (live3) {
                             const f16vec2 be = buf_b[b_even + 24u];
                             const f16vec2 bo = buf_b[b_odd  + 24u];
-                            pgs[0][3] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, pgs[0][3]));
-                            pgs[1][3] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, pgs[1][3]));
-                            pus[0][3] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, pus[0][3]));
-                            pus[1][3] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, pus[1][3]));
+                            gs[0][3] = fma(f16vec2(g0.x), be, fma(f16vec2(g0.y), bo, gs[0][3]));
+                            gs[1][3] = fma(f16vec2(g1.x), be, fma(f16vec2(g1.y), bo, gs[1][3]));
+                            us[0][3] = fma(f16vec2(u0.x), be, fma(f16vec2(u0.y), bo, us[0][3]));
+                            us[1][3] = fma(f16vec2(u1.x), be, fma(f16vec2(u1.y), bo, us[1][3]));
                         }
                     }
-                }
-                [[unroll]] for (uint i = 0u; i < 2u; i++) {
-                    gs[i][0] += vec2(pgs[i][0]); us[i][0] += vec2(pus[i][0]);
-                    if (live1) { gs[i][1] += vec2(pgs[i][1]); us[i][1] += vec2(pus[i][1]); }
-                    if (live2) { gs[i][2] += vec2(pgs[i][2]); us[i][2] += vec2(pus[i][2]); }
-                    if (live3) { gs[i][3] += vec2(pgs[i][3]); us[i][3] += vec2(pus[i][3]); }
                 }
                 barrier();
             }
@@ -407,13 +381,13 @@ void main(void) {
             const uint t0 = tier * 16u + lane_tok * 2u;
             const uint t1 = t0 + 1u;
             if (t0 < cnt) {
-                const float g = gs[i][tier].x;
-                const float u = us[i][tier].x;
+                const float g = float(gs[i][tier].x);
+                const float u = float(us[i][tier].x);
                 act[(sh_tok[t0] * pc.top_k + sh_slot[t0]) * pc.I + r] = (g / (1.0 + exp(-g))) * u;
             }
             if (t1 < cnt) {
-                const float g = gs[i][tier].y;
-                const float u = us[i][tier].y;
+                const float g = float(gs[i][tier].y);
+                const float u = float(us[i][tier].y);
                 act[(sh_tok[t1] * pc.top_k + sh_slot[t1]) * pc.I + r] = (g / (1.0 + exp(-g))) * u;
             }
         }

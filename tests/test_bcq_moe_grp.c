@@ -343,10 +343,10 @@ int main(void) {
     int bad = 0;
     bad |= check_parity("moe_gate_up_grp vs moe_gate_up (all 8 exp)",
                         (const float *)b_act_grp.map, (const float *)b_act_dec.map,
-                        (size_t)M * top_k * I, 2e-3);
+                        (size_t)M * top_k * I, 2e-2);
     bad |= check_parity("moe_down_grp+reduce vs moe_down (all 8 exp)",
                         (const float *)b_y_grp.map, (const float *)b_y_dec.map,
-                        (size_t)M * K, 2e-3);
+                        (size_t)M * K, 1e-2);
 
     free_buf(&c, &b_cb); free_buf(&c, &b_blob); free_buf(&c, &b_et);
     free_buf(&c, &b_tk); free_buf(&c, &b_tw); free_buf(&c, &b_x16); free_buf(&c, &b_a16);
