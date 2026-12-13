@@ -38,7 +38,7 @@
 
 | ID | Priority | Title | Location | Status | Commit / Evidence |
 |---|---|---|---|---|---|
-| **PS-08** | P0 | `bcq_dense_q8r_mm.comp` wastes ~50% FMAs on 124 dummy rows of tile 2 across 80× `hc_down_inject` (`N=260`) & `in_proj_a/b` (`N=32`) → guard FMA block with `if (out_row0 < pc.N)` | `vulkan/bcq_dense_q8r_mm.comp:131-154` | OPEN | — |
+| **PS-08** | P0 | `bcq_dense_q8r_mm.comp` wastes ~50% FMAs on 124 dummy rows of tile 2 across 80× `hc_down_inject` (`N=260`) & `in_proj_a/b` (`N=32`) → guard FMA block with `if (out_row0 < pc.N)` | `vulkan/bcq_dense_q8r_mm.comp:131-154` | REJECTED | Flat in 8K ABBA (`1047.0` vs `1047.7 t/s`); wave 0 still runs full FMAs to the WG barrier |
 | **PS-09** | P0 | Bucketed `lm_head_cold` (`nf4b`, 176.6 MiB) runs `BM=1` at `M=2, 3` verify (re-reading 176.6 MiB 2×–3× from DRAM) → lower threshold to `M >= 2u` / add `m4` | `src/vulkan/vk_16_bcq.inc:851`, `Makefile` | OPEN | — |
 | **PS-10** | P0 | Wire `bcq_moe_reduce_tail` into `use_grp` prefill path (eliminates 40 `ffn_tail` dispatches/barriers + 320–640 MiB DRAM traffic/chunk) | `src/vulkan/vk_16_bcq.inc:1070-1077`, `src/core/core_15_forward_tokens_cpu.inc:459-467` | OPEN | — |
 | **PS-11** | P0 | `--ban-text` defeats GPU `topk64.comp` (forces 1 MB CPU logits readback + 2× 1 MB `memset` + 248K CPU scan on every plain/post-prefill/gated token, plus per-draft static ban re-upload) + skip unused `top2` on stochastic steps + skip duplicate `p36_qwen4_mtp_prefill_kv` on `P36_DR_PLAIN_GATED` | `src/core/core_18_session_free.inc:735-746`, `src/core/core_17_sample_top_p_min_p.inc:72-88`, `src/core/core_19_mtp_timing_report.inc:439-470,1281-1289`, `src/core/core_15_forward_tokens_cpu.inc:1804-1815,3026-3030` | OPEN | — |
@@ -49,7 +49,7 @@
 
 | ID | Priority | Title | Location | Status | Commit / Evidence |
 |---|---|---|---|---|---|
-| **PS-14** | P0 | Rewrite `qsa_attn_pf_gqa8.comp` (currently **15.0% of 8K prefill**, 6.7× slower/dispatch than dense FA: 4 keys/iter, 1,024 barriers/WG, scalar 32× scale re-reads, 1 tok/WG) | `vulkan/qsa_attn_pf_gqa8.comp:46-160` | OPEN | — |
+| **PS-14** | P0 | Rewrite `qsa_attn_pf_gqa8.comp` (currently **15.0% of 8K prefill**, 6.7× slower/dispatch than dense FA: 4 keys/iter, 1,024 barriers/WG, scalar 32× scale re-reads, 1 tok/WG) | `vulkan/qsa_attn_pf_gqa8.comp:46-160` | DONE | `BK=16` tiled `f16vec4` LDS + coalesced `load16`/`unpack8` + FP32 QK + 8-key packed-f16 PV: kernel **`1229.8 → 513.1 ms` (2.40× faster)**, 8K prefill **`1021.9 → 1126.8 t/s` (+10.3%)**; all 4 KV dtypes parity `rel_rms <= 4.9e-4` |
 | **PS-15** | P0 | Optimize QSA decode/verify long-context path: lower `qsa_score_m8` gate `bm_tot >= 4u → 2u` (+ `BM=16` prefill), multi-WG/coalesced `qsa_topk.comp` (currently 1 WG/tok, 7 sweeps, uncoalesced compaction), GQA-8 KV sharing in `qsa_attn_sparse.comp` (currently 8× KV amplification = 178 MB/tok vs 22 MB unique) | `src/vulkan/vk_15_qwen4.inc:336-388`, `vulkan/qsa_topk.comp:45-133`, `vulkan/qsa_attn_sparse.comp:169-283` | OPEN | — |
 | **PS-16** | P1 | MoE decode (`pv3` LDS 256 B table + `xv` streaming + hoisted `srow` via `subgroupBroadcastFirst`) + register-blocked small-M (`M=2..8`) MoE expert deduplication for MTP verify | `vulkan/bcq_moe_gate_up.comp`, `vulkan/bcq_moe_down.comp`, `src/vulkan/vk_16_bcq.inc:1025-1128` | OPEN | — |
 | **PS-17** | P1 | PLE NVMe prefetch overlap: issue `MADV_WILLNEED` for verify/draft tokens during MTP drafting (~1.5 ms window vs ~0.3 ms L0), batch prefetches, 4-slot `q4_e_stage` ring to prevent prefill pipeline drains | `src/core/core_15_forward_tokens_cpu.inc:1512-1559,1782-1785` | OPEN | — |
@@ -79,4 +79,6 @@
 | 2026-12-13 | BASE | Clean worktree at `67dd52b` | `test_bcq_moe_grp` + `test_qwen4_kernels` PASS | 2K: 96.6 / 143.8 t/s; 8K: 94.2 / 123.1 t/s; 8K pf: 987.1 t/s | BASELINE |
 | 2026-12-13 | PS-01 | `p36_gpu_tensor_fill_zero` compute dst barrier (`f61d1a4`) | `test_qwen4_kernels` PASS | 0% (cold path) | KEPT |
 | 2026-12-13 | PS-02 | Restore MTP layer-40 `qsa_kraw_tail` on spec rewind (`8e30e89`) | `test_qwen4_kernels` PASS | 0% (rewind path) | KEPT |
-| 2026-12-13 | PS-03/16a | FP32 inner accum + `pv3` LDS + `xv` streaming in MoE decode | `test_bcq_moe_grp` (8 codecs incl. `pv3`) PASS | `gate_up` `73.4→76.0 ms` (FP32) / `81.4 ms` (+LDS+stream); `down` `47.5→47.5 ms` | REJECTED shaders, KEPT `pv3` test |
+| 2026-12-13 | PS-04 | `x16_buf` realloc invalidation, `cb` hoist, PLE bounds, override check + `pv3` test (`64b91b5`) | `test_bcq_moe_grp` (8 codecs) + `test_qwen4_kernels` PASS | 0% | KEPT |
+| 2026-12-13 | PS-08 | `bcq_dense_q8r_mm.comp` dummy-row FMA guard | Bit-exact | 8K pf ABBA: ctl `1075.8/1019.6` vs cand `1058.1/1035.9` (flat −0.06%) | REJECTED (reverted) |
+| 2026-12-13 | PS-14 | `qsa_attn_pf_gqa8.comp` `BK=16` `f16vec4` LDS + `load16`/`unpack8` + 8-key packed-f16 PV | Direct kernel parity vs ctl: `q8/q8` `9.6e-5`, `q8/q4` `1.0e-4`, `q4/q4` `2.7e-5`, `f16` `4.9e-4` (incl. tail 0..3 & non-mult4) | Kernel **`1229.8 → 513.1 ms` (2.40×)**; 8K pf ABBA: ctl `1029.0/1014.8` vs cand **`1130.7/1122.9` (+10.3%)** | KEPT |
