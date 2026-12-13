@@ -6374,6 +6374,27 @@ static void test_qwen4_official_prompt(void) {
 }
 
 static void test_response_language(void) {
+    const char *codes[] = {"ar", "de", "el", "en", "es", "fr", "hi", "it", "ja",
+                           "ko", "pt", "ru", "uk", "vi", "zh", NULL};
+    const char *native[] = {"سلام", "Straße", "φως", "Hello", "año", "été", "भारत", "città", "東京です",
+                            "한글", "ação", "дом", "Київ", "đó", "汉字"};
+    const char *other[] = {"ส", "ປ", "ក", "က", "ש", "ক", "த", "Ա", "ა", "�", NULL};
+    for (int i = 0; codes[i]; i++) {
+        char name[8];
+        snprintf(name, sizeof(name), "\"%s\"", codes[i]);
+        const char *value = name;
+        request selected = {0};
+        TEST_ASSERT(parse_response_language(&value, &selected) && selected.response_language);
+        const struct reply_language *lang = selected.response_language;
+        TEST_ASSERT(!reply_script_mismatch(lang, native[i], strlen(native[i])));
+        TEST_ASSERT(!reply_script_mismatch(lang, "฿120 € ١٢ 30°C API 🙂", strlen("฿120 € ١٢ 30°C API 🙂")));
+        for (int j = 0; other[j]; j++) {
+            const char *str = other[j];
+            size_t len = strlen(str);
+            for (size_t k = 0; k < len; k++)
+                TEST_ASSERT(reply_candidate_mismatch(lang, str, k, str + k, len - k));
+        }
+    }
     int ids[3];
     TEST_ASSERT(reply_reject_once(ids, 0, 3, 11));
     TEST_ASSERT(!reply_reject_once(ids, 1, 3, 11));
@@ -6437,6 +6458,25 @@ static void test_response_language(void) {
     TEST_ASSERT(!reply_script_mismatch(r.response_language, "été", strlen("été")));
     TEST_ASSERT(reply_script_mismatch(r.response_language, "Ж", strlen("Ж")));
     TEST_ASSERT(!reply_script_mismatch(r.response_language, " bleu", 5));
+    for (int i = 0; i < 3; i++) {
+        const char *roles[] = {"user", "tool", "assistant"};
+        chat_msgs history = {0};
+        chat_msgs_push(&history, (chat_msg){.role = xstrdup(roles[i]), .content = xstrdup("source")});
+        r.json_mode = true;
+        apply_response_language(&history, &r);
+        TEST_ASSERT(history.len == 1);
+        r.json_mode = false;
+        apply_response_language(&history, &r);
+        TEST_ASSERT(history.len == (i == 2 ? 2 : 3));
+        TEST_ASSERT(!strcmp(history.v[1].content, "source"));
+        if (i != 2) {
+            TEST_ASSERT(role_is_system(history.v[2].role));
+            TEST_ASSERT(strstr(history.v[2].content, "français"));
+            TEST_ASSERT((strstr(history.v[2].content, "Traduis") != NULL) == (i == 1));
+            TEST_ASSERT((strstr(history.v[2].content, "Omit") != NULL) == (i == 0));
+        }
+        chat_msgs_free(&history);
+    }
     p = "\"auto\"";
     TEST_ASSERT(parse_response_language(&p, &r) && !r.response_language);
     size_t before = strlen(msgs.v[0].content);

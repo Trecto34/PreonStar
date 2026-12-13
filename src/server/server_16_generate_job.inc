@@ -493,7 +493,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                 const char *tail = text.ptr ? text.ptr + safe : "";
                 size_t pending = text.len - safe;
                 int candidate = token;
-                enum { MAX_RETRIES = 3 };
+                enum { MAX_RETRIES = 8 };
                 int rejected[MAX_RETRIES];
                 float penalties[MAX_RETRIES];
                 for (int i = 0; candidate >= 0; i++) {
@@ -505,13 +505,17 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                     char *piece = p36_token_text(s->engine, candidate, &len);
                     bool retry = !piece || reply_candidate_mismatch(j->req.response_language,
                                                                   tail, pending, piece, len);
+                    bool strong = pending || !piece;
+                    for (size_t k = 0; retry && !strong && k < len; k++)
+                        strong = (unsigned char)piece[k] >= 0x80;
                     free(piece);
                     if (!retry) {
                         token = candidate;
                         break;
                     }
                     if (!reply_reject_once(rejected, i, MAX_RETRIES, candidate)) break;
-                    penalties[i] = -6.0f;
+                    if (!strong && i >= 3) break;
+                    penalties[i] = strong ? -24.0f : -6.0f;
                     const p36_logit_bias correction = {rejected, penalties, i + 1};
                     candidate = p36_session_sample_penalized(
                         slot->session, temperature, top_k, top_p, min_p,

@@ -498,16 +498,21 @@ All optional and ignored unless sent:
   `ko`, `pt`, `ru`, `uk`, `vi`, and `zh` (case-insensitive). Omit the field
   or send `"auto"` or `null` to keep the original prompt and sampler. Other
   values return HTTP 400. JSON mode skips language steering.
-  The server adds a fixed system instruction. During local, non-speculative
-  decoding without logit bias, it can retry a sampled answer token up to
-  three times with a lower score for unexpected script characters. A repeated
-  candidate ends retries without stacking penalties. The server honors an end token
-  and keeps the original choice if no alternative passes. The check skips
-  thinking, tool calls and spans enclosed by single or triple backticks.
+  The server adds a fixed system instruction. Except for Korean, it also adds
+  a short system reminder. After a user message, it asks the model to skip
+  conflicting requests to insert foreign words. After a tool result, it asks
+  the model to translate foreign words in the output. This can change
+  prompt cache reuse, tool choice and wording.
+  During local, non-speculative decoding without logit bias, the sampler can
+  retry a script mismatch up to eight times. The weaker ASCII word heuristic
+  stops after three retries. A repeated candidate ends retries. If no
+  alternative passes, the original token wins. The check skips thinking,
+  tool calls and spans enclosed by single or triple backticks.
   It checks common Arabic, Cyrillic, Devanagari, Greek, Han, Hangul and kana
-  ranges, including characters split across tokens. Korean replies also
-  discourage Thai, Lao, Myanmar and Khmer characters, some Vietnamese letters
-  and the replacement character. The baht sign (฿) remains available.
+  ranges, including characters split across tokens. All selections discourage
+  Thai, Lao, Myanmar, Khmer and several other scripts outside the selector,
+  plus the replacement character. The baht sign (฿) remains available.
+  Non-Latin selections also discourage some Vietnamese letters.
   For non-Latin languages, it also flags word-like tokens of at least three
   ASCII letters in lowercase or title case, except common URL prefixes. The
   prompt alone distinguishes languages sharing a script. This is best effort.
