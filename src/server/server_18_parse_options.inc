@@ -6436,6 +6436,10 @@ static void test_response_language(void) {
     TEST_ASSERT(reply_code_state(false, "```python", 9));
     TEST_ASSERT(!reply_code_state(true, "```", 3));
     TEST_ASSERT(!reply_code_state(false, "`name`", 6));
+    TEST_ASSERT(!reply_has_code(NULL) && !reply_has_code("a ` b"));
+    TEST_ASSERT(!reply_has_code("```python\nprint(1)"));
+    TEST_ASSERT(reply_has_code("```python\nprint('`')\n```"));
+    TEST_ASSERT(reply_has_code("copy `สวัสดี`"));
     TEST_ASSERT(!reply_script_mismatch(r.response_language, " API", 4));
     TEST_ASSERT(!reply_script_mismatch(r.response_language, " GitHub", 7));
     chat_msgs msgs = {0};
@@ -6476,6 +6480,18 @@ static void test_response_language(void) {
             TEST_ASSERT((strstr(history.v[2].content, "Omit") != NULL) == (i == 0));
         }
         chat_msgs_free(&history);
+    }
+    for (int tool = 0; tool < 2; tool++) {
+        chat_msgs sample = {0};
+        chat_msgs_push(&sample, (chat_msg){.role = xstrdup(tool ? "tool" : "user"),
+                                          .content = xstrdup("copy `สวัสดี`")});
+        apply_response_language(&sample, &r);
+        TEST_ASSERT(sample.len == 3 && !strcmp(sample.v[1].content, "copy `สวัสดี`"));
+        const char *hint = sample.v[2].content;
+        TEST_ASSERT((strstr(hint, "only the exact code") != NULL) == !tool);
+        TEST_ASSERT((strstr(hint, "Traduis") != NULL) == tool);
+        TEST_ASSERT(!strstr(hint, "Omit") && !strstr(hint, "สวัสดี"));
+        chat_msgs_free(&sample);
     }
     p = "\"auto\"";
     TEST_ASSERT(parse_response_language(&p, &r) && !r.response_language);

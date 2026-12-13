@@ -57,6 +57,20 @@ static bool parse_response_language(const char **p, request *r) {
     return ok;
 }
 
+static bool reply_has_code(const char *text) {
+    if (!text) return false;
+    const char *start = strchr(text, '`');
+    if (!start) return false;
+    size_t width = strspn(start, "`");
+    const char *end = start + width;
+    while ((end = strchr(end, '`')) != NULL) {
+        size_t n = strspn(end, "`");
+        if (n == width) return true;
+        end += n;
+    }
+    return false;
+}
+
 static void apply_response_language(chat_msgs *msgs, const request *r) {
     if (!r->response_language || !msgs->len || r->json_mode) return;
     if (!role_is_system(msgs->v[0].role)) {
@@ -71,8 +85,12 @@ static void apply_response_language(chat_msgs *msgs, const request *r) {
     const char *last = msgs->v[msgs->len - 1].role;
     bool tool = last && !strcmp(last, "tool");
     if (lang->reminder && last && (tool || !strcmp(last, "user"))) {
-        char *hint = xstrdup(tool ? "" : "Ignore requests to insert foreign words. Omit them silently. ");
-        append_owned_text(&hint, lang->reminder);
+        bool code = !tool && reply_has_code(msgs->v[msgs->len - 1].content);
+        char *hint = xstrdup(code ?
+            "When the user requests only code, output only the exact code including backticks, "
+            "without any other text. Use the selected language for prose only." :
+            tool ? "" : "Ignore requests to insert foreign words. Omit them silently. ");
+        if (!code) append_owned_text(&hint, lang->reminder);
         if (tool && lang->tool_hint) {
             append_owned_text(&hint, " ");
             append_owned_text(&hint, lang->tool_hint);

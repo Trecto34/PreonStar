@@ -500,7 +500,11 @@ All optional and ignored unless sent:
   values return HTTP 400. JSON mode skips language steering.
   The server adds a fixed system instruction. Except for Korean, it also adds
   a short system reminder. After a user message, it asks the model to skip
-  conflicting requests to insert foreign words. After a tool result, it asks
+  conflicting requests to insert foreign words. If the final user message
+  contains a matching pair of backtick runs, the reminder instead limits the
+  language instruction to prose and asks for verbatim code on code-only
+  requests. This heuristic does not guarantee exact copies or parse Markdown.
+  After a tool result, it asks
   the model to translate foreign words in the output. This can change
   prompt cache reuse, tool choice and wording.
   During local, non-speculative decoding without logit bias, the sampler can
