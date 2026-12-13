@@ -506,8 +506,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                         token = candidate;
                         break;
                     }
-                    if (i == MAX_RETRIES || (i && candidate == rejected[i - 1])) break;
-                    rejected[i] = candidate;
+                    if (!reply_reject_once(rejected, i, MAX_RETRIES, candidate)) break;
                     penalties[i] = -6.0f;
                     const p36_logit_bias correction = {rejected, penalties, i + 1};
                     candidate = p36_session_sample_penalized(

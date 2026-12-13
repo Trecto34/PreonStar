@@ -501,7 +501,7 @@ All optional and ignored unless sent:
   The server adds a fixed system instruction. During local, non-speculative
   decoding without logit bias, it can retry a sampled answer token up to
   three times with a lower score for unexpected script characters. A repeated
-  rejection can stop retries early. The server honors an end token
+  candidate ends retries without stacking penalties. The server honors an end token
   and keeps the original choice if no alternative passes. The check skips
   thinking, tool calls and spans enclosed by single or triple backticks.
   It recognizes common ranges of Arabic,

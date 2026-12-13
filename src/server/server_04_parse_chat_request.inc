@@ -66,6 +66,15 @@ static unsigned reply_script_of(unsigned cp) {
     return 0;
 }
 
+static bool reply_reject_once(int *ids, int n, int capacity, int candidate) {
+    if (n >= capacity) return false;
+    for (int i = 0; i < n; i++) {
+        if (ids[i] == candidate) return false;
+    }
+    ids[n] = candidate;
+    return true;
+}
+
 static bool reply_code_state(bool inside, const char *piece, size_t len) {
     for (size_t i = 0; i < len; i++) {
         if (piece[i] == '`') inside = !inside;

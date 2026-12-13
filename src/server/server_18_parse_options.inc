@@ -6374,6 +6374,14 @@ static void test_qwen4_official_prompt(void) {
 }
 
 static void test_response_language(void) {
+    int ids[3];
+    TEST_ASSERT(reply_reject_once(ids, 0, 3, 11));
+    TEST_ASSERT(!reply_reject_once(ids, 1, 3, 11));
+    TEST_ASSERT(reply_reject_once(ids, 1, 3, 23));
+    TEST_ASSERT(!reply_reject_once(ids, 2, 3, 11));
+    TEST_ASSERT(reply_reject_once(ids, 2, 3, 37));
+    TEST_ASSERT(!reply_reject_once(ids, 3, 3, 47));
+    TEST_ASSERT(ids[0] == 11 && ids[1] == 23 && ids[2] == 37);
     request r = {0};
     const char *p = "\"JA\"";
     TEST_ASSERT(parse_response_language(&p, &r) && r.response_language);
