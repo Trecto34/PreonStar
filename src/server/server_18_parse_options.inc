@@ -6437,10 +6437,12 @@ static void test_response_language(void) {
     TEST_ASSERT(reply_code_state(false, "```python", 9));
     TEST_ASSERT(!reply_code_state(true, "```", 3));
     TEST_ASSERT(!reply_code_state(false, "`name`", 6));
-    TEST_ASSERT(!reply_has_code(NULL) && !reply_has_code("a ` b"));
-    TEST_ASSERT(!reply_has_code("```python\nprint(1)"));
-    TEST_ASSERT(reply_has_code("```python\nprint('`')\n```"));
-    TEST_ASSERT(reply_has_code("copy `สวัสดี`"));
+    TEST_ASSERT(!reply_code_spans(NULL) && !reply_code_spans("a ` b"));
+    TEST_ASSERT(!reply_code_spans("```python\nprint(1)"));
+    TEST_ASSERT(reply_code_spans("```python\nprint('`')\n```"));
+    TEST_ASSERT(reply_code_spans("copy `สวัสดี`") == 1);
+    TEST_ASSERT(reply_code_spans("compare `one` and `two`") == 2);
+    TEST_ASSERT(reply_code_spans("```a ` b``` and `open") == 1);
     TEST_ASSERT(!reply_script_mismatch(r.response_language, " API", 4));
     TEST_ASSERT(!reply_script_mismatch(r.response_language, " GitHub", 7));
     chat_msgs msgs = {0};
@@ -6482,6 +6484,12 @@ static void test_response_language(void) {
         }
         chat_msgs_free(&history);
     }
+    chat_msgs comparison = {0};
+    chat_msgs_push(&comparison, (chat_msg){.role = xstrdup("user"), .content = xstrdup("`x` or `y`")});
+    apply_response_language(&comparison, &r);
+    TEST_ASSERT(comparison.len == 3 && strstr(comparison.v[2].content, "output format"));
+    TEST_ASSERT(strstr(comparison.v[2].content, "français") && !strstr(comparison.v[2].content, "Conserve"));
+    chat_msgs_free(&comparison);
     for (int tool = 0; tool < 2; tool++) {
         chat_msgs sample = {0};
         chat_msgs_push(&sample, (chat_msg){.role = xstrdup(tool ? "tool" : "user"),

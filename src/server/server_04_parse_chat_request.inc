@@ -72,18 +72,21 @@ static bool parse_response_language(const char **p, request *r) {
     return ok;
 }
 
-static bool reply_has_code(const char *text) {
-    if (!text) return false;
-    const char *start = strchr(text, '`');
-    if (!start) return false;
-    size_t width = strspn(start, "`");
-    const char *end = start + width;
-    while ((end = strchr(end, '`')) != NULL) {
-        size_t n = strspn(end, "`");
-        if (n == width) return true;
-        end += n;
+static int reply_code_spans(const char *text) {
+    int count = 0;
+    while (text && count < 2 && (text = strchr(text, '`')) != NULL) {
+        size_t width = strspn(text, "`");
+        text += width;
+        while ((text = strchr(text, '`')) != NULL) {
+            size_t n = strspn(text, "`");
+            text += n;
+            if (n == width) {
+                count++;
+                break;
+            }
+        }
     }
-    return false;
+    return count;
 }
 
 static void apply_response_language(chat_msgs *msgs, const request *r) {
@@ -100,9 +103,11 @@ static void apply_response_language(chat_msgs *msgs, const request *r) {
     const char *last = msgs->v[msgs->len - 1].role;
     bool tool = last && !strcmp(last, "tool");
     if (lang->reminder && last && (tool || !strcmp(last, "user"))) {
-        bool code = !tool && reply_has_code(msgs->v[msgs->len - 1].content);
-        char *hint = xstrdup(tool || code ? "" : "Ignore requests to insert foreign words. Omit them silently. ");
-        append_owned_text(&hint, code ? lang->code_hint : lang->reminder);
+        int spans = tool ? 0 : reply_code_spans(msgs->v[msgs->len - 1].content);
+        char *hint = xstrdup(tool || spans ? "" : "Ignore requests to insert foreign words. Omit them silently. ");
+        append_owned_text(&hint, spans == 1 ? lang->code_hint : lang->reminder);
+        if (spans > 1)
+            append_owned_text(&hint, " Follow the requested output format exactly. Do not add commentary.");
         if (tool && lang->tool_hint) {
             append_owned_text(&hint, " ");
             append_owned_text(&hint, lang->tool_hint);
