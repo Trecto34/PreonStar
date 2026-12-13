@@ -41,10 +41,12 @@ static float *sinks;
 static const size_t sinks_alloc = 4096;
 
 static int run_case(uint32_t n_head, uint32_t n_head_kv, uint32_t n_tok, uint32_t pos0,
-                    bool has_sinks, int iters) {
+                    bool has_sinks, uint32_t v_type, int iters) {
     const uint32_t hd = 256;
     const uint32_t kv_max = pos0 + n_tok, cache_row = n_head_kv * hd;
-    const uint32_t k_rb = cache_row / 32u * 34u, v_rb = cache_row / 32u * 18u;
+    const uint32_t k_rb = cache_row / 32u * 34u;
+    const uint32_t v_blk = v_type == 1u ? 34u : 18u;
+    const uint32_t v_rb = cache_row / 32u * v_blk;
     const uint64_t qf = (uint64_t)n_tok * n_head * hd;
     const int batch_calls = 10; /* 10 full-attention layers per MoE decode token */
 
@@ -61,10 +63,16 @@ static int run_case(uint32_t n_head, uint32_t n_head_kv, uint32_t n_tok, uint32_
             uint16_t d = f16_bits(0.02f + 0.03f * (frand() + 1.0f));
             memcpy(kb, &d, 2);
             for (int i = 0; i < 32; i++) kb[2 + i] = (uint8_t)(int8_t)(127.0f * frand());
-            uint8_t *vb = vh + (size_t)k * v_rb + b * 18u;
-            d = f16_bits(0.05f + 0.05f * (frand() + 1.0f));
-            memcpy(vb, &d, 2);
-            for (int i = 0; i < 16; i++) vb[2 + i] = (uint8_t)(128.0f * frand() + 128.0f);
+            uint8_t *vb = vh + (size_t)k * v_rb + b * v_blk;
+            if (v_type == 1u) {
+                d = f16_bits(0.01f + 0.02f * (frand() + 1.0f));
+                memcpy(vb, &d, 2);
+                for (int i = 0; i < 32; i++) vb[2 + i] = (uint8_t)(int8_t)(127.0f * frand());
+            } else {
+                d = f16_bits(0.05f + 0.05f * (frand() + 1.0f));
+                memcpy(vb, &d, 2);
+                for (int i = 0; i < 16; i++) vb[2 + i] = (uint8_t)(128.0f * frand() + 128.0f);
+            }
         }
     }
     p36_gpu_tensor *q = p36_gpu_tensor_alloc(qf * 4), *qg = p36_gpu_tensor_alloc(qf * 8);
@@ -82,7 +90,7 @@ static int run_case(uint32_t n_head, uint32_t n_head_kv, uint32_t n_tok, uint32_
         setenv("P36_VK_ATTN_DECODE_FA_MIN", arm ? "64" : "0", 1);
         /* Warmup + parity readback */
         if (!p36_gpu_attn_decode_tensor(out, q, qg, kc, vc, NULL, sinks, sinks_alloc, 0, has_sinks,
-                                        pos0, n_tok, n_head, n_head_kv, hd, 1, 2, k_rb, v_rb)) {
+                                        pos0, n_tok, n_head, n_head_kv, hd, 1, v_type, k_rb, v_rb)) {
             fprintf(stderr, "dispatch failed n_tok=%u pos0=%u arm=%d\n", n_tok, pos0, arm);
             exit(1);
         }
@@ -93,7 +101,7 @@ static int run_case(uint32_t n_head, uint32_t n_head_kv, uint32_t n_tok, uint32_
             double t0 = now_us();
             for (int c = 0; c < batch_calls; c++) {
                 if (!p36_gpu_attn_decode_tensor(out, q, qg, kc, vc, NULL, sinks, sinks_alloc, 0, has_sinks,
-                                                pos0, n_tok, n_head, n_head_kv, hd, 1, 2, k_rb, v_rb)) {
+                                                pos0, n_tok, n_head, n_head_kv, hd, 1, v_type, k_rb, v_rb)) {
                     fprintf(stderr, "dispatch failed n_tok=%u pos0=%u arm=%d\n", n_tok, pos0, arm);
                     exit(1);
                 }
@@ -111,8 +119,8 @@ static int run_case(uint32_t n_head, uint32_t n_head_kv, uint32_t n_tok, uint32_
         if (fabs(oa[i]) > max_ref) max_ref = fabs(oa[i]);
     }
     int bad = !(max_abs <= 2e-3 * (max_ref > 1 ? max_ref : 1));
-    printf("gqa%u n_tok=%u pos0=%5u sinks=%d  split %7.1f us  fa %7.1f us  (%.2fx)  max_abs=%.3g max_ref=%.3g %s\n",
-           n_head / n_head_kv, n_tok, pos0, has_sinks, us[0], us[1], us[0] / us[1], max_abs, max_ref, bad ? "FAIL" : "ok");
+    printf("gqa%u v=%s n_tok=%u pos0=%5u sinks=%d  split %7.1f us  fa %7.1f us  (%.2fx)  max_abs=%.3g max_ref=%.3g %s\n",
+           n_head / n_head_kv, v_type == 1u ? "q8" : "q4", n_tok, pos0, has_sinks, us[0], us[1], us[0] / us[1], max_abs, max_ref, bad ? "FAIL" : "ok");
     p36_gpu_tensor_free(q); p36_gpu_tensor_free(qg); p36_gpu_tensor_free(kc);
     p36_gpu_tensor_free(vc); p36_gpu_tensor_free(out);
     free(qh); free(qgh); free(kh); free(vh); free(oa); free(ob);
@@ -133,14 +141,19 @@ int main(int argc, char **argv) {
     for (int g = 0; g < 2; g++) {
         /* dense Qwen3.8 24/4, then 35B-A3B MoE 16/2 */
         uint32_t nh = g ? 16 : 24, nkv = g ? 2 : 4;
-        bad |= run_case(nh, nkv, 1, 1023, true, 5);    /* short ctx (below default 4096 threshold) */
-        bad |= run_case(nh, nkv, 1, 4095, false, 5);   /* ctx 4096 threshold */
-        bad |= run_case(nh, nkv, 1, 4110, true, 5);    /* ragged partial-group tail */
-        bad |= run_case(nh, nkv, 1, 8191, false, 5);   /* ctx 8192 */
-        bad |= run_case(nh, nkv, 1, 16383, true, 5);   /* ctx 16384 */
-        bad |= run_case(nh, nkv, 1, 32767, true, 5);   /* ctx 32768 */
-        bad |= run_case(nh, nkv, 4, 8188, false, 5);   /* 4-token MTP verify at 8k */
-        bad |= run_case(nh, nkv, 4, 16380, true, 5);   /* 4-token MTP verify at 16k */
+        bad |= run_case(nh, nkv, 1, 1023, true, 2, 5);    /* short ctx (below default 4096 threshold) */
+        bad |= run_case(nh, nkv, 1, 4095, false, 2, 5);   /* ctx 4096 threshold */
+        bad |= run_case(nh, nkv, 1, 4110, true, 2, 5);    /* ragged partial-group tail */
+        bad |= run_case(nh, nkv, 1, 8191, false, 2, 5);   /* ctx 8192 */
+        bad |= run_case(nh, nkv, 1, 16383, true, 2, 5);   /* ctx 16384 */
+        bad |= run_case(nh, nkv, 1, 32767, true, 2, 5);   /* ctx 32768 */
+        bad |= run_case(nh, nkv, 4, 8188, false, 2, 5);   /* 4-token MTP verify at 8k */
+        bad |= run_case(nh, nkv, 4, 16380, true, 2, 5);   /* 4-token MTP verify at 16k */
+        /* Q8_0 V fast path parity */
+        bad |= run_case(nh, nkv, 1, 1023, true, 1, 3);
+        bad |= run_case(nh, nkv, 1, 4110, true, 1, 3);
+        bad |= run_case(nh, nkv, 1, 16383, true, 1, 3);
+        bad |= run_case(nh, nkv, 4, 8188, false, 1, 3);
     }
     p36_gpu_cleanup();
     printf(bad ? "FAIL\n" : "PASS\n");

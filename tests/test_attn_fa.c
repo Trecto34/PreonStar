@@ -40,10 +40,12 @@ static float *sinks;
 static const size_t sinks_alloc = 4096;
 
 static int run_case(uint32_t n_head, uint32_t n_head_kv, uint32_t n_tok, uint32_t pos0,
-                    bool has_sinks, int iters) {
+                    bool has_sinks, uint32_t v_type, int iters) {
     const uint32_t hd = 256;
     const uint32_t kv_max = pos0 + n_tok, cache_row = n_head_kv * hd;
-    const uint32_t k_rb = cache_row / 32u * 34u, v_rb = cache_row / 32u * 18u;
+    const uint32_t k_rb = cache_row / 32u * 34u;
+    const uint32_t v_blk = v_type == 1u ? 34u : 18u;
+    const uint32_t v_rb = cache_row / 32u * v_blk;
     const uint64_t qf = (uint64_t)n_tok * n_head * hd;
 
     float *qh = malloc(qf * 4), *qgh = malloc(qf * 8);
@@ -60,10 +62,16 @@ static int run_case(uint32_t n_head, uint32_t n_head_kv, uint32_t n_tok, uint32_
             uint16_t d = f16_bits(0.02f + 0.03f * (frand() + 1.0f));
             memcpy(kb, &d, 2);
             for (int i = 0; i < 32; i++) kb[2 + i] = (uint8_t)(int8_t)(127.0f * frand());
-            uint8_t *vb = vh + (size_t)k * v_rb + b * 18u;
-            d = f16_bits(0.05f + 0.05f * (frand() + 1.0f));
-            memcpy(vb, &d, 2);
-            for (int i = 0; i < 16; i++) vb[2 + i] = (uint8_t)(128.0f * frand() + 128.0f);
+            uint8_t *vb = vh + (size_t)k * v_rb + b * v_blk;
+            if (v_type == 1u) {
+                d = f16_bits(0.01f + 0.02f * (frand() + 1.0f));
+                memcpy(vb, &d, 2);
+                for (int i = 0; i < 32; i++) vb[2 + i] = (uint8_t)(int8_t)(127.0f * frand());
+            } else {
+                d = f16_bits(0.05f + 0.05f * (frand() + 1.0f));
+                memcpy(vb, &d, 2);
+                for (int i = 0; i < 16; i++) vb[2 + i] = (uint8_t)(128.0f * frand() + 128.0f);
+            }
         }
     }
     p36_gpu_tensor *q = p36_gpu_tensor_alloc(qf * 4), *qg = p36_gpu_tensor_alloc(qf * 8);
@@ -83,7 +91,7 @@ static int run_case(uint32_t n_head, uint32_t n_head_kv, uint32_t n_tok, uint32_
         for (int it = 0; it < iters + 1; it++) {
             double t0 = now_ms();
             if (!p36_gpu_attn_decode_tensor(out, q, qg, kc, vc, NULL, sinks, sinks_alloc, 0, has_sinks,
-                                            pos0, n_tok, n_head, n_head_kv, hd, 1, 2, k_rb, v_rb)) {
+                                            pos0, n_tok, n_head, n_head_kv, hd, 1, v_type, k_rb, v_rb)) {
                 fprintf(stderr, "dispatch failed n_tok=%u pos0=%u arm=%d\n", n_tok, pos0, arm);
                 exit(1);
             }
@@ -102,8 +110,8 @@ static int run_case(uint32_t n_head, uint32_t n_head_kv, uint32_t n_tok, uint32_
     /* f16 K/V LDS staging (default; P36_VK_ATTN_FA_F16=0 for f32) drifts ~1e-3 from
      * the f32 qtile2 reference; 2e-3 is p36_test's attention quality bound. */
     int bad = !(max_abs <= 2e-3 * (max_ref > 1 ? max_ref : 1));
-    printf("gqa%u n_tok=%4u pos0=%5u sinks=%d  qtile2 %8.2f ms  fa %8.2f ms  (%.2fx)  max_abs=%.3g max_ref=%.3g %s\n",
-           n_head / n_head_kv, n_tok, pos0, has_sinks, ms[0], ms[1], ms[0] / ms[1], max_abs, max_ref, bad ? "FAIL" : "ok");
+    printf("gqa%u v=%s n_tok=%4u pos0=%5u sinks=%d  ref %8.2f ms  fa %8.2f ms  (%.2fx)  max_abs=%.3g max_ref=%.3g %s\n",
+           n_head / n_head_kv, v_type == 1u ? "q8" : "q4", n_tok, pos0, has_sinks, ms[0], ms[1], ms[0] / ms[1], max_abs, max_ref, bad ? "FAIL" : "ok");
     p36_gpu_tensor_free(q); p36_gpu_tensor_free(qg); p36_gpu_tensor_free(kc);
     p36_gpu_tensor_free(vc); p36_gpu_tensor_free(out);
     free(qh); free(qgh); free(kh); free(vh); free(oa); free(ob);
@@ -125,15 +133,19 @@ int main(int argc, char **argv) {
     for (int g = 0; g < 2; g++) {
         /* dense Qwen3.8 24/4, then 35B-A3B MoE 16/2 */
         uint32_t nh = g ? 16 : 24, nkv = g ? 2 : 4;
-        bad |= run_case(nh, nkv, 2, 0, false, 3);        /* smallest prefill */
-        bad |= run_case(nh, nkv, 7, 1024, true, 3);      /* ragged token tile */
-        bad |= run_case(nh, nkv, 256, 0, false, 3);      /* first chunk */
-        bad |= run_case(nh, nkv, 256, 3968, true, 3);    /* tile straddles the 4096-key group edge */
-        bad |= run_case(nh, nkv, 256, 7936, false, 3);   /* ctx 8192, eager-sliced path */
-        bad |= run_case(nh, nkv, 256, 16128, true, 2);   /* ctx 16384 */
-        bad |= run_case(nh, nkv, 1024, 7936, true, 2);   /* several attn_chunk slices: tok_base != 0 */
-        bad |= run_case(nh, nkv, 2, 8190, false, 5);    /* 2-token step at long ctx (MTP verify / tiny chunks) */
-        bad |= run_case(nh, nkv, 16, 8176, false, 5);   /* 16-token chunk at long ctx */
+        bad |= run_case(nh, nkv, 2, 0, false, 2, 3);        /* smallest prefill */
+        bad |= run_case(nh, nkv, 7, 1024, true, 2, 3);      /* ragged token tile */
+        bad |= run_case(nh, nkv, 256, 0, false, 2, 3);      /* first chunk */
+        bad |= run_case(nh, nkv, 256, 3968, true, 2, 3);    /* tile straddles the 4096-key group edge */
+        bad |= run_case(nh, nkv, 256, 7936, false, 2, 3);   /* ctx 8192, eager-sliced path */
+        bad |= run_case(nh, nkv, 256, 16128, true, 2, 2);   /* ctx 16384 */
+        bad |= run_case(nh, nkv, 1024, 7936, true, 2, 2);   /* several attn_chunk slices: tok_base != 0 */
+        bad |= run_case(nh, nkv, 2, 8190, false, 2, 5);    /* 2-token step at long ctx (MTP verify / tiny chunks) */
+        bad |= run_case(nh, nkv, 16, 8176, false, 2, 5);   /* 16-token chunk at long ctx */
+        /* Q8_0 V fast path parity */
+        bad |= run_case(nh, nkv, 7, 1024, true, 1, 2);
+        bad |= run_case(nh, nkv, 256, 3968, true, 1, 2);
+        bad |= run_case(nh, nkv, 16, 8176, false, 1, 2);
     }
     p36_gpu_cleanup();
     printf(bad ? "FAIL\n" : "PASS\n");
