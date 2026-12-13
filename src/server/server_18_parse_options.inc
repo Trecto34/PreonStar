@@ -6386,6 +6386,7 @@ static void test_response_language(void) {
         request selected = {0};
         TEST_ASSERT(parse_response_language(&value, &selected) && selected.response_language);
         const struct reply_language *lang = selected.response_language;
+        TEST_ASSERT(!lang->reminder || (lang->code_hint && *lang->code_hint));
         TEST_ASSERT(!reply_script_mismatch(lang, native[i], strlen(native[i])));
         TEST_ASSERT(!reply_script_mismatch(lang, "฿120 € ١٢ 30°C API 🙂", strlen("฿120 € ١٢ 30°C API 🙂")));
         for (int j = 0; other[j]; j++) {
@@ -6488,7 +6489,7 @@ static void test_response_language(void) {
         apply_response_language(&sample, &r);
         TEST_ASSERT(sample.len == 3 && !strcmp(sample.v[1].content, "copy `สวัสดี`"));
         const char *hint = sample.v[2].content;
-        TEST_ASSERT((strstr(hint, "only the exact code") != NULL) == !tool);
+        TEST_ASSERT((strstr(hint, "Conserve le code") != NULL) == !tool);
         TEST_ASSERT((strstr(hint, "Traduis") != NULL) == tool);
         TEST_ASSERT(!strstr(hint, "Omit") && !strstr(hint, "สวัสดี"));
         chat_msgs_free(&sample);

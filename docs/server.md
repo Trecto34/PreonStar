@@ -501,7 +501,7 @@ All optional and ignored unless sent:
   The server adds a fixed system instruction. Except for Korean, it also adds
   a short system reminder. After a user message, it asks the model to skip
   conflicting requests to insert foreign words. If the final user message
-  contains a matching pair of backtick runs, the reminder instead limits the
+  contains a matching pair of backtick runs, a reminder in the selected language limits the
   language instruction to prose and asks for verbatim code on code-only
   requests. This heuristic does not guarantee exact copies or parse Markdown.
   After a tool result, it asks
