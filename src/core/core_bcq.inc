@@ -938,6 +938,14 @@ static bool bcq_parse_manifest(bcq_manifest *mf, const char *dir) {
                                             break;
                                         }
                                     }
+                                } else if (strcmp(fbuf, "codebook_overrides") == 0 || strcmp(fbuf, "nf4_levels") == 0) {
+                                    /* Runtime uses one global codebook + fixed NF4 table; fail loudly
+                                     * rather than silently decoding per-layer overrides wrong (PS-04). */
+                                    if (!bcq_j_null(&c)) {
+                                        char emsg[160];
+                                        snprintf(emsg, sizeof(emsg), "BCQ: per-layer %s in layer %u is not supported by this runtime", fbuf, lm.layer);
+                                        p36_die(emsg);
+                                    }
                                 } else ok = bcq_j_skip(&c);
                                 if (!ok) break;
                                 if (bcq_j_eat(&c, ',')) continue;
@@ -1515,6 +1523,15 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         memcpy(q->ple_mult,   bcq_st_ptr(&trunk_st, sm, NULL), sizeof(q->ple_mult));
         memcpy(q->ple_offset, bcq_st_ptr(&trunk_st, so, NULL), sizeof(q->ple_offset));
         memcpy(q->ple_vocab,  bcq_st_ptr(&trunk_st, sv, NULL), sizeof(q->ple_vocab));
+        for (int h = 0; h < 16; h++) {
+            if (q->ple_vocab[h] == 0 ||
+                (mf.has_ple && (uint64_t)q->ple_offset[h] + (uint64_t)q->ple_vocab[h] > mf.ple_rows)) {
+                char emsg[160];
+                snprintf(emsg, sizeof(emsg), "BCQ: invalid PLE hash bounds on head %d (off=%llu vocab=%llu rows=%llu)",
+                         h, (unsigned long long)q->ple_offset[h], (unsigned long long)q->ple_vocab[h], (unsigned long long)mf.ple_rows);
+                p36_die(emsg);
+            }
+        }
         q->ple_eos_id = cfg_eos_id;
         q->ple_image_id = cfg_img_id;
     }

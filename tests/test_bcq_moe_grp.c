@@ -167,8 +167,8 @@ static void pack_expert_mat(uint32_t *blob, uint32_t *cursor_w, uint32_t cid, ui
     int is_u8 = (cid & 0x100u) != 0u;
     uint32_t base_w = *cursor_w;
     uint32_t lo_w = (base_c == 6u) ? (N * (K / 8u)) : (N * (K / 16u));
-    uint32_t hi_len_w = (base_c == 3u) ? (N * (K / 64u)) : 0u;
-    uint32_t hi_w = (base_c == 3u) ? lo_w : 0u;
+    uint32_t hi_len_w = (base_c == 4u) ? (2u * N * (K / 64u)) : ((base_c == 3u) ? (N * (K / 64u)) : 0u);
+    uint32_t hi_w = (base_c == 3u || base_c == 4u) ? lo_w : 0u;
     uint32_t sc_w = lo_w + hi_len_w;
     uint32_t ng = K / 128u;
     uint32_t sc_len_w = is_u8 ? ((N * ng + 3u) / 4u + (N + 1u) / 2u) : ((N * ng + 1u) / 2u);
@@ -244,12 +244,11 @@ int main(void) {
     vk_kern k_red    = load_kern(&c, "vulkan/bcq_moe_reduce.spv", 2, 16);
 
     /* Qwen4 dimensions: K=2048, I=512, top_k=8, M=24 (>=16 grouped threshold), 8 experts
-     * covering ALL 6 combinations: (pv2, pv25, nf4b) x (fp16 scales, u8 0x100 scales). */
+     * covering ALL 8 combinations: (pv2, pv25, pv3, nf4b) x (fp16 scales, u8 0x100 scales). */
     const uint32_t M = 24, K = 2048, I = 512, top_k = 8, n_exp = 256;
     const uint32_t test_cids[8] = {
-        0x102u, 0x103u, 0x106u, /* u8 scales: pv2 (2), pv25 (3), nf4b (6) */
-        0x002u, 0x003u, 0x006u, /* fp16 scales: pv2, pv25, nf4b */
-        0x103u, 0x102u          /* extra u8 pv25 & pv2 */
+        0x102u, 0x103u, 0x104u, 0x106u, /* u8 scales: pv2 (2), pv25 (3), pv3 (4), nf4b (6) */
+        0x002u, 0x003u, 0x004u, 0x006u  /* fp16 scales: pv2, pv25, pv3, nf4b */
     };
 
     /* Global codebook CB[192] u32 */
@@ -259,6 +258,8 @@ int main(void) {
     for (int i = 32; i < 48; i++)
         cb[i] = (uint32_t)f32_to_f16(frand()) | ((uint32_t)f32_to_f16(frand()) << 16);
     for (int i = 64; i < 96; i++)
+        cb[i] = (uint32_t)f32_to_f16(frand()) | ((uint32_t)f32_to_f16(frand()) << 16);
+    for (int i = 128; i < 192; i++)
         cb[i] = (uint32_t)f32_to_f16(frand()) | ((uint32_t)f32_to_f16(frand()) << 16);
 
     /* Pack 8 experts (IDs 0..7) into blob + expert_table[256][8] */

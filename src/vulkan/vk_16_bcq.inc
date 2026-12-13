@@ -617,6 +617,7 @@ static int p36_vk_bcq_ensure_scratch_unlocked(uint64_t need_x16, uint64_t need_m
         p36_vk_tensor_free_unlocked(p36_vk_bcq.x16_buf);
         p36_vk_bcq.x16_buf = p36_vk_tensor_alloc_kind_unlocked(need_x16, true, false);
         p36_vk_bcq.x16_bytes = p36_vk_bcq.x16_buf ? need_x16 : 0;
+        p36_vk_bcq.x16_src_root = NULL; /* invalidate cached WHT/F16 input on realloc (PS-04) */
         if (!p36_vk_bcq.x16_buf) return 0;
     }
     if (need_mid > p36_vk_bcq.mid_bytes) {

@@ -98,14 +98,17 @@ void main() {
     const uint m = gl_WorkGroupID.y;
     const uint row = gl_WorkGroupID.x * 32u + (gl_LocalInvocationID.x >> 3u);
     const uint j = gl_LocalInvocationID.x & 7u; /* 8 lanes/row */
-    if (m >= pc.M || row >= pc.N) return;
+    if (m >= pc.M) return;
 
+    /* Load codebook registers across all lanes BEFORE row guard to avoid subgroupShuffle UB (PS-04). */
     const uint lane = gl_SubgroupInvocationID;
     const uint cb_nf4  = cb[lane & 15u];
     const uint cb_pv2  = cb[32u + (lane & 15u)];
     const uint cb_pv25 = cb[64u + lane];
     const uint cb_pv3a = cb[128u + lane];
     const uint cb_pv3b = cb[160u + lane];
+    const bool row_ok = (row < pc.N);
+    const uint r_safe = min(row, pc.N - 1u);
     const uint ng = pc.K >> 7u; /* 4 for K=512 */
     const uint k8 = pc.K >> 3u; /* 64 uvec4 per expert act row */
 
@@ -139,11 +142,11 @@ void main() {
             const bool is_pv3 = (cid == 4u);
             const uint cbreg = is_pv3 ? cb_pv3a : (has_hi ? cb_pv25 : cb_pv2);
             const uint nl = pc.K >> 6u; /* 8 */
-            const uvec4 w = w4[bw4 + row * nl + j];
-            const uint hv = has_hi ? w1[base_w + hi_w + row * nl + j] : 0u;
+            const uvec4 w = w4[bw4 + r_safe * nl + j];
+            const uint hv = has_hi ? w1[base_w + hi_w + r_safe * nl + j] : 0u;
             /* pv3 bit-5 plane follows the bit-4 plane, N * nl words later */
-            const uint hv2 = is_pv3 ? w1[base_w + hi_w + pc.N * nl + row * nl + j] : 0u;
-            const float sc = read_scale_sel(base_sc, row, j >> 1u, ng, srows, u8sc);
+            const uint hv2 = is_pv3 ? w1[base_w + hi_w + pc.N * nl + r_safe * nl + j] : 0u;
+            const float sc = read_scale_sel(base_sc, r_safe, j >> 1u, ng, srows, u8sc);
             uvec4 xv[8];
             [[unroll]] for (uint e = 0u; e < 8u; e++) xv[e] = a4[ab8 + e * 8u + j];
             acc = sc * dot_pv(w, xv, hv, hv2, cbreg, cb_pv3b, has_hi, is_pv3);
@@ -152,8 +155,8 @@ void main() {
             const uint nl = pc.K >> 5u; /* 16 */
             [[unroll]] for (uint h = 0u; h < 2u; h++) {
                 const uint li = j + (h << 3u); /* 0..15 */
-                const uvec4 w = w4[bw4 + row * nl + li];
-                const float sc = read_scale_sel(base_sc, row, li >> 2u, ng, srows, u8sc);
+                const uvec4 w = w4[bw4 + r_safe * nl + li];
+                const float sc = read_scale_sel(base_sc, r_safe, li >> 2u, ng, srows, u8sc);
                 uvec4 xv[4];
                 [[unroll]] for (uint e = 0u; e < 4u; e++) xv[e] = a4[ab8 + e * 16u + li];
                 acc += sc * dot_nf4(w, xv, cb_nf4);
@@ -166,7 +169,7 @@ void main() {
     total += subgroupShuffleXor(total, 4u);
     total += subgroupShuffleXor(total, 2u);
     total += subgroupShuffleXor(total, 1u);
-    if (j == 0u) {
+    if (j == 0u && row_ok) {
 #ifdef SLOT_SPLIT
         /* total already carries the router weight (total += wt * acc above): the reduce is a plain slot sum.
          * Multiplying by topk_wts again here was the 2026-12-10 wrong-output bug (wt^2). */
