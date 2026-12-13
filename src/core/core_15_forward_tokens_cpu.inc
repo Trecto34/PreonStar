@@ -3318,12 +3318,41 @@ static bool p36_vulkan_spec_commit_partial(p36_session *s, uint32_t commit_n) {
 static bool p36_vulkan_spec_rewind(p36_session *s, uint32_t keep_n) {
     p36_vulkan_runtime *rt;
     if (!s) return false;
-    if (keep_n > 0) return p36_vulkan_spec_commit_partial(s, keep_n);
+    rt = (p36_vulkan_runtime *)s->runtime;
+    if (keep_n > 0) {
+        if (!p36_vulkan_spec_commit_partial(s, keep_n)) return false;
+        /* Restore MTP layer-40 QSA raw tail to post-start_pos, then replay [1..keep_n-1]
+         * so MTP QSA pooled blocks stay aligned after a mid-block server rewind (PS-02). */
+        if (rt && g_p36_qwen4.mtp_bcq_ready && rt->mtp_enabled) {
+            if (rt->qsa_kraw_tail[P36_N_LAYER] && rt->qsa_spec_kraw_tail[P36_N_LAYER]) {
+                if (!p36_gpu_tensor_copy(rt->qsa_kraw_tail[P36_N_LAYER], 0,
+                                         rt->qsa_spec_kraw_tail[P36_N_LAYER], 0,
+                                         4u * 128u * sizeof(float))) return false;
+            }
+            const char *ref_env = getenv("P36_MTP_REFRESH");
+            if (keep_n > 1u && (!ref_env || ref_env[0] != '0') &&
+                (int)(s->spec_tail_start + keep_n) <= s->checkpoint.len) {
+                p36_gpu_tensor *h_slice = p36_gpu_tensor_view(
+                    rt->q4_x, 0, (uint64_t)(keep_n - 1u) * P36_Q4_HC * P36_N_EMBD * sizeof(float));
+                bool ok = h_slice && p36_qwen4_mtp_forward_slice(
+                    s, s->checkpoint.v + s->spec_tail_start + 1u, h_slice,
+                    s->spec_tail_start + 1u, keep_n - 1u, false, true, NULL, 0u);
+                p36_gpu_tensor_free(h_slice);
+                if (!ok) return false;
+            }
+        }
+        return true;
+    }
     /* Nothing of the verified tail is kept: the snapshot is exactly the state after the
      * last kept token.  Its logits are gone, so mark them stale (p36_session_sync then
      * refuses to reuse the state for an identical prompt). */
-    rt = (p36_vulkan_runtime *)s->runtime;
     if (!rt || !p36_vulkan_spec_frontier_restore(rt)) return false;
+    if (g_p36_qwen4.mtp_bcq_ready && rt->mtp_enabled &&
+        rt->qsa_kraw_tail[P36_N_LAYER] && rt->qsa_spec_kraw_tail[P36_N_LAYER]) {
+        if (!p36_gpu_tensor_copy(rt->qsa_kraw_tail[P36_N_LAYER], 0,
+                                 rt->qsa_spec_kraw_tail[P36_N_LAYER], 0,
+                                 4u * 128u * sizeof(float))) return false;
+    }
     s->gpu_top2_valid = false;
     s->logits_host_valid = false;
     s->spec_bonus_valid = false;
