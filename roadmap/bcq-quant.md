@@ -601,6 +601,9 @@ Noise floor: assistant-only deltas under ~0.002 KL are not resolved (79 of 120 c
 | v4a-cal4a + u8 group scales only (`V5-2A` step A) | 11.97 GiB | | | | | **0.0671** | −0.0002 [−0.0009, +0.0006] vs rebuilt: the grid is free -> **kept** |
 | v4a-cal4a + u8 scales + reinvested alloc (`V5-2A` step B) | 11.97 GiB | 0.0292 | 0.0509 | 0.0634 | 0.0774 | **0.0619** / 92.99% | −0.0053 [−0.0070, −0.0037] vs rebuilt: **kept** |
 | v4a-cal4a + u8 + fitted per-(layer,projection) codebooks (`V5-2B`) | 11.97 GiB | 0.0313 | 0.0510 | 0.0687 | 0.0780 | **0.0641** / 92.91% | +0.0021 [−0.0001, +0.0046] vs u8: **rejected** |
+| **v3.0 (`u8` + bucketed head, `p36`) — Q4 PLE** | **11.80 GiB** | 0.0308 | 0.0584 | 0.0662 | 0.0801 | **0.0655** (raw 0.3190) | shipped daily driver (`068c5a8b`, −171 MiB head not yet reinvested) |
+| **v3.0 (`p36`) — Q8_0 PLE** (2026-12-13, disk-only) | **11.80 GiB** | 0.0316 | 0.0573 | 0.0657 | 0.0786 | **0.0647** (raw 0.3141) | asst −0.0008 [0.0000, +0.0017]; raw −0.0049 [+0.0005, +0.0093]; `code` 0.1399→0.1247 (−10.9%) |
+| **v3.0 (`p36@85cbe97`) — Q8_0 PLE + E1/E3/E5 `q8/q8` KV** | **11.80 GiB** | — | — | — | — | **0.0625** (raw **0.2970**, top-1 **87.02%**) | asst −0.0022 [+0.0011, +0.0032] vs B0 (−0.0030 vs Q4 PLE); raw −5.46% (`agentic_code` −7.4%, `tools` −6.6%, `pos0` −38.4%); 8K decode 95.1 t/s (+18.8% vs `q4/q4`), 2K MTP 163.0 t/s, 64K MTP 114.1 t/s (`429 MiB` min avail) |
 
 - **cal4a recipe** (kept, both levers significant): `bcq-quant/bench/make_cal4a.py` builds cal2's exact 64 calib rows
   (labelled repack asserted equal) + SWE rows matching cal3's 13,353 SWE calib tokens, with per-token domain
@@ -800,24 +803,23 @@ calibration work).
 
 ### 10.1 Baseline and target UMA budget
 
-Baseline `v4a-cal4a`, 11.97 GiB (§9.1):
+Current shipped baseline **v3.0** (`v4a-cal4a-u8-hb995ml995`, **11.80 GiB** GPU resident — already includes `V5-2A` `u8` expert scales and §8.2 bucketed `lm_head`, 2026-12-11):
 
-- **Quality:** `0.0674` torch eval6 assistant KL (92.65% top-1); WikiText-2 `7.7931` (p36 `eval6` validating now).
-- **Speed:** `89.1 t/s` (2K), `86.5 t/s` (8K), `~74.9 t/s` (64K Q8/Q4) with MTP off; `134.8–142.7 t/s` with MTP
-  (`--mtp-draft 5 --mtp-margin 1.0`).
-- **Memory cliff:** 64K Q8/Q4 sits right on the 250 MiB guard (232–277 MiB min `MemAvailable`, 13,064 MiB peak GTT).
+- **Quality:** `0.0619` torch / `0.0655` p36 eval6 assistant KL (`0.0647` with Q8_0 PLE); raw all-6 KL `0.3190` (`0.3141` with Q8_0 PLE, `code` −10.9%).
+- **Speed:** `96.3 t/s` M=1 / `151.9 t/s` MTP at 2K (after bucketed head + MoE slot-split, §8.1–8.2).
+- **Unused headroom from bucketed `lm_head`:** head dropped `493 → 322 MiB` (**−171 MiB**), reducing resident size from `11.97 → 11.80 GiB`. None of those 171 MiB have been reinvested into routed experts yet.
 
-Target `v5`-native resident footprint (~11.75–11.85 GiB):
+Target `v5`-native resident footprint (**~11.80–11.97 GiB**, keeping v3.0's size or returning to v4a's 11.97 GiB):
 
-| Component | `v4a-cal4a` now | `v5`-native target | Delta | Notes |
+| Component | v3.0 now (`11.80 GiB`) | `v5`-native target | Delta | Notes |
 |---|---:|---:|---:|---|
-| Routed experts (40 × 256) | 10.013 GiB (2.67 bpw) | 10.013–10.11 GiB (~2.73–2.76 eff. payload) | 0 to +100 MiB | `u8` scales free ~200 MiB of metadata → pure weight bits (§10.4 `V5-2A`) |
+| Routed experts (40 × 256) | 10.012 GiB (`u8` scales, 2.67 bpw) | 10.11–10.28 GiB (~2.74–2.81 eff. bpw) | +99 to +270 MiB | reinvest `V5-1B` trunk savings (+99 MiB) and/or bucketed-head savings (+171 MiB); `V5-2C` `mul1`+`g256` adds ~120+ MiB inside same bytes |
 | `hc` (40L) | 328 MiB (`q8r`) | 328 MiB (`q8r`) | 0 MiB | keep `q8r` (Ora 2.6bpw also keeps all 40L at `Q8_0`) |
-| `lm_head` | 493 MiB (`q8r`) | 372 MiB (`q6r`) | −121 MiB | 11-point importance-weighted clip search; Ora 2.6bpw uses `Q5_K` |
-| `attn` (10L, excl. `attn_v`) | 277 MiB (`q8r`) | ~208 MiB (`q6r`, `v` kept `q8r`) | −69 MiB | Ora 2.6bpw uses `IQ3_S`/`IQ4_XS` (`v` at `Q6_K`) |
-| `shared_expert` (40L) | 122 MiB (`q8r`) | ~92 MiB (`q6r`) | −30 MiB | Ora 2.6bpw uses `IQ3_S`/`IQ4_XS` |
-| `gdn` / SSM (30L) | 735 MiB (`q6r`) | 735 MiB (`q6r`) (later: ~540 MiB 4-bit) | 0 (later −195 MiB) | Ora 2.6bpw uses `IQ4_XS`/`Q5_K`; 4-bit pass is §10.5 |
-| **Total resident GPU** | **11.978 GiB** | **~11.75–11.85 GiB** | **−120 to −220 MiB** | safely clears 64K Q8/Q4 + MTP above the 250 MiB guard |
+| `lm_head` | **322 MiB** (bucketed: 72.7K `q8r` + 175.6K `nf4b`) | **322 MiB** (already landed) | 0 MiB | beat the old `q6r` plan (−171 vs −121 MiB) at +0.0000 eval6 KL |
+| `attn` (10L, excl. `attn_v`) | 277 MiB (`q8r`) | ~208 MiB (`q6r` GPTQ, `v` kept `q8r`) | −69 MiB | `V5-1B`; Ora 2.6bpw uses `IQ3_S`/`IQ4_XS` (`v` at `Q6_K`) |
+| `shared_expert` (40L) | 122 MiB (`q8r`) | ~92 MiB (`q6r` GPTQ) | −30 MiB | `V5-1B`; Ora 2.6bpw uses `IQ3_S`/`IQ4_XS` |
+| `gdn` / SSM (30L) | 735 MiB (`q6r`) | 735 MiB (`q6r`) (later: ~540 MiB selective `nf4b`) | 0 (later −195 MiB) | Ora 2.6bpw uses `IQ4_XS`/`Q5_K`; 4-bit pass is §10.5 |
+| **Total resident GPU** | **11.80 GiB** | **~11.80 GiB** (or 11.97 GiB w/ full head reinvest) | **0 to +171 MiB** | keeps 64K Q8/Q4 headroom above the 250 MiB guard |
 
 External tensor-map reference for the Ora 2.6bpw column: `ora_tensor_map.txt`.
 
@@ -855,39 +857,23 @@ flipping expert routes, even though the `q8r` router itself is 0.99 clean on tea
   nothing from L15 on, so the accumulated drift belongs to the hidden states: this slot is now `1D` (GPTAQ),
   which applies the asymmetric `X_q`/`X_t` correction inside P4 instead of patching the router downstream.
 
-#### V5-1B — Trunk `q6r` arbitrage (−220 MiB UMA, +6–9% decode, §9.3 item 2, `1A`)
+#### V5-1B — Trunk `q6r` GPTQ + expert byte reinvestment (0 new shaders, ~100–270 MiB → experts)
 
-Pending the Phase 0 verdict on `eval6/v4a_cal4a_trunkq6r.kl` (§9.1 has RTN at `+0.0011 [+0.0002, +0.0019]`,
-just over the bar; RTN is an upper bound, P4 would GPTQ the trunk).
+Bucketed `lm_head` (§8.2) already landed and beat the original `q6r` head plan (**−171 MiB** vs −121 MiB, `+0.0000` eval6 KL, +4.5% M=1 / +7.7% MTP), shrinking v3.0 to `11.80 GiB` without reinvesting a single byte into experts yet.
 
-- Add the `q6r` FlashHead layout to `gguf-tools/bcq_pack.py` / `p36` for `lm_head` (−121 MiB) using an 11-point
-  activation-weighted clip search (`γ ∈ [0.80, 1.00]`). Move `attn` (`q`, `k`, `o` — keeping `attn_v` at `q8r`)
-  and `shared_expert` to `q6r` (−99 MiB).
-- **UMA split:** bank ~120–150 MiB directly for safe 64K Q8/Q4 + MTP headroom; optionally reinvest ~70–100 MiB
-  into routed experts if `v4a` benefits.
-- **Gate:** bit-exact pack, eval6 KL delta `≤ +0.001`, measured BC-250 `MemAvailable` gain and measured
-  `p36-bench` speedup (estimated ~95–105 t/s base / ~147–156 t/s MTP at short–mid context, ~80–82 t/s at 64K base).
+- **Trunk arbitrage (−99 MiB, +decode speed):** move `attn` (`q`, `k`, `o` — keeping `attn_v` at `q8r`, −69 MiB) and `shared_expert` (−30 MiB) from `q8r → q6r` inside **P4 GPTQ** (the §9.1 `+0.0011` ablation was un-GPTQ'd RTN and included `lm_head`). `q6r` dense shaders already exist in `p36`.
+- **Reinvestment into routed experts (at fixed size):**
+  - **Keep `11.80 GiB`:** reinvest the **+99 MiB** from trunk `q6r` straight into P3 expert tiers (~−0.003 KL projected, plus faster trunk decode).
+  - **Keep `11.97 GiB` (v4a daily-driver size):** reinvest both the **171 MiB** already freed by bucketed `lm_head` and the **99 MiB** trunk savings (**+270 MiB** total into experts — ~1.5× `V5-2A`'s +180 MiB jump that gave −0.0053 KL, projecting **~−0.005 to −0.007 KL** down toward `0.055–0.057` torch).
+- **Gate:** bit-exact pack, net eval6 assistant KL improvement outside the `ci.py` 95% CI after reinvestment (and trunk-only `q6r` GPTQ cost ≤ +0.0005), 64K Q8/Q4 `MemAvailable` guard pass, and measured `p36-bench` neutral-or-faster decode.
 
-#### V5-1C — Calibration, mid-peak allocation & asymmetric rounding (pure Python, RTX 3080)
+#### V5-1C — Calibration & KronQ sensitivity allocation (pure Python, RTX 3080, 0 extra bytes)
 
-**GPTAQ verdict (2026-12-09): rejected**, 0.0697 vs 0.0674 (+0.0023, significant), routing overlap flat
-(0.8559 vs 0.8564). See §9.1 for the guards found the hard way (cold-expert inversion at L35).
+**GPTAQ verdict (2026-12-09): REJECTED** (`0.0697` vs `0.0674`, `+0.0023` significant, routing overlap flat `0.8559` vs `0.8564`; closed, see §9.1). Remaining open Python-only levers:
 
-EA-CDB + Portuguese/General tag + BF16 self-calibrated trace (§9.3 items 3–5):
-
-- Stream extra batches in P1 **strictly for under-sampled experts** (check the exact default threshold `r` in
-  `darren-fzq1/EAQuant`), add a Portuguese + general-prose domain tag (to undo cal4a's +1.1% WikiText drift and
-  protect non-English experts), and replace cal3's 2-bit-generated traces with BF16 self-sampled traces. Save
-  per-domain Hessians `H_d` separately for zero-cost mixture sweeps.
-- **KronQ sensitivity in P3** (arXiv:2607.07964v2): record `tr(H_G)` on a small assistant-KL backward slice and
-  fold `tr(H_G)·tr(H_X)` + per-expert residual MSE into P3. Target: fix BCQ's flat L0–L34 allocation (§9.1) where
-  Ora's 2.6bpw/3.5bpw maps show a sharp L15–L29 sensitivity peak.
-- **GPTAQ / Qronos in P4** (arXiv:2504.02692 / 2505.11695): implement behind a flag directly from
-  `Intelligent-Computing-Lab-Panda/GPTAQ` (propagate `X_q` alongside `X_t`, symmetric cold-expert damping
-  `λ_e·I` on both `H_qq` and `H_tq`, applied to both `gate_up` and `down`) to cancel upstream hidden-state drift
-  before it reaches the routers.
-- **Gate:** each sub-step must clear eval6 + `ci.py` on its own; GPTAQ/Qronos also requires a clean 16K–32K
-  long-context KL check (GDN/QSA stability).
+- **EA-CDB + Portuguese/General tag + BF16 self-calibrated trace (§9.3 item 3):** stream extra batches in P1 **strictly for under-sampled experts** (check exact threshold `r` in `darren-fzq1/EAQuant` to fix ill-conditioned cold Hessians), add a Portuguese + general-prose domain tag (to undo `cal4a`'s +1.1% WikiText drift and protect non-English experts), and replace `cal3`'s 2-bit-generated traces with BF16 self-sampled traces. Save per-domain Hessians `H_d` separately for zero-cost mixture sweeps.
+- **KronQ sensitivity in P3 (§9.3 item 5, arXiv:2607.07964v2):** record `tr(H_G)` on a small assistant-KL backward slice and fold `tr(H_G)·tr(H_X)` + per-expert residual MSE into P3. Target: fix BCQ's flat L0–L34 allocation (`2.70 → 2.66 bpw`, §9.1) where upstream drift compounds into 36% of assistant KL via routing mismatch.
+- **Gate:** each sub-step must clear eval6 + `ci.py` on its own with WikiText drift controlled.
 
 ### 10.4 Phase 2 — BC-250-native format engineering (PreonStar v5)
 
@@ -908,45 +894,28 @@ reinvested 100% into expert bits (2.67 → ~2.73 bpw real weight payload).
 Wave32 GLSL inner loop: one `uint32` load per 512 weights + `bitfieldExtract(packed, (g & 3) << 3, 8)`
 (`V_BFE_U32`) + `float(q8) * s_row`. Zero LDS, zero branches, zero tok/s loss.
 
-**Gate:** simulate in `bcq_codecs.py` first; require negligible scale-quantization loss (< 0.0005 KL before
-reinvestment) and a clear eval6 win after reinvesting the freed ~200 MiB into P3.
-**Verdict: REJECTED 2026-12-10.** Fitted per-(layer, projection) codebooks lose to the shared analytic N(0,1)
-prior: 0.0641 vs 0.0619 (+0.0021, worse on tools/math/chat), P4 KLD 0.1537 vs 0.1525. The rotation makes the
-weights Gaussian, and a codebook fitted on 32 of a layer's 256 experts overfits that sample. `--cb fit` stays as
-a flag, default gauss.
-
-**Verdict (V5-2A): KEPT 2026-12-10 (torch, step A + step B).** Grid cost −0.0002 [−0.0009, +0.0006] (free); reinvestment
-−0.0053 [−0.0070, −0.0037] on v4a-cal4a, beats the predicted −0.003..−0.004. Measured reclaim is 194.1 MiB
-(0.0472 bpw), not the assumed 0.055/200 MiB, because `down` at K=512 only saves 0.031 bpw. The packer/`p36`
-half of the gate (bit-exact pack, 0% tok/s regression) is still open: u8 is not a runtime format yet.
+**Verdict (V5-2A): LANDED & GATED 2026-12-10 (torch + packer + `p36` runtime, shipped in v3.0).** Grid cost −0.0002 [−0.0009, +0.0006] (free); reinvestment −0.0053 [−0.0070, −0.0037] on `v4a-cal4a` (`0.0673 → 0.0619` torch). Measured runtime reclaim is **180.0 MiB** (4.5 MiB/layer via separate-array layout), eval6 KL bit-matched to fp16 twin (`0.320228` vs `0.320225`), MTP-off speed neutral (§9.1).
 
 #### V5-2B — Per-layer / per-projection codebooks (60 KiB total, 0 extra VGPRs)
 
 Replace the single global 192 × `u32` codebook (`P36_BCQ_CB_WORDS`) with 80 × 192 × `u32` (60 KiB) — one fitted
 weighted Lloyd-Max codebook per (layer, {`gate_up`, `down`}).
 
-Wave32 shader change: pass `cb_base = (layer * 2 + proj) * 192` via push constant; each lane loads the exact same
-6 `u32` words into the exact same VGPRs at kernel entry.
-
-**Gate:** simulate in Python on `v4a`; keep if eval6 improves outside noise (practically free to carry).
+**Verdict (V5-2B): REJECTED 2026-12-10.** Fitted per-(layer, projection) codebooks lose to the shared analytic N(0,1)
+prior: `0.0641` vs `0.0619` (+0.0021, worse on tools/math/chat), P4 KLD `0.1537` vs `0.1525`. The rotation makes the
+weights Gaussian, and a codebook fitted on 32 of a layer's 256 experts overfits that sample. `--cb fit` stays as
+a flag, default `gauss`.
 
 #### V5-2C — Denser wave32 register-bound expert codec (replacing 2D pair-VQ, §9.3 item 7)
 
-2D pair-VQ (`pv2`/`pv25`) hits its shaping floor on heavy-tailed weights. Run a Python-only bake-off on `v4a`
-(eval6 + coding/tool pass@1 sanity) before writing any Vulkan MoE shader:
+2D pair-VQ (`pv2`/`pv25`/`pv3`, currently **93% of v3.0's 20,480 expert matrices**) hits its shaping floor on heavy-tailed weights. Run a Python-only bake-off on `v4a` (eval6 + coding/tool pass@1 sanity) before writing any Vulkan MoE shader:
 
-- **Candidate 1 — 8D E8P lattice + even-parity sign (2.0 / 2.5 / 3.0 bpw):** 8 half-integer magnitudes packed
-  into one `uint32` (256 × `u32` = 1 KiB table — 8 VGPRs/lane or bank-free LDS broadcast) + 7-bit even-parity
-  sign mask. Unpacks 8 weights at once with `V_BFE_U32` + sign XOR + `V_DOT2_F32_F16`. Zero integer div/mod.
-  Direct drop-in for the ~7,181 `pv2` floor.
-- **Candidate 2 — stateless mul1 trellis + WHT-128 (2.0–4.0 bpw unified ladder):** reference ExLlamaV3 /
-  `catonooka/nefon` C++20 mul1 + WHT-128. Bitfield shift + `V_MUL_LO_U32` + tiny register LUT; WHT-128 also
-  allows widening scale groups from 128 → 256 (`u8` scale tax drops to ~0.039 bpw, freeing ~320 MiB instead
-  of 200 MiB).
+- **Candidate 1 — 8D E8P lattice:** **REJECTED 2026-12-10** (1.19–1.28× worse GPTQ MSE than `pv2`, §9.1).
+- **Candidate 2 — stateless `mul1` trellis + `WHT-128` (2.0–4.0 bpw unified ladder, sole remaining codec lever):** reference ExLlamaV3 / `catonooka/nefon` C++20 `mul1` + `WHT-128`. Replaces the entire `pv2`/`pv25`/`pv3` ladder (not just the 32% `pv2` floor) for ~0.3–0.5 bpw higher coding efficiency, AND `WHT-128` widens scale groups from `128 → 256` (halving the `u8` scale tax from ~0.070 → ~0.039 bpw, freeing another **~120+ MiB** inside the exact same `11.80 GiB` footprint). Bitfield shift + `V_MUL_LO_U32` + tiny register LUT.
 - **Explicitly skip on gfx1013:** lattices requiring integer div/mod unpacking (e.g. 24D Leech LLVQ), which
   compile to slow float-reciprocal sequences on RDNA 2.
 
-**Gate:** the winner must beat `pv2`/`pv25`/`pv3` cleanly on eval6 + coding/tool sanity in Python, and pass a
+**Gate:** `mul1 + WHT-128` must beat `pv2`/`pv25`/`pv3` cleanly on eval6 + coding/tool sanity in Python, and pass a
 50-line standalone wave32 microbenchmark on the BC-250 proving `≤ 2%` decode overhead (100% GDDR6-bound) before
 wiring it into `p36`.
 
@@ -962,17 +931,16 @@ wiring it into `p36`.
 - **Optional 4-bit trunk pass (`gdn` + `attn` `q`/`k`), same lever as §8.1 item 4:** following Ora 2.6bpw
   (`IQ4_XS` on `attn_qkv_gate`, early `ssm_out`, `attn` `q`/`k`), a 4-bit trunk kernel reclaims another ~250 MiB
   and lifts total decode +12–16% (~100–115 t/s base / ~155–165+ t/s MTP).
-- **Optional local / small-pilot scale tuning (only if needed):** if Phases 1–2 still trail the target, BCQ's clean
-  `u8`/FP16 scales + 60 KiB codebooks are far easier to differentiate through than GGUF K-quants; run a small
-  2–5M-token scale-only pilot before considering anything larger.
+- **Optional end-to-end KL scale/norm tuning (QAT, 0 extra bytes, only if Phases 1–2 still trail):** local layer-MSE corrections (`cal4c`, `1E`, `1D`) all failed to transfer on 256 experts, so any post-P4 training must optimize **global end-to-end KL against BF16 teacher logits** over only the continuous parameters (`u8` row super-scales / group scales + trunk norms/scales), directly attacking the 36% routing-drift gap (`0.0557 → 0.0354` oracle ceiling). Needs >10 GB VRAM (e.g. a few hours on a rented 80 GB GPU), so run only *after* `V5-1B`/`V5-1C`/`V5-2C`.
 
 ### 10.6 Master acceptance gates
 
-| Stage | Required pass criteria |
+| Stage | Status & required pass criteria |
 |---|---|
-| **V5-1A** sequential router align | **Rejected 2026-12-09** (0.0670 vs 0.0674, noise; overlap +0.00025). Gate unchanged: improves both weighted overlap and eval6 KL outside the 95% CI after `q8r` re-quantization. |
-| **V5-1B** trunk `q6r` | Bit-exact pack; eval6 KL delta `≤ +0.001`; measured BC-250 `MemAvailable` gain & `p36-bench` speed. |
-| **V5-1C** EA-CDB / KronQ / GPTAQ | Each clears eval6 + `ci.py` individually; GPTAQ passes 16K–32K long-context KL; WikiText drift controlled. |
-| **V5-2A–2B** `u8` scales + per-layer CB | V5-2A torch half **passed 2026-12-10**: grid −0.0002 (free), reinvestment −0.0053 [−0.0070, −0.0037]. Still open: packer + `p36` bit-exact and 0% tok/s (no u8 runtime layout yet); V5-2B not started. |
-| **V5-2C** E8P vs. mul1 codec | Python eval6 + pass@1 coding/tool win; standalone BC-250 wave32 microbench stays bandwidth-bound (`≤ 2%` delta). |
+| **V5-1A** sequential router align | **REJECTED 2026-12-09** (`0.0670` vs `0.0674`, noise; overlap `+0.00025`). |
+| **V5-1B** trunk `q6r` GPTQ + expert byte reinvestment | **OPEN (next):** bit-exact pack; trunk-only `q6r` GPTQ cost ≤ `+0.0005`; reinvest 99–270 MiB (trunk + already-freed bucketed `lm_head`) into experts for significant `ci.py` eval6 win; 64K Q8/Q4 `MemAvailable` guard + `p36-bench` neutral/faster. |
+| **V5-1C** KronQ P3 + EA-CDB + BF16 trace/PT tag | **OPEN (GPTAQ rejected 2026-12-09):** each sub-step clears eval6 + `ci.py` individually; WikiText drift controlled. |
+| **V5-2A** `u8` expert scales | **DONE 2026-12-10** (torch + packer + `p36` runtime, shipped in v3.0: −180 MiB reinvested, `0.0673 → 0.0619` torch). |
+| **V5-2B** per-layer codebooks | **REJECTED 2026-12-10** (`0.0641` vs `0.0619`, `+0.0021` worse than analytic Gaussian). |
+| **V5-2C** `mul1` trellis + `WHT-128` (`e8p` rejected) | **OPEN (biggest ceiling):** Python eval6 + pass@1 coding/tool win across the 2.0–4.0 bpw expert ladder (incl. `g256` scale-tax halving); standalone BC-250 wave32 microbench stays bandwidth-bound (`≤ 2%` delta). |
 | **BC-250 final sign-off** | `guarded_eval6.sh` within 0.002 KL of torch; passes 64K Q8/Q4 + MTP with > 350 MiB min `MemAvailable`; passes the 30–50 prompt multi-turn tool/coding/Portuguese sanity check. |
