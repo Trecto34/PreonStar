@@ -118,8 +118,35 @@ void main(void) {
     }
     barrier();
 
-    /* Phase 5: Quantize V to Q4_0 and write */
-    {
+    /* Phase 5: Quantize V to Q8_0 (v_row_bytes == n_head * 272) or Q4_0 and write */
+    if (pc.v_row_bytes == pc.n_head * 272u) {
+        uint blk = lid >> 5u;
+        uint lane = lid & 31u;
+        float vval = v[row * 256u + lid];
+        float amax = subgroupClusteredMax(abs(vval), 32u);
+        float d  = float(double(amax) / 127.0);
+        float id = d != 0.0 ? float(double(1.0) / double(d)) : 0.0;
+        precise float pv = vval * id;
+        sh_q[lid] = clamp(id != 0.0 ? nearest_int(pv) : 0, -128, 127);
+        if (lane == 0u) sh_scale[blk] = f16_rte(d);
+        barrier();
+        /* Pack 272 bytes = 68 uints per head */
+        uint head_bytes = (256u / 32u) * 34u;
+        uint base_u = (pos * pc.v_row_bytes + head * head_bytes) / 4u;
+        if (lid < 68u) {
+            uint result = 0u;
+            for (uint bi = 0u; bi < 4u; bi++) {
+                uint bp = lid * 4u + bi;
+                uint b = bp / 34u;
+                uint off = bp - b * 34u;
+                uint bv = (off < 2u)
+                    ? (sh_scale[b] >> (off * 8u)) & 0xFFu
+                    : uint(sh_q[b * 32u + off - 2u]) & 0xFFu;
+                result |= bv << (bi * 8u);
+            }
+            vc[base_u + lid] = result;
+        }
+    } else {
         uint blk = lid >> 5u;
         uint lane = lid & 31u;
         float vval = v[row * 256u + lid];

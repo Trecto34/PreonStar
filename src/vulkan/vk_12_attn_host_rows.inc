@@ -187,8 +187,14 @@ int p36_gpu_attn_decode_tensor(p36_gpu_tensor *out,
                            k_cache_type == 1u && v_cache_type == 2u;
                 /* The FA kernels write the same per-group partials, 5 (GQA 6)
                  * or 4 (GQA 8) tokens per workgroup instead of 2 (QT in
-                 * attn_prefill_fa.comp: 16 rowsets / (HQ / 2 rows)). */
-                bool fa = qt2 && p36_vk_use_attn_fa();
+                 * attn_prefill_fa.comp: 16 rowsets / (HQ / 2 rows)), and
+                 * support both Q4_0 and Q8_0 V caches. */
+                bool fa = p36_vk_use_attn_qtile2() &&
+                          p36_vk_use_attn_fa() &&
+                          head_dim == 256u &&
+                          (ratio == 8u || ratio == 6u) &&
+                          k_cache_type == 1u &&
+                          (v_cache_type == 2u || v_cache_type == 1u);
                 if (fa) {
                     uint32_t fa_qt = ratio == 6u ? 5u : 4u;
                     ok = p36_vk_run_unlocked(ratio == 6u ? "attn_prefill_fa_gqa6" : "attn_prefill_fa_gqa8",
@@ -230,7 +236,8 @@ int p36_gpu_attn_decode_tensor(p36_gpu_tensor *out,
         uint32_t fa_min = p36_vk_attn_decode_fa_min();
         if (fa_min != 0u && kv_max >= fa_min && n_tok <= 4u && !p36_vk_attn_bidir &&
             head_dim == 256u && (fa_ratio == 8u || fa_ratio == 6u) &&
-            k_cache_type == 1u && v_cache_type == 2u && p36_vk_have_subgroups(true)) {
+            k_cache_type == 1u && (v_cache_type == 2u || v_cache_type == 1u) &&
+            p36_vk_have_subgroups(true)) {
             uint32_t fa_group = P36_VK_ATTN_DECODE_FA_GROUP;
             uint32_t spank = fa_group / (fa_ratio == 8u ? 4u : 8u);
             uint32_t fa_spans = (kv_max + spank - 1u) / spank;

@@ -130,6 +130,15 @@ float v_q4(uint t, uint vblk, uint vqo, uint vsh) {
     return d * float(int(qv) - 8);
 }
 
+float v_q8(uint t, uint vblk, uint vqo) {
+    uint b = t * pc.v_row_bytes + vblk;
+    uint dw = vc[b >> 2u];
+    float d = unpackHalf2x16((b & 2u) == 0u ? dw : (dw >> 16u)).x;
+    uint qb = b + vqo;
+    uint qv = (vc[qb >> 2u] >> ((qb & 3u) * 8u)) & 255u;
+    return d * float(i8(qv));
+}
+
 uint resolve_key(uint tok, uint k_idx, uint n_sel_blk, uint n_full_blk) {
     const uint blk_toks = n_sel_blk << 2u;
     if (k_idx < blk_toks) {
@@ -187,13 +196,15 @@ void main(void) {
     float l = 0.0;
     float acc = 0.0;
 
-    if (pc.k_type == 1u && pc.v_type == 2u && (pc.head_dim & 63u) == 0u) {
-        /* Fast path: Q8_0 K + Q4_0 V */
+    if (pc.k_type == 1u && (pc.v_type == 2u || pc.v_type == 1u) && (pc.head_dim & 63u) == 0u) {
+        /* Fast path: Q8_0 K + Q4_0/Q8_0 V */
+        const bool v_is_q8 = (pc.v_type == 1u);
         const uint pairs = pc.head_dim >> 6u;
         const uint k_head_bytes = (pc.head_dim >> 5u) * 34u;
-        const uint v_head_bytes = (pc.head_dim >> 5u) * 18u;
-        const uint vblk = kvh * v_head_bytes + (tid >> 5u) * 18u;
-        const uint vqo  = 2u + (tid & 15u);
+        const uint v_blk_bytes = v_is_q8 ? 34u : 18u;
+        const uint v_head_bytes = (pc.head_dim >> 5u) * v_blk_bytes;
+        const uint vblk = kvh * v_head_bytes + (tid >> 5u) * v_blk_bytes;
+        const uint vqo  = 2u + (v_is_q8 ? (tid & 31u) : (tid & 15u));
         const uint vsh  = (tid & 31u) < 16u ? 0u : 4u;
 
         for (uint base = k_start; base < k_end; base += TILE) {
@@ -226,21 +237,40 @@ void main(void) {
 
             uint t = 0u;
             if (tid < pc.head_dim) {
-                for (; t + 4u <= tile_n; t += 4u) {
-                    float w0 = sh_w[t], w1 = sh_w[t + 1u], w2 = sh_w[t + 2u], w3 = sh_w[t + 3u];
-                    float v0 = v_q4(sh_key[t],      vblk, vqo, vsh);
-                    float v1 = v_q4(sh_key[t + 1u], vblk, vqo, vsh);
-                    float v2 = v_q4(sh_key[t + 2u], vblk, vqo, vsh);
-                    float v3 = v_q4(sh_key[t + 3u], vblk, vqo, vsh);
-                    l += w0; acc += w0 * v0;
-                    l += w1; acc += w1 * v1;
-                    l += w2; acc += w2 * v2;
-                    l += w3; acc += w3 * v3;
-                }
-                for (; t < tile_n; t++) {
-                    float w = sh_w[t];
-                    l += w;
-                    acc += w * v_q4(sh_key[t], vblk, vqo, vsh);
+                if (v_is_q8) {
+                    for (; t + 4u <= tile_n; t += 4u) {
+                        float w0 = sh_w[t], w1 = sh_w[t + 1u], w2 = sh_w[t + 2u], w3 = sh_w[t + 3u];
+                        float v0 = v_q8(sh_key[t],      vblk, vqo);
+                        float v1 = v_q8(sh_key[t + 1u], vblk, vqo);
+                        float v2 = v_q8(sh_key[t + 2u], vblk, vqo);
+                        float v3 = v_q8(sh_key[t + 3u], vblk, vqo);
+                        l += w0; acc += w0 * v0;
+                        l += w1; acc += w1 * v1;
+                        l += w2; acc += w2 * v2;
+                        l += w3; acc += w3 * v3;
+                    }
+                    for (; t < tile_n; t++) {
+                        float w = sh_w[t];
+                        l += w;
+                        acc += w * v_q8(sh_key[t], vblk, vqo);
+                    }
+                } else {
+                    for (; t + 4u <= tile_n; t += 4u) {
+                        float w0 = sh_w[t], w1 = sh_w[t + 1u], w2 = sh_w[t + 2u], w3 = sh_w[t + 3u];
+                        float v0 = v_q4(sh_key[t],      vblk, vqo, vsh);
+                        float v1 = v_q4(sh_key[t + 1u], vblk, vqo, vsh);
+                        float v2 = v_q4(sh_key[t + 2u], vblk, vqo, vsh);
+                        float v3 = v_q4(sh_key[t + 3u], vblk, vqo, vsh);
+                        l += w0; acc += w0 * v0;
+                        l += w1; acc += w1 * v1;
+                        l += w2; acc += w2 * v2;
+                        l += w3; acc += w3 * v3;
+                    }
+                    for (; t < tile_n; t++) {
+                        float w = sh_w[t];
+                        l += w;
+                        acc += w * v_q4(sh_key[t], vblk, vqo, vsh);
+                    }
                 }
             } else {
                 for (; t < tile_n; t++) l += sh_w[t];

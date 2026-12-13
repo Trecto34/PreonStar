@@ -795,7 +795,8 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
         } else if (!positions && rope_pos0 == pos0 && !quality &&
                    (!env || !env[0] || env[0] != '0') &&
                    cache->type_k == P36_KV_CACHE_Q8_0 &&
-                   cache->type_v == P36_KV_CACHE_Q4_0 &&
+                   (cache->type_v == P36_KV_CACHE_Q4_0 ||
+                    cache->type_v == P36_KV_CACHE_Q8_0) &&
                    (P36_N_HEAD_DIM % 32u) == 0u &&
                    (P36_N_VALUE_DIM % 32u) == 0u &&
                    p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(

@@ -174,12 +174,20 @@ void main(void) {
             [[unroll]] for (uint c = 0u; c < 4u; c++)
                 sh_k[sidx + c] = SHK(vec4(unpack8(int(kw[c]))) * kd);
 
-            uint vb = key * pc.v_row_bytes + kvh * V_HEAD_BYTES + st_blk * 18u;
-            float vd = half_v(vb);
-            uvec4 vw = load16_v(vb + 2u);
-            [[unroll]] for (uint c = 0u; c < 4u; c++) {
-                uint nib = st_half != 0u ? (vw[c] >> 4u) & 0x0f0f0f0fu : vw[c] & 0x0f0f0f0fu;
-                sh_v[sidx + c] = SHV((vec4(unpack8(int(nib))) - 8.0) * vd);
+            if (pc.v_type == 1u) {
+                uint vb = key * pc.v_row_bytes + kvh * K_HEAD_BYTES + st_blk * 34u;
+                float vd = half_v(vb);
+                uvec4 vw = load16_v(vb + 2u + st_half * 16u);
+                [[unroll]] for (uint c = 0u; c < 4u; c++)
+                    sh_v[sidx + c] = SHV(vec4(unpack8(int(vw[c]))) * vd);
+            } else {
+                uint vb = key * pc.v_row_bytes + kvh * V_HEAD_BYTES + st_blk * 18u;
+                float vd = half_v(vb);
+                uvec4 vw = load16_v(vb + 2u);
+                [[unroll]] for (uint c = 0u; c < 4u; c++) {
+                    uint nib = st_half != 0u ? (vw[c] >> 4u) & 0x0f0f0f0fu : vw[c] & 0x0f0f0f0fu;
+                    sh_v[sidx + c] = SHV((vec4(unpack8(int(nib))) - 8.0) * vd);
+                }
             }
         } else {
             [[unroll]] for (uint c = 0u; c < 4u; c++) {

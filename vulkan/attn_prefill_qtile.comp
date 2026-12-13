@@ -199,7 +199,7 @@ void main(void) {
                             dot[j] += sh_q[j * 256u + 2u * w] * kp.x + sh_q[j * 256u + 2u * w + 1u] * kp.y;
                         }
                     }
-                } else if (pc.k_type == 1u && pc.v_type == 2u && (pc.head_dim & 63u) == 0u) {
+                } else if (pc.k_type == 1u && (pc.v_type == 2u || pc.v_type == 1u) && (pc.head_dim & 63u) == 0u) {
                     /* Mirror of the decode kernels' q8_0 stripe walk: same
                      * pair partition, same s-chain word order, same
                      * d0*s0 + d1*s1 combine, per query — bit-lockstep with

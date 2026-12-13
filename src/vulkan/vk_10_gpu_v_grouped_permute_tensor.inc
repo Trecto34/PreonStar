@@ -904,10 +904,13 @@ int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(p36_gpu_tensor *k_cache,
     uint64_t src_floats;
     if (src_stride < head_dim || rows == 0 || cap == 0 ||
         pos0 >= cap || n_tok > cap - pos0) return 0;
-    /* The kernel writes fixed Q8_0 K rows and Q4_0 V rows; reject any
+    /* The kernel writes fixed Q8_0 K rows and Q4_0 or Q8_0 V rows; reject any
      * other cache layout. */
-    if (k_row_bytes != n_head * (head_dim / 32u) * 34u ||
-        v_row_bytes != n_head * (head_dim / 32u) * 18u) return 0;
+    const uint32_t k_q8_bytes = n_head * (head_dim / 32u) * 34u;
+    const uint32_t v_q4_bytes = n_head * (head_dim / 32u) * 18u;
+    const uint32_t v_q8_bytes = n_head * (head_dim / 32u) * 34u;
+    if (k_row_bytes != k_q8_bytes ||
+        (v_row_bytes != v_q4_bytes && v_row_bytes != v_q8_bytes)) return 0;
     src_floats = (rows - 1u) * src_stride + head_dim;
     if (!p36_gpu_tensor_range_ok(k, 0, src_floats * sizeof(float)) ||
         !p36_gpu_tensor_range_ok(v, 0, rows * head_dim * sizeof(float)) ||
