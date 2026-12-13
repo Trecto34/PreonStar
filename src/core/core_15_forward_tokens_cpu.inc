@@ -1490,6 +1490,15 @@ static void p36_qwen4_ple_fetch_worker(void *vctx, uint64_t t0, uint64_t t1) {
                 const float sc = p36_f16_to_f32(s16);
                 const int8_t *qb = (const int8_t *)(raw + 4);
                 for (uint32_t j = 0; j < P36_Q4_PLE_DIM; j++) dst[j] = (float)qb[j] * sc;
+            } else if (tab->type == P36_TENSOR_BCQ_PLE_BF16) {
+                for (uint32_t j = 0; j < P36_Q4_PLE_DIM; j++) {
+                    uint16_t b16;
+                    memcpy(&b16, raw + 2u * j, 2);
+                    const uint32_t u = (uint32_t)b16 << 16;
+                    memcpy(&dst[j], &u, 4);
+                }
+            } else if (tab->type == P36_TENSOR_Q8_0) {
+                p36_dequantize_row_q8_0((const p36_block_q8_0 *)raw, dst, P36_Q4_PLE_DIM);
             } else if (tab->type == P36_TENSOR_Q5_1) {
                 p36_dequantize_row_q5_1((const p36_block_q5_1 *)raw, dst, P36_Q4_PLE_DIM);
             } else {

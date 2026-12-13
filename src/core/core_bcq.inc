@@ -695,6 +695,7 @@ typedef struct {
     uint32_t ple_dim;
     uint32_t ple_row_bytes;
     uint64_t ple_size_bytes;
+    uint64_t ple_offset;   /* byte offset of the rows inside ple_file (192 for a GGUF) */
 
     bool has_fh;
     uint32_t fh_n_clusters;
@@ -798,6 +799,7 @@ static bool bcq_parse_manifest(bcq_manifest *mf, const char *dir) {
                             else if (strcmp(fbuf, "rows") == 0) { ok = bcq_j_i64(&c, &iv); mf->ple_rows = (uint64_t)iv; }
                             else if (strcmp(fbuf, "dim") == 0) { ok = bcq_j_i64(&c, &iv); mf->ple_dim = (uint32_t)iv; }
                             else if (strcmp(fbuf, "row_bytes") == 0) { ok = bcq_j_i64(&c, &iv); mf->ple_row_bytes = (uint32_t)iv; }
+                            else if (strcmp(fbuf, "offset") == 0) { ok = bcq_j_i64(&c, &iv); mf->ple_offset = (uint64_t)iv; }
                             else if (strcmp(fbuf, "size_bytes") == 0) { ok = bcq_j_i64(&c, &iv); mf->ple_size_bytes = (uint64_t)iv; }
                             else ok = bcq_j_skip(&c);
                             if (!ok) break;
@@ -2070,7 +2072,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         int pfd = open(ppath, O_RDONLY);
         if (pfd >= 0) {
             struct stat psb;
-            if (fstat(pfd, &psb) == 0 && (uint64_t)psb.st_size >= mf.ple_size_bytes) {
+            if (fstat(pfd, &psb) == 0 && (uint64_t)psb.st_size >= mf.ple_offset + mf.ple_size_bytes) {
                 void *pmap = mmap(NULL, (size_t)psb.st_size, PROT_READ, MAP_PRIVATE, pfd, 0);
                 if (pmap != MAP_FAILED) {
                     q->ple_model.fd = pfd;
@@ -2081,12 +2083,14 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
                     q->ple_model.owned = true;
                     q->ple_model.n_tensors = 1;
                     q->ple_model.tensors = xcalloc(1, sizeof(p36_tensor));
-                    uint32_t ptype = strcmp(mf.ple_codec, "q8") == 0 ? P36_TENSOR_BCQ_PLE_Q8 : P36_TENSOR_BCQ_PLE_Q4;
+                    uint32_t ptype = strcmp(mf.ple_codec, "q8") == 0 ? P36_TENSOR_BCQ_PLE_Q8
+                                  : strcmp(mf.ple_codec, "q8_0") == 0 ? P36_TENSOR_Q8_0
+                                  : strcmp(mf.ple_codec, "bf16") == 0 ? P36_TENSOR_BCQ_PLE_BF16 : P36_TENSOR_BCQ_PLE_Q4;
                     q->ple_model.tensors[0] = (p36_tensor){
                         .ndim = 2,
                         .dim = { mf.ple_dim, mf.ple_rows },
                         .type = ptype,
-                        .abs_offset = 0,
+                        .abs_offset = mf.ple_offset,
                         .elements = (uint64_t)mf.ple_dim * mf.ple_rows,
                         .bytes = mf.ple_size_bytes,
                     };

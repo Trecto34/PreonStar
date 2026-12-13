@@ -202,6 +202,13 @@ def pack_ple_ngram(reader, out_path, mode):
     t0 = time.time()
     with open(out_path, 'wb') as out:
         for i, name in enumerate(shards):
+            if mode == 'bf16':  # raw BF16 bytes, no quantization: 256 B/row
+                raw = reader.get_bf16_u16(name)
+                rows, D = raw.shape
+                dim = D
+                total_rows += rows
+                out.write(np.ascontiguousarray(raw).tobytes())
+                continue
             W = reader.get_f32(name)  # [rows, 128]
             rows, D = W.shape
             dim = D
@@ -229,7 +236,7 @@ def pack_ple_ngram(reader, out_path, mode):
                 raise ValueError(mode)
             if (i + 1) % 32 == 0 or i + 1 == len(shards):
                 log(f'  ple_ngram ({mode}): shard {i + 1}/{len(shards)} ({time.time() - t0:.0f}s)')
-    rec_bytes = (4 + dim) if mode == 'q8' else (4 + dim // 2)
+    rec_bytes = {'q8': 4 + dim, 'bf16': 2 * dim}.get(mode, 4 + dim // 2)
     return {'file': os.path.basename(out_path), 'codec': mode, 'rows': total_rows, 'dim': dim,
             'row_bytes': rec_bytes, 'size_bytes': total_rows * rec_bytes}
 
@@ -240,7 +247,7 @@ def main():
     ap.add_argument('--qdir', required=True, help='P4/P5 output directory (layer00..39.pt + head.pt)')
     ap.add_argument('--stats', required=True, help='P1 stats directory (layer00..39.pt for hot->cold expert perm)')
     ap.add_argument('--out', required=True, help='Output BCQ container directory')
-    ap.add_argument('--pack-ple', choices=('skip', 'q4', 'q8'), default='skip',
+    ap.add_argument('--pack-ple', choices=('skip', 'q4', 'q8', 'bf16'), default='skip',
                     help='Optionally pack the 38 GiB BF16 PLE n-gram table to ple_ngram.bin')
     ap.add_argument('--layers', type=int, default=None, help='Pack only first N layers (for quick smoke tests)')
     a = ap.parse_args()

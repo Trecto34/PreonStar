@@ -418,6 +418,7 @@ enum {
     P36_TENSOR_BCQ_F16 = 211,
     P36_TENSOR_BCQ_PLE_Q4 = 209,
     P36_TENSOR_BCQ_PLE_Q8 = 210,
+    P36_TENSOR_BCQ_PLE_BF16 = 212,
 };
 
 typedef struct {
