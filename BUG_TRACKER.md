@@ -1,0 +1,79 @@
+# PreonStar & BCQ Quality / Speed Bottleneck Tracker
+
+- **Branch / Worktree:** `opt/preonstar-20261213` (`/home/server/q36/.worktrees/preonstar-opt`)
+- **Base commit:** `67dd52b` (`main`)
+- **Hardware:** AMD BC-250 (RADV GFX1013, 40 unlocked CUs, 437.5 GB/s measured seq GDDR6 read, 14.84 GiB usable UMA)
+- **Active model:** `swift-qwen4-35b-a3b-bcq-v3` (`11.80 GiB` GPU resident, `q8_0/q8_0` KV, `q8_0` PLE)
+- **Scope:** Working through **PreonStar (`PS-*`) ONLY** in this worktree. All **BCQ (`BCQ-*`)** items are logged here and deferred for a later quantizer/packer pass on the RTX 3080.
+
+---
+
+## Baseline (HEAD `67dd52b`, unprofiled, `swift-qwen4-35b-a3b-bcq-v3`, `-ctk q8_0 -ctv q8_0`)
+
+| Metric | Baseline (`67dd52b`) | Practical Ceiling (85% BW) | Notes |
+|---|---:|---:|---|
+| 2K plain decode (`M=1`) | 96.6 t/s (10.35 ms) | 158.1 t/s (6.33 ms) | `p36-bench -n 64` |
+| 8K plain decode (`M=1`, QSA) | 94.2 t/s (10.62 ms) | ~155 t/s | `p36-bench -n 64` |
+| 2K MTP `d5m1` decode (greedy) | 143.8 t/s (6.96 ms) | ~339 t/s (a=3.6, dedup) | `p36-bench -n 128` |
+| 8K MTP `d5m1` decode (greedy) | 123.1 t/s (8.13 ms) | ~310 t/s | `p36-bench -n 128` (−14.4% vs 2K) |
+| 8K prefill (`chunk=1024`) | 987.1 t/s *(915.3 @ 512)* | ~1,150–1,350 t/s | `qsa_attn_pf_gqa8` = 15.0% of 8K prefill |
+
+---
+
+## Active Queue — PreonStar Engine (`PS-*`)
+
+### Track A — Correctness, Sync & Numerical Quality
+
+| ID | Priority | Title | Location | Status | Commit / Evidence |
+|---|---|---|---|---|---|
+| **PS-01** | P0 | Missing compute sync (`COMPUTE_SHADER_BIT` / `SHADER_READ\|WRITE`) before `p36_vk_hazard_reset()` in `p36_gpu_tensor_fill_zero` | `src/vulkan/vk_06_prof_report.inc:701-712` | OPEN | — |
+| **PS-02** | P0 | Mid-block `p36_vulkan_spec_rewind` does not restore MTP layer-40 `qsa_kraw_tail[P36_N_LAYER]` | `src/core/core_15_forward_tokens_cpu.inc:3318-3332` | OPEN | — |
+| **PS-03** | P0 | Unscaled FP16 inner accumulators (`f16vec2 a[4]`) in BCQ MoE decode `dot_pv`/`dot_nf4` + missing `pv3` unit test coverage | `vulkan/bcq_moe_gate_up.comp:51-86`, `vulkan/bcq_moe_down.comp:60-95`, `tests/test_bcq_moe_grp.c:249-253` | OPEN | — |
+| **PS-04** | P1 | Latent safety fixes: clear `x16_src_root = NULL` on `x16_buf` realloc; hoist `cb` loads above `row >= N` early return in `bcq_moe_down.comp`/`bcq_dense.comp`; fail loudly instead of silently skipping `codebook_overrides`/`nf4_levels` in `core_bcq.inc`; bounds-check BCQ PLE offsets | `src/vulkan/vk_16_bcq.inc:615-621`, `vulkan/bcq_moe_down.comp:101-108`, `vulkan/bcq_dense.comp:62-107`, `src/core/core_bcq.inc:920-941,1506-1520` | OPEN | — |
+| **PS-05** | P1 | Grouped MoE prefill FP16 full-K accumulation (post-revert `85cbe97`): split `BN = 64 → 32` to restore FP32 outer accumulators (`2e-3` parity) without RDNA1 VGPR cliff + branchless X prefetch + 256 B LDS `pv3` table | `vulkan/bcq_moe_gate_up_grp.comp`, `vulkan/bcq_moe_down_grp.comp` | OPEN | — |
+| **PS-06** | P2 | `qsa_pool_qrope.comp` single FP32 scale across all 128 dims (vs per-32-dim `Q8_0` blocks); `ple_conv1d.weight` F32→BF16 truncation; `ple_image_id` unused in `p36_qwen4_ple_rows()` | `vulkan/qsa_pool_qrope.comp:119-142`, `src/core/core_bcq.inc:1503-1504`, `src/core/core_15_forward_tokens_cpu.inc:1433-1456` | OPEN | — |
+| **PS-07** | P2 | GDN FP16 recurrent state chunk-size non-invariance (rounds per-128-tok prefill vs per-1-tok decode; validate at 32K–64K needle/reasoning — already measured KL-neutral at 2K with −3.1% speed in E2) | `src/core/core_12_cpu_runtime_free.inc:449-454`, `vulkan/delta_net_decode_reg.comp:80-81` | DEFERRED (2K E2 rejected) | — |
+
+### Track B — High-ROI Quick Speed Wins (C Runtime, MTP, Server, Shaders)
+
+| ID | Priority | Title | Location | Status | Commit / Evidence |
+|---|---|---|---|---|---|
+| **PS-08** | P0 | `bcq_dense_q8r_mm.comp` wastes ~50% FMAs on 124 dummy rows of tile 2 across 80× `hc_down_inject` (`N=260`) & `in_proj_a/b` (`N=32`) → guard FMA block with `if (out_row0 < pc.N)` | `vulkan/bcq_dense_q8r_mm.comp:131-154` | OPEN | — |
+| **PS-09** | P0 | Bucketed `lm_head_cold` (`nf4b`, 176.6 MiB) runs `BM=1` at `M=2, 3` verify (re-reading 176.6 MiB 2×–3× from DRAM) → lower threshold to `M >= 2u` / add `m4` | `src/vulkan/vk_16_bcq.inc:851`, `Makefile` | OPEN | — |
+| **PS-10** | P0 | Wire `bcq_moe_reduce_tail` into `use_grp` prefill path (eliminates 40 `ffn_tail` dispatches/barriers + 320–640 MiB DRAM traffic/chunk) | `src/vulkan/vk_16_bcq.inc:1070-1077`, `src/core/core_15_forward_tokens_cpu.inc:459-467` | OPEN | — |
+| **PS-11** | P0 | `--ban-text` defeats GPU `topk64.comp` (forces 1 MB CPU logits readback + 2× 1 MB `memset` + 248K CPU scan on every plain/post-prefill/gated token, plus per-draft static ban re-upload) + skip unused `top2` on stochastic steps + skip duplicate `p36_qwen4_mtp_prefill_kv` on `P36_DR_PLAIN_GATED` | `src/core/core_18_session_free.inc:735-746`, `src/core/core_17_sample_top_p_min_p.inc:72-88`, `src/core/core_19_mtp_timing_report.inc:439-470,1281-1289`, `src/core/core_15_forward_tokens_cpu.inc:1804-1815,3026-3030` | OPEN | — |
+| **PS-12** | P1 | Fix `--mtp-draft` off-by-one (`--mtp-draft 2` gives 0 drafts), raise fused HC `n_tok <= 4u` guard for `M >= 5`, raise `P36_VK_WRITTEN_CAP` (`64 → 128+`) to stop overflow on 71 MTP snapshot copies, defer unused 1 MB `spec_logits -> logits` copy, and fix post-image `rope_delta != 0` fallback to serial `kv_store_quant.comp` | `src/core/core_19_mtp_timing_report.inc:764,1134`, `src/core/core_15_forward_tokens_cpu.inc:795,1405`, `src/vulkan/vk_01_prof_reset.inc:451` | OPEN | — |
+| **PS-13** | P1 | Startup & I/O: add persistent `VkPipelineCache`, prewarm BCQ/Qwen4/QSA pipelines at load, widen KV disk cache save/restore chunks from 16–64 KiB to 1–4 MiB | `src/vulkan/vk_02_use_attn_qtile2.inc:718`, `src/vulkan/vk_06_prof_report.inc:878-916`, `src/core/core_19_mtp_timing_report.inc:1676-1787` | OPEN | — |
+
+### Track C — Structural / Heavy Kernel Speed Wins (QSA, MoE Decode/Verify, PLE, HC)
+
+| ID | Priority | Title | Location | Status | Commit / Evidence |
+|---|---|---|---|---|---|
+| **PS-14** | P0 | Rewrite `qsa_attn_pf_gqa8.comp` (currently **15.0% of 8K prefill**, 6.7× slower/dispatch than dense FA: 4 keys/iter, 1,024 barriers/WG, scalar 32× scale re-reads, 1 tok/WG) | `vulkan/qsa_attn_pf_gqa8.comp:46-160` | OPEN | — |
+| **PS-15** | P0 | Optimize QSA decode/verify long-context path: lower `qsa_score_m8` gate `bm_tot >= 4u → 2u` (+ `BM=16` prefill), multi-WG/coalesced `qsa_topk.comp` (currently 1 WG/tok, 7 sweeps, uncoalesced compaction), GQA-8 KV sharing in `qsa_attn_sparse.comp` (currently 8× KV amplification = 178 MB/tok vs 22 MB unique) | `src/vulkan/vk_15_qwen4.inc:336-388`, `vulkan/qsa_topk.comp:45-133`, `vulkan/qsa_attn_sparse.comp:169-283` | OPEN | — |
+| **PS-16** | P1 | MoE decode (`pv3` LDS 256 B table + `xv` streaming + hoisted `srow` via `subgroupBroadcastFirst`) + register-blocked small-M (`M=2..8`) MoE expert deduplication for MTP verify | `vulkan/bcq_moe_gate_up.comp`, `vulkan/bcq_moe_down.comp`, `src/vulkan/vk_16_bcq.inc:1025-1128` | OPEN | — |
+| **PS-17** | P1 | PLE NVMe prefetch overlap: issue `MADV_WILLNEED` for verify/draft tokens during MTP drafting (~1.5 ms window vs ~0.3 ms L0), batch prefetches, 4-slot `q4_e_stage` ring to prevent prefill pipeline drains | `src/core/core_15_forward_tokens_cpu.inc:1512-1559,1782-1785` | OPEN | — |
+| **PS-18** | P2 | Decode dispatch & barrier cuts: fuse `hc_combine + next hc_norm` (−79 dispatches/barriers), overlap/fuse `bcq_wht32` (alongside `ssm_beta/alpha` & router/shared; fuse into `recur_norm_gate` / `gate_up` epilogue), merge tiny `q8r` dispatches (`router+shexp_gate`, `shared_gate+up`, `in_proj_a+b`), coalesce GDN state in `delta_net_decode_reg`/`delta_net_cols`, combine `head_bucket` + hot-only `FlashHead` | `src/core/core_15_forward_tokens_cpu.inc`, `vulkan/qwen4_hc_*.comp`, `vulkan/delta_net_*.comp`, `src/core/core_bcq.inc:1820` | OPEN | — |
+
+---
+
+## Deferred Queue — BCQ Quantizer & Packer (`BCQ-*`, Tackle Later on RTX 3080)
+
+| ID | Priority | Title | Location | Status |
+|---|---|---|---|---|
+| **BCQ-01** | P0 | P3 allocator catastrophic L36/L37 `down` starvation (254/256 & 255/256 `pv2` due to `raw/raw.sum()` outlier sink), flat layer weighting (`1/40`), stale unrotated-RTN `RATIO` (7.1× `down`/`gate_up` `nf4b` skew), linear `E[w]` vs quadratic `E[w^2]` mass | `~/bcq-quant/code/bcq_quant.py:36-40,469,491-494,672-756` | DEFERRED |
+| **BCQ-02** | P0 | `u8_scales` bugs: applied *after* GPTQ & student-stream update (GPTQ never compensates), applied to all trunk tensors despite fp16 trunk packing, `[1, 255]` clamp instead of `[0, 255]`, odd-row `.view(uint32)` hazard | `~/bcq-quant/code/bcq_codecs.py:35-47`, `~/bcq-quant/code/bcq_quant.py:895-916`, `~/bcq-quant/code/bcq_pack.py:85-113` | DEFERRED |
+| **BCQ-03** | P0 | GPTQ `q_pair` uses unweighted Euclidean distance instead of exact 2×2 Mahalanobis Schur-complement Hessian cost (`−1.0% to −1.5%` MSE free) | `~/bcq-quant/code/bcq_codecs.py:220-225,276-285` | DEFERRED |
+| **BCQ-04** | P1 | Severe GPTQ over-damping (`damp_sel = 0.42–0.76` on hot/warm `gate_up`), 32-expert chunk-local cold prior (L36/L37 outlier crushes 31 neighbors), missing pair-level `actorder`, unused post-GPTQ `refit_scales()` | `~/bcq-quant/code/bcq_quant.py:862-890`, `~/bcq-quant/code/bcq_codecs.py:267-350` | DEFERRED |
+| **BCQ-05** | P1 | `V5-1B` trunk `q6r` GPTQ (`attn q/k/o`, `shared_expert`, test `hc` at `q6r` WHT-32+GPTQ) + reinvest freed `171 MiB` bucketed `lm_head` bytes into routed experts | `~/bcq-quant/code/recipes/qwen4_moe.json` | DEFERRED |
+| **BCQ-06** | P1 | MTP repack: compress `55.6 MiB` dense (`q8r` + raw `F16`) to `q6r`/`nf4b` GPTQ and upgrade 256 experts from RTN `pv2` (fp16 scales) to GPTQ-tiered `pv2/pv25/pv3` + `u8` scales | `gguf-tools/bcq_pack_mtp.py:152-386` | DEFERRED |
+| **BCQ-07** | P1 | `lm_head_cold`: add WHT-32 rotation + BF16 activation-weighted 23-pt clip search / GPTQ (slashing `9.31%` cold RMSE on 70.7% of vocab) + update stale `budget_bytes['lm_head']` | `gguf-tools/bcq_pack_head_bucket.py:62-197` | DEFERRED |
+| **BCQ-08** | P2 | Unify diverged `bcq_pack.py` copies (`~/bcq-quant/code/bcq_pack.py` vs `gguf-tools/bcq_pack.py`) + `V5-2C` `mul1` trellis / `WHT-128` / `g=256` codec bake-off | `~/bcq-quant/code/bcq_pack.py`, `gguf-tools/bcq_pack.py` | DEFERRED |
+
+---
+
+## Experiment & Verification Log
+
+| Date | ID | Change | Correctness / Quality Gate | Speed A/B (Control / Cand / Control) | Verdict |
+|---|---|---|---|---|---|
+| 2026-12-13 | BASE | Clean worktree at `67dd52b` | Pending build & `make check` | 2K: 96.6 / 143.8 t/s; 8K: 94.2 / 123.1 t/s; 8K pf: 987.1 t/s | BASELINE |
