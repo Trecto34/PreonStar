@@ -17,7 +17,7 @@
 #include <sys/stat.h>
 
 typedef enum {
-    P36_BCQ_PLE_OK = 0,        /* file present with the declared size */
+    P36_BCQ_PLE_OK = 0,        /* file present, at least the declared size */
     P36_BCQ_PLE_NOT_NEEDED,    /* the load does not use the table, or none is declared */
     P36_BCQ_PLE_ALLOWED,       /* problem found, but P36_BCQ_ALLOW_MISSING_PLE=1: load without the table (warned) */
     P36_BCQ_PLE_REFUSED        /* problem found: the load must fail */
@@ -54,7 +54,7 @@ static inline p36_bcq_ple_verdict p36_bcq_ple_check(int declared, int needed, co
         if (!f) why = "cannot be opened";
         else fclose(f);
         if (!why && want == 0) why = "has no declared size (size_bytes or rows and row_bytes) to check against";
-        else if (!why && (uint64_t)have != want) why = "has the wrong size";
+        else if (!why && (uint64_t)have < want) why = "is too small"; /* larger is fine: shipped v3 files carry a few trailing bytes */
     }
     if (!why) return P36_BCQ_PLE_OK;
     if (msg && msg_cap)

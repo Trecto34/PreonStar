@@ -39,20 +39,20 @@ int main(void) {
     CHECK(strstr(msg, ple) && strstr(msg, "is missing") && strstr(msg, "expected 96 bytes") && strstr(msg, "found -1 bytes"),
           "the message names the path, the expected size and the actual size");
 
-    /* wrong size, too small and too large */
+    /* too small refuses, too large is accepted */
     write_file(ple, 95);
     v = p36_bcq_ple_check(1, 1, ple, 96, 8, 12, 0, msg, sizeof(msg));
-    CHECK(v == P36_BCQ_PLE_REFUSED && strstr(msg, "wrong size") && strstr(msg, "found 95 bytes"), "truncated file refuses");
+    CHECK(v == P36_BCQ_PLE_REFUSED && strstr(msg, "too small") && strstr(msg, "found 95 bytes"), "truncated file refuses");
     write_file(ple, 97);
     v = p36_bcq_ple_check(1, 1, ple, 96, 8, 12, 0, msg, sizeof(msg));
-    CHECK(v == P36_BCQ_PLE_REFUSED, "oversize file refuses");
+    CHECK(v == P36_BCQ_PLE_OK, "oversize file is accepted (shipped v3 tables are 192 bytes larger than declared)");
 
     /* wrong size judged against the size implied by the dims when size_bytes is not declared */
     write_file(ple, 96);
     v = p36_bcq_ple_check(1, 1, ple, 0, 8, 12, 0, msg, sizeof(msg));
     CHECK(v == P36_BCQ_PLE_OK, "right size by rows * row_bytes is accepted");
     v = p36_bcq_ple_check(1, 1, ple, 0, 9, 12, 0, msg, sizeof(msg));
-    CHECK(v == P36_BCQ_PLE_REFUSED && strstr(msg, "expected 108 bytes"), "wrong size by implied dims refuses");
+    CHECK(v == P36_BCQ_PLE_REFUSED && strstr(msg, "expected 108 bytes"), "too small by implied dims refuses");
     v = p36_bcq_ple_check(1, 1, ple, 0, 0, 0, 0, msg, sizeof(msg));
     CHECK(v == P36_BCQ_PLE_REFUSED, "a declaration with no size at all refuses");
 
@@ -70,7 +70,7 @@ int main(void) {
     CHECK(v == P36_BCQ_PLE_ALLOWED && strstr(msg, "is missing"), "opt-out accepts a missing file and yields the warning text");
     write_file(ple, 10);
     v = p36_bcq_ple_check(1, 1, ple, 96, 8, 12, 1, msg, sizeof(msg));
-    CHECK(v == P36_BCQ_PLE_ALLOWED && strstr(msg, "wrong size"), "opt-out accepts a wrong-size file and yields the warning text");
+    CHECK(v == P36_BCQ_PLE_ALLOWED && strstr(msg, "too small"), "opt-out accepts a too-small file and yields the warning text");
 
     /* loads that do not need the table: a range load without layer 1, or no declaration */
     remove(ple);
