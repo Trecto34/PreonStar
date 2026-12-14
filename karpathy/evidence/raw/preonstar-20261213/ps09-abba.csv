@@ -1,0 +1,15 @@
+# story-prompt (repetitive text, high MTP acceptance) run; see ps09-abba-security-prompt.csv for the canonical-bench rerun
+# PS-09 (nf4b BM=8 gate M>=2, qsa_score_m8 gate bm_tot>=2) vs HEAD 86c5151. p36-bench --mtp-draft 5 --mtp-margin 1 -ctk q8_0 -ctv q8_0 -n 128, swift-qwen4-35b-a3b-bcq-v3
+label,ctx,prefill_tps,gen_tps
+ctl,2048,962.92,153.04
+cand,2048,1031.52,161.59
+cand,2048,1031.89,164.00
+ctl,2048,1029.51,164.12
+ctl,8192,1115.27,142.76
+cand,8192,1093.91,144.56
+cand,8192,1143.57,146.60
+ctl,8192,1087.19,145.08
+ctl,8192,1076.14,143.93
+cand,8192,1083.72,140.28
+cand,8192,1048.09,141.19
+ctl,8192,1047.24,143.66

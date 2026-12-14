@@ -1,0 +1,17 @@
+frontier=2048 nll_ctl=8.573 nll_cand=9.424 dNLL=+0.851 KL=0.0638 top1_same=1
+frontier=4096 nll_ctl=3.895 nll_cand=2.520 dNLL=-1.375 KL=0.6597 top1_same=1
+frontier=6144 nll_ctl=0.091 nll_cand=0.239 dNLL=+0.148 KL=0.0755 top1_same=1
+frontier=8192 nll_ctl=8.634 nll_cand=10.299 dNLL=+1.665 KL=0.8339 top1_same=1
+frontier=10240 nll_ctl=5.964 nll_cand=6.121 dNLL=+0.157 KL=0.1018 top1_same=1
+frontier=12288 nll_ctl=0.323 nll_cand=0.231 dNLL=-0.092 KL=0.0158 top1_same=1
+frontier=14336 nll_ctl=2.531 nll_cand=1.538 dNLL=-0.993 KL=0.2383 top1_same=0
+frontier=16384 nll_ctl=2.383 nll_cand=2.100 dNLL=-0.283 KL=0.4487 top1_same=0
+frontier=18432 nll_ctl=0.111 nll_cand=0.153 dNLL=+0.042 KL=0.0096 top1_same=1
+frontier=20480 nll_ctl=11.031 nll_cand=10.144 dNLL=-0.887 KL=1.0538 top1_same=0
+frontier=22528 nll_ctl=13.386 nll_cand=12.777 dNLL=-0.609 KL=1.4987 top1_same=0
+frontier=24576 nll_ctl=0.001 nll_cand=0.001 dNLL=-0.000 KL=0.0000 top1_same=1
+frontier=26624 nll_ctl=5.601 nll_cand=9.515 dNLL=+3.915 KL=0.8580 top1_same=1
+frontier=28672 nll_ctl=0.000 nll_cand=0.000 dNLL=+0.000 KL=0.0000 top1_same=1
+frontier=30720 nll_ctl=4.245 nll_cand=4.514 dNLL=+0.269 KL=0.0058 top1_same=1
+frontier=32768 nll_ctl=0.008 nll_cand=0.013 dNLL=+0.005 KL=0.0025 top1_same=1
+dNLL mean 0.1758 median 0.0026 MAD 0.2757 worse/better 9/7 top1-same 12/16 meanKL 0.3666

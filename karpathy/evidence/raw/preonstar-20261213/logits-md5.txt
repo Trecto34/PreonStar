@@ -1,0 +1,7 @@
+47c3af066fd5a48a62eec4785b463651  ps10_logits/frontier_008192.logits.json
+b6e4262d759d92fe2556284c4d931cf8  ps14_logits_ctl/frontier_008192.logits.json
+b6e4262d759d92fe2556284c4d931cf8  ps14_logits_ctl2/frontier_008192.logits.json
+47c3af066fd5a48a62eec4785b463651  ps14_logits_cand/frontier_008192.logits.json
+bef367b5ab3d43751c4f9241867f753b  ps14_logits_f32/frontier_008192.logits.json
+0f03af558729bd35fb00f45aa9ee3fd5  ps14_q4_ctl/frontier_008192.logits.json
+02d83fba1580efd2213a2398a3a356da  ps14_q4_cand/frontier_008192.logits.json

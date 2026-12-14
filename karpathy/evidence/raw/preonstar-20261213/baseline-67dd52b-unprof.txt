@@ -1,0 +1,19 @@
+=== 2K PLAIN chunk=1024 ===
+ctx_tokens,prefill_tokens,prefill_tps,gen_tokens,gen_tps,kvcache_bytes
+2048,2048,966.19,64,96.58,8204
+=== 2K PLAIN chunk=512 ===
+ctx_tokens,prefill_tokens,prefill_tps,gen_tokens,gen_tps,kvcache_bytes
+2048,2048,1018.27,64,96.56,8204
+=== 8K PLAIN chunk=1024 ===
+ctx_tokens,prefill_tokens,prefill_tps,gen_tokens,gen_tps,kvcache_bytes
+8192,8192,987.08,64,94.18,32780
+=== 8K PLAIN chunk=512 ===
+ctx_tokens,prefill_tokens,prefill_tps,gen_tokens,gen_tps,kvcache_bytes
+8192,8192,915.29,64,94.20,32780
+=== 2K MTP d5m1 chunk=1024 ===
+ctx_tokens,prefill_tokens,prefill_tps,gen_tokens,gen_tps,kvcache_bytes
+2048,2048,1223.83,128,143.78,8204
+=== 8K MTP d5m1 chunk=1024 ===
+ctx_tokens,prefill_tokens,prefill_tps,gen_tokens,gen_tps,kvcache_bytes
+8192,8192,948.10,128,123.07,32780
+DONE
