@@ -499,7 +499,65 @@ vulkan/delta_qk_hf.spv: vulkan/delta_qk.comp
 vulkan/delta_qkv_hf.spv: vulkan/delta_qkv.comp
 	$(GLSLC) -O -DP36_GROUP_INTERLEAVED -o $@ $<
 
-vulkan/bcq_wht32.spv: vulkan/bcq_wht32.comp
+# Plain shaders "--target-env=vulkan1.3 -O", one static pattern rule (flag order kept).
+SPV_VK13 := \
+	vulkan/bcq_wht32.spv \
+	vulkan/bcq_dense_q6r_mm.spv \
+	vulkan/bcq_dense_q8r_mm.spv \
+	vulkan/bcq_fh_topp.spv \
+	vulkan/bcq_fh_lmhead.spv \
+	vulkan/bcq_fh_top2.spv \
+	vulkan/bcq_fh_topk.spv \
+	vulkan/qwen4_mtp_add.spv \
+	vulkan/bcq_moe_gate_up.spv \
+	vulkan/bcq_moe_down.spv \
+	vulkan/bcq_ink_moe_gate_up.spv \
+	vulkan/bcq_ink_moe_down.spv \
+	vulkan/bcq_ink_moe_gate_up_grp.spv \
+	vulkan/bcq_ink_moe_down_grp.spv \
+	vulkan/bcq_ink_moe_reduce_conv.spv \
+	vulkan/bcq_moe_tiles.spv \
+	vulkan/bcq_moe_gate_up_grp.spv \
+	vulkan/bcq_moe_down_grp.spv \
+	vulkan/bcq_moe_reduce.spv \
+	vulkan/qwen4_hc_norm.spv \
+	vulkan/qwen4_hc_lo.spv \
+	vulkan/qwen4_hc_mean.spv \
+	vulkan/qwen4_hc_combine.spv \
+	vulkan/qwen4_sigmoid_mul.spv \
+	vulkan/qwen4_ple_gate.spv \
+	vulkan/qwen4_ple_conv.spv \
+	vulkan/qsa_pool_qrope.spv \
+	vulkan/qsa_topk.spv \
+	vulkan/qsa_attn_sparse.spv \
+	vulkan/inkling2_mix.spv \
+	vulkan/vision_attention_hd64.spv \
+	vulkan/vision_attention_hd72.spv \
+	vulkan/vision_ops.spv \
+	vulkan/inkling2_post_attn_mix.spv \
+	vulkan/inkling2_qkv_rel_q4k_decode.spv \
+	vulkan/inkling2_qkv_rel_q6k_decode.spv \
+	vulkan/inkling2_wo_q4k_decode.spv \
+	vulkan/inkling2_f32_gemm.spv \
+	vulkan/inkling2_control_prep.spv \
+	vulkan/inkling2_control_prep_down.spv \
+	vulkan/inkling2_control_gate.spv \
+	vulkan/inkling2_f32_to_f16.spv \
+	vulkan/inkling2_conv.spv \
+	vulkan/inkling2_conv_kv_store.spv \
+	vulkan/inkling2_harmonic_copy_kv.spv \
+	vulkan/inkling2_harmonic_shift_conv.spv \
+	vulkan/inkling2_clip_norm.spv \
+	vulkan/inkling2_rms_norm_q8k.spv \
+	vulkan/inkling2_router_topk.spv \
+	vulkan/inkling2_moe_reduce.spv \
+	vulkan/inkling2_softcap.spv \
+	vulkan/inkling2_attn_decode.spv \
+	vulkan/inkling2_attn_combine.spv \
+	vulkan/inkling2_attn_prefill.spv \
+	vulkan/inkling2_moe_down_reduce_conv.spv
+
+$(SPV_VK13): vulkan/%.spv: vulkan/%.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/bcq_dense_nf4b.spv: vulkan/bcq_dense.comp
@@ -535,17 +593,11 @@ vulkan/bcq_dense_q6r_m8.spv: vulkan/bcq_dense.comp
 vulkan/bcq_dense_q6r_m16.spv: vulkan/bcq_dense.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DCODEC=7 -DBM=16 -o $@ $<
 
-vulkan/bcq_dense_q6r_mm.spv: vulkan/bcq_dense_q6r_mm.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
 vulkan/bcq_dense_q6r_f32.spv: vulkan/bcq_dense_q6r_f32.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DWG_SIZE=256 -o $@ $<
 
 vulkan/bcq_dense_q6r_f32_w64.spv: vulkan/bcq_dense_q6r_f32.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DWG_SIZE=64 -o $@ $<
-
-vulkan/bcq_dense_q8r_mm.spv: vulkan/bcq_dense_q8r_mm.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/bcq_dense_q8r_perm_mm.spv: vulkan/bcq_dense_q8r_mm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DOUT_PERM -o $@ $<
@@ -622,102 +674,24 @@ vulkan/bcq_dense_f16_f32_m8.spv: vulkan/bcq_dense_f32in.comp
 vulkan/bcq_dense_f16_f32_m16.spv: vulkan/bcq_dense_f32in.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DCODEC=16 -DBM=16 -o $@ $<
 
-vulkan/bcq_fh_topp.spv: vulkan/bcq_fh_topp.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_fh_lmhead.spv: vulkan/bcq_fh_lmhead.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_fh_top2.spv: vulkan/bcq_fh_top2.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_fh_topk.spv: vulkan/bcq_fh_topk.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/qwen4_mtp_add.spv: vulkan/qwen4_mtp_add.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_moe_gate_up.spv: vulkan/bcq_moe_gate_up.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_moe_down.spv: vulkan/bcq_moe_down.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
 vulkan/bcq_moe_down_tail.spv: vulkan/bcq_moe_down.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DWITH_TAIL -o $@ $<
 
 vulkan/bcq_moe_down_slot.spv: vulkan/bcq_moe_down.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DSLOT_SPLIT -o $@ $<
 
-vulkan/bcq_ink_moe_gate_up.spv: vulkan/bcq_ink_moe_gate_up.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_ink_moe_down.spv: vulkan/bcq_ink_moe_down.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
 vulkan/bcq_ink_moe_down_slot.spv: vulkan/bcq_ink_moe_down.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DSLOT_SPLIT -o $@ $<
-
-vulkan/bcq_ink_moe_gate_up_grp.spv: vulkan/bcq_ink_moe_gate_up_grp.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_ink_moe_down_grp.spv: vulkan/bcq_ink_moe_down_grp.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_ink_moe_reduce_conv.spv: vulkan/bcq_ink_moe_reduce_conv.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_moe_tiles.spv: vulkan/bcq_moe_tiles.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_moe_gate_up_grp.spv: vulkan/bcq_moe_gate_up_grp.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_moe_down_grp.spv: vulkan/bcq_moe_down_grp.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/bcq_moe_reduce.spv: vulkan/bcq_moe_reduce.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/bcq_moe_reduce_tail.spv: vulkan/bcq_moe_reduce.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DWITH_TAIL -o $@ $<
 
 # Qwen4 (qwen4exp) kernels; the *_sigmoid gates are the GatedDeltaNet output gate variant.
-vulkan/qwen4_hc_norm.spv: vulkan/qwen4_hc_norm.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/qwen4_hc_lo.spv: vulkan/qwen4_hc_lo.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/qwen4_hc_mean.spv: vulkan/qwen4_hc_mean.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/qwen4_hc_combine.spv: vulkan/qwen4_hc_combine.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/qwen4_sigmoid_mul.spv: vulkan/qwen4_sigmoid_mul.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/qwen4_ple_gate.spv: vulkan/qwen4_ple_gate.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/qwen4_ple_conv.spv: vulkan/qwen4_ple_conv.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/qsa_pool_qrope.spv: vulkan/qsa_pool_qrope.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
 vulkan/qsa_score_m1.spv: vulkan/qsa_score.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DBM=1 -o $@ $<
 
 vulkan/qsa_score_m8.spv: vulkan/qsa_score.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DBM=8 -o $@ $<
-
-vulkan/qsa_topk.spv: vulkan/qsa_topk.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/qsa_attn_sparse.spv: vulkan/qsa_attn_sparse.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/qsa_attn_pf_gqa8.spv: vulkan/qsa_attn_pf_gqa8.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=0 -o $@ $<
@@ -775,14 +749,6 @@ $(eval $(call p36_acc_rule,inkling2_f32_gemm,inkling2_f32_gemm,vulkan1.3,,))
 $(eval $(call p36_acc_rule,inkling2_control_gate,inkling2_control_gate,vulkan1.3,,))
 VULKAN_SHADERS += $(P36_ACC_SPV)
 
-vulkan/inkling2_mix.spv: vulkan/inkling2_mix.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/vision_attention_hd64.spv: vulkan/vision_attention_hd64.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/vision_attention_hd72.spv: vulkan/vision_attention_hd72.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 # card #274: tiled flash vision attention, head_dim 72. K/V in LDS as f32 (default) or f16 (P36_VIS_ATTN_F32=0).
 # The same source builds head_dim 64 with -DHD=64 (not wired yet).
 vulkan/vision_attention_tiled_hd72.spv: vulkan/vision_attention_tiled.comp
@@ -790,21 +756,6 @@ vulkan/vision_attention_tiled_hd72.spv: vulkan/vision_attention_tiled.comp
 
 vulkan/vision_attention_tiled_hd72_f32.spv: vulkan/vision_attention_tiled.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DHD=72 -DKV_F32=1 -o $@ $<
-
-vulkan/vision_ops.spv: vulkan/vision_ops.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_post_attn_mix.spv: vulkan/inkling2_post_attn_mix.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_qkv_rel_q4k_decode.spv: vulkan/inkling2_qkv_rel_q4k_decode.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_qkv_rel_q6k_decode.spv: vulkan/inkling2_qkv_rel_q6k_decode.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_wo_q4k_decode.spv: vulkan/inkling2_wo_q4k_decode.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/inkling2_wo_q4k_decode_n%.spv: vulkan/inkling2_wo_q4k_decode.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_NTOK=$* -o $@ $<
@@ -815,20 +766,8 @@ vulkan/inkling2_qkv_rel_q4k_decode_n%.spv: vulkan/inkling2_qkv_rel_q4k_decode.co
 vulkan/matmul_q8_0_f32b_pair_n%.spv: vulkan/matmul_q8_0_f32b_pair.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_NTOK=$* -o $@ $<
 
-vulkan/inkling2_f32_gemm.spv: vulkan/inkling2_f32_gemm.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
 vulkan/inkling2_f32_gemm_exact.spv: vulkan/inkling2_f32_gemm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_F32_EXACT -o $@ $<
-
-vulkan/inkling2_control_prep.spv: vulkan/inkling2_control_prep.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_control_prep_down.spv: vulkan/inkling2_control_prep_down.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_control_gate.spv: vulkan/inkling2_control_gate.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/inkling2_control_prep_down_n%.spv: vulkan/inkling2_control_prep_down.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_NTOK=$* -o $@ $<
@@ -839,15 +778,6 @@ vulkan/inkling2_control_gate_decode.spv: vulkan/inkling2_control_gate.comp
 vulkan/inkling2_control_gate_decode_n%.spv: vulkan/inkling2_control_gate.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_DECODE -DP36_NTOK=$* -o $@ $<
 
-vulkan/inkling2_f32_to_f16.spv: vulkan/inkling2_f32_to_f16.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_conv.spv: vulkan/inkling2_conv.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_conv_kv_store.spv: vulkan/inkling2_conv_kv_store.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
 # Int8 KV cache (32-value f16 scales); P36_INK_KV_F16=1 selects the F16 variant.
 vulkan/inkling2_conv_kv_store_q8.spv: vulkan/inkling2_conv_kv_store.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q8 -o $@ $<
@@ -855,37 +785,13 @@ vulkan/inkling2_conv_kv_store_q8.spv: vulkan/inkling2_conv_kv_store.comp
 vulkan/inkling2_conv_kv_store_q4.spv: vulkan/inkling2_conv_kv_store.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q4 -o $@ $<
 
-vulkan/inkling2_harmonic_copy_kv.spv: vulkan/inkling2_harmonic_copy_kv.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_harmonic_shift_conv.spv: vulkan/inkling2_harmonic_shift_conv.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_clip_norm.spv: vulkan/inkling2_clip_norm.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
 vulkan/inkling2_clip_norm_batch.spv: vulkan/inkling2_clip_norm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_BATCH -o $@ $<
 
 vulkan/inkling2_moe_down_reduce_conv_batch.spv: vulkan/inkling2_moe_down_reduce_conv.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_BATCH -o $@ $<
 
-vulkan/inkling2_rms_norm_q8k.spv: vulkan/inkling2_rms_norm_q8k.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
-vulkan/inkling2_router_topk.spv: vulkan/inkling2_router_topk.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-
-
-vulkan/inkling2_moe_reduce.spv: vulkan/inkling2_moe_reduce.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_softcap.spv: vulkan/inkling2_softcap.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
-vulkan/inkling2_attn_decode.spv: vulkan/inkling2_attn_decode.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 # Int8 KV cache (32-value f16 scales); P36_INK_KV_F16=1 selects the F16 variant.
 vulkan/inkling2_attn_decode_q8.spv: vulkan/inkling2_attn_decode.comp
@@ -903,14 +809,8 @@ vulkan/inkling2_attn_decode_q8_batch.spv: vulkan/inkling2_attn_decode.comp
 vulkan/inkling2_attn_decode_q4_batch.spv: vulkan/inkling2_attn_decode.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q4 -DP36_BATCH -o $@ $<
 
-vulkan/inkling2_attn_combine.spv: vulkan/inkling2_attn_combine.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
-
 vulkan/inkling2_attn_combine_batch.spv: vulkan/inkling2_attn_combine.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_BATCH -o $@ $<
-
-vulkan/inkling2_attn_prefill.spv: vulkan/inkling2_attn_prefill.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 # Int8 KV cache (32-value f16 scales); P36_INK_KV_F16=1 selects the F16 variant.
 vulkan/inkling2_attn_prefill_q8.spv: vulkan/inkling2_attn_prefill.comp
@@ -943,9 +843,6 @@ vulkan/inkling2_moe_down_decode_q5_0.spv: vulkan/inkling2_moe_down_decode.comp
 
 vulkan/inkling2_moe_down_decode_nvfp4.spv: vulkan/inkling2_moe_down_decode.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_MOE_NVFP4 -o $@ $<
-
-vulkan/inkling2_moe_down_reduce_conv.spv: vulkan/inkling2_moe_down_reduce_conv.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/inkling2_moe_down_gemm_iq4nl.spv: vulkan/inkling2_moe_down_gemm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_MOE_IQ4NL -o $@ $<
@@ -1011,50 +908,80 @@ vulkan/inkling2_moe_gate_up_gemm_q4k_sm.spv: vulkan/inkling2_moe_gate_up_gemm.co
 vulkan/inkling2_moe_gate_up_gemm_q4k.spv: vulkan/inkling2_moe_gate_up_gemm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_MOE_Q4K -o $@ $<
 
-vulkan/moe_matvec_fast.spv: vulkan/moe_matvec_fast.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+# Plain shaders "-O --target-env=vulkan1.1", one static pattern rule (flag order kept).
+SPV_VK11 := \
+	vulkan/moe_matvec_fast.spv \
+	vulkan/embed_row.spv \
+	vulkan/top2.spv \
+	vulkan/argmax_rows.spv \
+	vulkan/logits_penalize_rows.spv \
+	vulkan/spec_logits_pack.spv \
+	vulkan/topk8.spv \
+	vulkan/topk64.spv \
+	vulkan/logits_minp_pack.spv \
+	vulkan/recur_norm_gate.spv \
+	vulkan/recur_norm_gate_q8_k.spv \
+	vulkan/swiglu_q8_k.spv \
+	vulkan/dense_iq3_xxs_decode.spv \
+	vulkan/dense_iq3_xxs_decode_nx.spv \
+	vulkan/dense_iq3_xxs_mmq.spv \
+	vulkan/dense_iq3_xxs_mmq_pair.spv \
+	vulkan/dense_iq4_xs.spv \
+	vulkan/dense_iq4_xs_mmq.spv \
+	vulkan/dense_iq1_m.spv \
+	vulkan/dense_extra_decode.spv \
+	vulkan/dense_extra_decode_ptq1_0.spv \
+	vulkan/dense_extra_decode_ptq1_0_nx.spv \
+	vulkan/dense_extra_decode_iq2s_pair.spv \
+	vulkan/dense_extra_mmq_ptq1_0.spv \
+	vulkan/dense_extra_mmq.spv \
+	vulkan/predequant_b16.spv \
+	vulkan/dense_kquant_mmq.spv \
+	vulkan/dense_q4k_mmq.spv \
+	vulkan/dense_q5k_mmq.spv \
+	vulkan/dense_q6k_mmq.spv \
+	vulkan/dense_kquant_decode.spv \
+	vulkan/matmul_q8_0_f32b.spv \
+	vulkan/matmul_q8_0_f32b_pair.spv \
+	vulkan/shared_gate_up_decode.spv \
+	vulkan/shared_down_tail_decode.spv \
+	vulkan/matmul_q8_0_mm.spv \
+	vulkan/matmul_q8_0_mm_f16.spv \
+	vulkan/matmul_q8_0_mm_f16_out32.spv \
+	vulkan/matmul_q8_0_f32b_nx.spv \
+	vulkan/moe_gate_up_f32b.spv \
+	vulkan/moe_gate_up_decode.spv \
+	vulkan/moe_down_q2k_f32b.spv \
+	vulkan/moe_down_q2k_sum_decode.spv \
+	vulkan/moe_gate_up_q4k_f32b.spv \
+	vulkan/moe_down_q4k_sum_decode.spv \
+	vulkan/moe_gate_up_gemm.spv \
+	vulkan/moe_down_gemm.spv \
+	vulkan/delta_net_cols.spv \
+	vulkan/clover_router_topk.spv \
+	vulkan/attn_decode_fused.spv \
+	vulkan/attn_decode_split.spv \
+	vulkan/attn_prefill_qtile.spv \
+	vulkan/attn_prefill_qtile2.spv \
+	vulkan/attn_prefill_qtile2_gqa6.spv \
+	vulkan/hadamard_prepare.spv \
+	vulkan/quantize_q8_k.spv \
+	vulkan/router_topk.spv \
+	vulkan/gdn_front.spv \
+	vulkan/matmul_f32_fast.spv \
+	vulkan/matmul_q8_0.spv \
+	vulkan/matmul_q5k_mmq_fast.spv \
+	vulkan/matmul_q6k_mmq_fast.spv \
+	vulkan/matmul_q5k_mmq.spv \
+	vulkan/matmul_q6k_mmq.spv \
+	vulkan/rms_norm_rope_kv_qwen_quant.spv \
+	vulkan/moe_down_route_reduce.spv
 
-vulkan/embed_row.spv: vulkan/embed_row.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/top2.spv: vulkan/top2.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/argmax_rows.spv: vulkan/argmax_rows.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/logits_penalize_rows.spv: vulkan/logits_penalize_rows.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/spec_logits_pack.spv: vulkan/spec_logits_pack.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/topk8.spv: vulkan/topk8.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/topk64.spv: vulkan/topk64.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/logits_minp_pack.spv: vulkan/logits_minp_pack.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/recur_norm_gate.spv: vulkan/recur_norm_gate.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/recur_norm_gate_q8_k.spv: vulkan/recur_norm_gate_q8_k.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/swiglu_q8_k.spv: vulkan/swiglu_q8_k.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_iq3_xxs_decode.spv: vulkan/dense_iq3_xxs_decode.comp
+$(SPV_VK11): vulkan/%.spv: vulkan/%.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/dense_iq3_xxs_decode_r4.spv: vulkan/dense_iq3_xxs_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_ROWS=4 -DP36_BOUNDS=0 -o $@ $<
-
-vulkan/dense_iq3_xxs_decode_nx.spv: vulkan/dense_iq3_xxs_decode_nx.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/dense_iq3_xxs_decode_nx2.spv: vulkan/dense_iq3_xxs_decode_nx.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_NX_FIXED=1 -o $@ $<
@@ -1064,12 +991,6 @@ vulkan/dense_iq3_xxs_decode_nx3.spv: vulkan/dense_iq3_xxs_decode_nx.comp
 
 vulkan/dense_iq3_xxs_decode_nx4.spv: vulkan/dense_iq3_xxs_decode_nx.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_NX_FIXED=1 -DP36_NX_NTOK=4u -o $@ $<
-
-vulkan/dense_iq3_xxs_mmq.spv: vulkan/dense_iq3_xxs_mmq.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_iq3_xxs_mmq_pair.spv: vulkan/dense_iq3_xxs_mmq_pair.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/dense_iq3_s_decode.spv: vulkan/dense_iq3_s_decode.comp p36_iq3s_grid_values.inc
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
@@ -1092,9 +1013,6 @@ vulkan/dense_iq3_s_bm64_mmq.spv: vulkan/dense_iq3_s_mmq.comp p36_iq3s_grid_value
 vulkan/dense_iq3_s_mmq_r4.spv: vulkan/dense_iq3_s_mmq.comp p36_iq3s_grid_values.inc
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_BM=4 -DP36_BK=64 -o $@ $<
 
-vulkan/dense_iq4_xs.spv: vulkan/dense_iq4_xs.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
 vulkan/dense_iq4_xs_decode.spv: vulkan/dense_iq4_xs_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_BOUNDS=0 -o $@ $<
 
@@ -1106,15 +1024,6 @@ vulkan/dense_iq4_xs_rows2.spv: vulkan/dense_iq4_xs_rows.comp
 
 vulkan/dense_iq4_xs_rows3.spv: vulkan/dense_iq4_xs_rows.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_TOK=3 -DP36_BOUNDS=0 -o $@ $<
-
-vulkan/dense_iq4_xs_mmq.spv: vulkan/dense_iq4_xs_mmq.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_iq1_m.spv: vulkan/dense_iq1_m.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_extra_decode.spv: vulkan/dense_extra_decode.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/dense_extra_decode_q2_0.spv: vulkan/dense_extra_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_Q2_0_ONLY=1 -o $@ $<
@@ -1131,15 +1040,6 @@ vulkan/dense_extra_small_pq2_0.spv: vulkan/dense_extra_small_q2.comp
 vulkan/dense_extra_mmq_pq2_0.spv: vulkan/dense_extra_mmq.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_Q2_0_ONLY=1 -DP36_PQ2_0=1 -o $@ $<
 
-vulkan/dense_extra_decode_ptq1_0.spv: vulkan/dense_extra_decode_ptq1_0.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_extra_decode_ptq1_0_nx.spv: vulkan/dense_extra_decode_ptq1_0_nx.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_extra_decode_iq2s_pair.spv: vulkan/dense_extra_decode_iq2s_pair.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
 vulkan/dense_extra_decode_iq2s.spv: vulkan/dense_extra_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_IQ2S_ONLY=1 -o $@ $<
 
@@ -1152,29 +1052,8 @@ vulkan/dense_extra_decode_iq2xs.spv: vulkan/dense_extra_decode.comp
 vulkan/dense_extra_mmq_iq2s.spv: vulkan/dense_extra_mmq.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_IQ2S_ONLY=1 -o $@ $<
 
-vulkan/dense_extra_mmq_ptq1_0.spv: vulkan/dense_extra_mmq_ptq1_0.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_extra_mmq.spv: vulkan/dense_extra_mmq.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
 vulkan/dense_extra_mmq_q2_0.spv: vulkan/dense_extra_mmq.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_Q2_0_ONLY=1 -o $@ $<
-
-vulkan/predequant_b16.spv: vulkan/predequant_b16.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_kquant_mmq.spv: vulkan/dense_kquant_mmq.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_q4k_mmq.spv: vulkan/dense_q4k_mmq.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_q5k_mmq.spv: vulkan/dense_q5k_mmq.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/dense_q6k_mmq.spv: vulkan/dense_q6k_mmq.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 # f16-activation one-token K-quant builds (P36_VK_DECODE_F16ACT=1): the same
 # defines as each default decode build plus -DP36_F16_ACT=1. Binding 1 is a
@@ -1193,9 +1072,6 @@ vulkan/dense_q5k_decode_f16act.spv: vulkan/dense_kquant_decode.comp
 
 vulkan/dense_q6k_decode_f16act.spv: vulkan/dense_kquant_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_Q6K_ONLY=1 -DP36_F16_ACT=1 -o $@ $<
-
-vulkan/dense_kquant_decode.spv: vulkan/dense_kquant_decode.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/dense_q4k_decode.spv: vulkan/dense_kquant_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_Q4K_ONLY=1 -DP36_BOUNDS=0 -o $@ $<
@@ -1263,35 +1139,8 @@ vulkan/dense_q5k_decode_fast.spv: vulkan/dense_kquant_decode.comp
 vulkan/dense_q5k_decode_fast_r1.spv: vulkan/dense_kquant_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_Q5K_ONLY=1 -DP36_Q5K_FAST=1 -DP36_BOUNDS=0 -DP36_ROWS=1u -o $@ $<
 
-vulkan/matmul_q8_0_f32b.spv: vulkan/matmul_q8_0_f32b.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/matmul_q8_0_f32b_pair.spv: vulkan/matmul_q8_0_f32b_pair.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/shared_gate_up_decode.spv: vulkan/shared_gate_up_decode.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/shared_down_tail_decode.spv: vulkan/shared_down_tail_decode.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/matmul_q8_0_mm.spv: vulkan/matmul_q8_0_mm.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/matmul_q8_0_mm_f16.spv: vulkan/matmul_q8_0_mm_f16.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
 vulkan/matmul_q8_0_mm_f16_block.spv: vulkan/matmul_q8_0_mm_f16.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_Q8MM_ACC=2 -o $@ $<
-
-vulkan/matmul_q8_0_mm_f16_out32.spv: vulkan/matmul_q8_0_mm_f16_out32.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/matmul_q8_0_f32b_nx.spv: vulkan/matmul_q8_0_f32b_nx.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/moe_gate_up_f32b.spv: vulkan/moe_gate_up_f32b.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 # IQ2_S expert variants of the small-batch (2..127 token) fused kernels, same
 # sources as the IQ2_XXS/Q2_K builds which stay byte-identical.
@@ -1305,9 +1154,6 @@ vulkan/moe_down_q2k_f32b_iq2s.spv: vulkan/moe_down_q2k_f32b.comp
 # and other IQ2_S expert files).  The IQ2_XXS build stays byte-identical.
 vulkan/moe_gate_up_iq2s.spv: vulkan/moe_gate_up.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_MOE_IQ2S -o $@ $<
-
-vulkan/moe_gate_up_decode.spv: vulkan/moe_gate_up_decode.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/moe_gate_up_decode_iq2s.spv: vulkan/moe_gate_up_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_MOE_IQ2S -o $@ $<
@@ -1359,26 +1205,11 @@ vulkan/moe_down_q2k_sum_decode_q3k.spv: vulkan/moe_down_q2k_sum_decode.comp
 vulkan/moe_down_q2k_sum_decode_q3kr4.spv: vulkan/moe_down_q2k_sum_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_MOE_Q3K -DP36_DOWN_ROWS=4u -o $@ $<
 
-vulkan/moe_down_q2k_f32b.spv: vulkan/moe_down_q2k_f32b.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/moe_down_q2k_sum_decode.spv: vulkan/moe_down_q2k_sum_decode.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/moe_gate_up_q4k_f32b.spv: vulkan/moe_gate_up_q4k_f32b.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
 vulkan/moe_gate_up_q4k_f32b_r4.spv: vulkan/moe_gate_up_q4k_f32b.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_GU_ROWS=4u -o $@ $<
 
-vulkan/moe_down_q4k_sum_decode.spv: vulkan/moe_down_q4k_sum_decode.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
 vulkan/moe_down_q4k_sum_decode_split_r4.spv: vulkan/moe_down_q4k_sum_decode.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_DOWN_SPLIT -DP36_DOWN_ROWS=4u -o $@ $<
-
-vulkan/moe_gate_up_gemm.spv: vulkan/moe_gate_up_gemm.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 # IQ2_S expert variants (Qwen3.8-35B-A3B-IQ2_M prefill).  Same sources as the
 # IQ2_XXS/Q2_K kernels; the base builds stay byte-identical.
@@ -1409,12 +1240,6 @@ vulkan/moe_down_gemm_iq3xxs.spv: vulkan/moe_down_gemm.comp
 vulkan/moe_down_gemm_q3k.spv: vulkan/moe_down_gemm.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_MOE_Q3K -o $@ $<
 
-vulkan/moe_down_gemm.spv: vulkan/moe_down_gemm.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/delta_net_cols.spv: vulkan/delta_net_cols.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
 vulkan/delta_net_cols_f16.spv: vulkan/delta_net_cols.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_STATE_F16=1 -o $@ $<
 
@@ -1429,24 +1254,6 @@ vulkan/delta_net_decode_reg_f16.spv: vulkan/delta_net_decode_reg.comp
 
 vulkan/clover_bd_gdn_f16.spv: vulkan/clover_bd_gdn.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_STATE_F16=1 -o $@ $<
-
-vulkan/clover_router_topk.spv: vulkan/clover_router_topk.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/attn_decode_fused.spv: vulkan/attn_decode_fused.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/attn_decode_split.spv: vulkan/attn_decode_split.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/attn_prefill_qtile.spv: vulkan/attn_prefill_qtile.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/attn_prefill_qtile2.spv: vulkan/attn_prefill_qtile2.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/attn_prefill_qtile2_gqa6.spv: vulkan/attn_prefill_qtile2_gqa6.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/attn_prefill_fa_gqa6.spv: vulkan/attn_prefill_fa.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DHQ=6 -o $@ $<
@@ -1906,12 +1713,6 @@ rax.o: rax.c rax.h rax_malloc.h
 vulkan/%.spv: vulkan/%.comp
 	$(GLSLC) -O -o $@ $<
 
-vulkan/hadamard_prepare.spv: vulkan/hadamard_prepare.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/quantize_q8_k.spv: vulkan/quantize_q8_k.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
 # --- wave32 SPIR-V set (32-lane devices, for example NVIDIA) ---
 # Same sources and the same per-target defines as the vulkan/ rules above,
 # plus -DP36_WAVE32, which swaps each whole-workgroup subgroup reduce for the
@@ -1972,15 +1773,6 @@ vulkan_w32/quantize_q8_k.spv: vulkan/quantize_q8_k.comp vulkan/p36_wg_reduce.gls
 # "all:" rule is read before VULKAN_W32_SHADERS is defined.
 all: $(VULKAN_W32_SHADERS)
 
-vulkan/router_topk.spv: vulkan/router_topk.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/gdn_front.spv: vulkan/gdn_front.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/matmul_f32_fast.spv: vulkan/matmul_f32_fast.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
 vulkan/matmul_f32_fast_t8.spv: vulkan/matmul_f32_fast.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_MFF_TOK=8 -o $@ $<
 
@@ -1990,24 +1782,6 @@ vulkan/matmul_bf16_t8.spv: vulkan/matmul_bf16.comp
 # Wide variant: faster but not bit-exact (router gate). Opt-in at runtime.
 vulkan/matmul_f32_fast_w256.spv: vulkan/matmul_f32_fast.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_MFF_LOCAL=256 -o $@ $<
-
-vulkan/matmul_q8_0.spv: vulkan/matmul_q8_0.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/matmul_q5k_mmq_fast.spv: vulkan/matmul_q5k_mmq_fast.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/matmul_q6k_mmq_fast.spv: vulkan/matmul_q6k_mmq_fast.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/matmul_q5k_mmq.spv: vulkan/matmul_q5k_mmq.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/matmul_q6k_mmq.spv: vulkan/matmul_q6k_mmq.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
-
-vulkan/rms_norm_rope_kv_qwen_quant.spv: vulkan/rms_norm_rope_kv_qwen_quant.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 # --- CPU-only objects (-DP36_NO_GPU) ---
 p36_cpu.o: p36.c p36.h p36_qstage_proto.h p36_qstage_sample.h p36_rpc.h p36_image.h p36_gpu.h p36_quant.h p36_ssd.h p36_iq_tables.h p36_iq3s_grid_values.inc p36_streaming_hotlist.inc $(CORE_INCS)
@@ -2302,9 +2076,6 @@ test-quality: tests/test_prompt_prefix tests/test_quality_api
 
 p36_eval_cases.o: p36_eval_cases.c p36_eval_cases.h
 	$(CC) $(CPU_CFLAGS) -c -o $@ p36_eval_cases.c
-
-vulkan/moe_down_route_reduce.spv: vulkan/moe_down_route_reduce.comp
-	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
 vulkan/moe_down_route_reduce_tail.spv: vulkan/moe_down_route_reduce.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_ROUTE_TAIL -o $@ $<
