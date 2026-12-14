@@ -5197,3 +5197,12 @@ Two open PS items overlap entries already closed above in this file; do not star
 * **Speed (`swift-qwen4-35b-a3b-bcq-v3`, `-ctk q8_0 -ctv q8_0`):**
   * Kernel (`P36_VK_PROF_KERNEL=1`): 8K `35.485 -> 28.363 ms` (**1.25x**); 24K **`335.125 -> 204.415 ms` (1.64x, -39.0%)**.
   * Wall ABBA (24K plain, security, n=64): ctl `82.74 / 85.55` (mean `84.15`) vs cand **`86.12 / 91.66` (mean `88.89`, +5.6%)**; prefill flat (`982.6 -> 981.0 t/s`).
+
+## 2026-12-13 Qwen4 BCQ prefill: Grouped MoE `BN=64 -> 32` with FP32 outer accumulators (PS-05) — REJECTED, reverted
+
+* **Why:** After `85cbe97` reverted `BN=64` FP32 accumulators (+27% VGPR regression), `bcq_moe_gate_up_grp` ran full-K FP16 accumulation (`rel_rms=9.84e-3, max_abs=0.403`). Splitting `BN = 64 -> 32` keeps accumulator VGPRs identical (`vec2[2][2]` = 16 VGPRs vs `f16vec2[2][4]` = 16 VGPRs) while accumulating `f16vec2` per `BK=32` tile and flushing to FP32.
+* **Measured (`swift-qwen4-35b-a3b-bcq-v3`, 8K prefill, `karpathy/evidence/raw/preonstar-20261213/ps05-bn32-fp32-moe.txt`):**
+  * **Parity (`tests/test_bcq_moe_grp`, all 8 codec/scale combos):** `gate_up` **`9.841e-3 -> 1.206e-3`** (8.2× tighter, `max_abs 0.403 -> 0.031`), `down` **`3.409e-3 -> 9.940e-4`** (3.4× tighter).
+  * **Speed (`P36_VK_PROF_KERNEL=1`):** `bcq_moe_gu_grp` **`1326.36 -> 1644.81 ms` (+24.0%)**, `bcq_moe_dn_grp` **`696.83 -> 874.28 ms` (+25.5%)**, 8K prefill **`1032.89 -> 974.93 t/s` (-5.6%)**.
+* **Why it regressed:** At `M=1024, top_k=8, n_experts=256` (mean 32 tokens/expert), halving `BN` from `64` to `32` increases tile workgroups by +33% (`983k -> 1,311k` on `gu`, `1,966k -> 2,621k` on `dn`), re-reading expert weights twice for every expert with `> 32` tokens. Reverted cleanly.
+* `reconsider_if`: a future prefill path keeps `BN=64` (zero extra weight reads) and only flushes FP16 accumulators to FP32 at `K`-group boundaries without exceeding RDNA1's 32 KiB/WG LDS or 96-VGPR occupancy cliff (e.g., on a future GPU with more VGPRs/LDS, or only if an eval shows `9.8e-3` prefill parity measurably degrades quality).

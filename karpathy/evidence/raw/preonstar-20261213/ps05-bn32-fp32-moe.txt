@@ -1,0 +1,27 @@
+=== PS-05: BN=64 -> 32 + FP32 outer accumulators (f16vec2 inner BK=32 tile) in grouped MoE prefill ===
+Model: swift-qwen4-35b-a3b-bcq-v3, -ctk q8_0 -ctv q8_0, 8K prefill (security prompt, gen=0)
+
+--- Parity (tests/test_bcq_moe_grp, M=24, all 8 codec/scale combos incl. pv3) ---
+Baseline (BN=64, f16vec2 full-K):
+  moe_gate_up_grp vs moe_gate_up (all 8 exp)   rel_rms=9.841e-03  max_abs=4.034e-01  PASS
+  moe_down_grp+reduce vs moe_down (all 8 exp)  rel_rms=3.409e-03  max_abs=5.278e-03  PASS
+Candidate (BN=32, vec2 outer + f16vec2 BK=32 inner):
+  moe_gate_up_grp vs moe_gate_up (all 8 exp)   rel_rms=1.206e-03  max_abs=3.137e-02  PASS
+  moe_down_grp+reduce vs moe_down (all 8 exp)  rel_rms=9.940e-04  max_abs=1.229e-03  PASS
+
+--- 8K Prefill Kernel Profile (P36_VK_PROF_KERNEL=1) ---
+Baseline (BN=64):
+  8192,8192,1032.89,0,0.00,0
+  bcq_moe_tiles   dispatches=320 groups=320     gpu_ms=7.161
+  bcq_moe_gu_grp  dispatches=320 groups=983040  gpu_ms=1326.362
+  bcq_moe_dn_grp  dispatches=320 groups=1966080 gpu_ms=696.834
+Candidate (BN=32):
+  8192,8192,974.93,0,0.00,0
+  bcq_moe_tiles   dispatches=320 groups=320     gpu_ms=7.393
+  bcq_moe_gu_grp  dispatches=320 groups=1310720 gpu_ms=1644.813  (+24.0%, +318.5 ms)
+  bcq_moe_dn_grp  dispatches=320 groups=2621440 gpu_ms=874.279   (+25.5%, +177.4 ms)
+
+Verdict: REJECTED (reverted). Parity improved 8.2x on gate_up and 3.4x on down,
+but halving BN from 64 to 32 increases tile count by +33% and re-reads expert
+weights for every expert with >32 tokens (~half of experts at M=1024), causing
+a +24..25% MoE kernel regression (-5.6% wall 8K prefill).
