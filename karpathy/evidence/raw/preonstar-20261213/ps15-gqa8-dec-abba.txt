@@ -1,0 +1,31 @@
+=== PS-15 Part 1: Separate qsa_attn_dec_gqa8.spv (QSA_SPLIT_K=1, FP32 PV, spans=16) ===
+SPLIT-K GQA-8 (spans=16, n_tok=4) vs qsa_attn_sparse (spans=8): rel_rms=7.458e-05 max_abs=9.520e-04
+--- KERNEL PROFILE 8K PLAIN (n=64) ---
+8192,8192,1023.92,64,79.83,32780
+p36:   op qsa_attn_pf_gqa8             dispatches=120 flushes=0 barriers=120 groups=245760 record_ms=45.365 submit_wait_ms=0.000 gpu_ms=1099.694 wall_ms=0.000
+p36:   op qsa_attn_dec_gqa8            dispatches=640 flushes=0 barriers=640 groups=20480 record_ms=21.807 submit_wait_ms=0.000 gpu_ms=17.911 wall_ms=0.000
+p36:   op qsa_attn_comb                dispatches=640 flushes=0 barriers=640 groups=10240 record_ms=1.011 submit_wait_ms=0.000 gpu_ms=3.920 wall_ms=0.000
+p36:   vulkan/qsa_attn_pf_gqa8.spv      dispatches=120 groups=245760 gpu_ms=1099.694 pct=7.5
+p36:   vulkan/qsa_attn_dec_gqa8.spv     dispatches=640 groups=20480 gpu_ms=17.911 pct=0.1
+--- 2K PLAIN ABBA (security, n=64) ---
+  ctl: 2048,2048,1001.77,64,94.60,8204
+  cand: 2048,2048,962.87,64,98.23,8204
+  cand: 2048,2048,1170.56,64,99.13,8204
+  ctl: 2048,2048,1095.74,64,95.22,8204
+--- 8K PLAIN ABBA (security, n=64) ---
+  ctl: 8192,8192,1059.44,64,92.79,32780
+  cand: 8192,8192,981.81,64,97.58,32780
+  cand: 8192,8192,1043.73,64,97.95,32780
+  ctl: 8192,8192,1117.70,64,92.81,32780
+--- 8K MTP d5m1 ABBA (story, n=128) ---
+  ctl: 8192,8192,1053.08,128,138.64,32780
+  cand: 8192,8192,1092.33,128,146.73,32780
+  cand: 8192,8192,1052.03,128,143.00,32780
+  ctl: 8192,8192,1056.07,128,139.23,32780
+--- SPARSE DECODE PPL (pos 2304..4607, 2303 decode tokens) ---
+  cand_fp32: p36: BCQ model loaded: swift-qwen4-35b-a3b-bcq-v3 (11.80 GiB GPU weights + 6.5 MiB raw arena in 25.06s)
+  cand_fp32: p36-perplexity: 37110 tokens, 1 chunks of 4608, 2303 scored/chunk, bos=-1, mode=decode
+  cand_fp32: p36: GDN recurrent state f16 (default)
+  cand_fp32: [1]9.5863,
+  cand_fp32: Final estimate: PPL = 9.5863 +/- 0.59648  (tokens=2303, 28.1s)
+  paired_decode_n=2303: mean_nll ctl=2.25967 cand=2.26034 dNLL=+0.00067 med=-0.00001 MAD=0.09596 worse/better=1139/1164 argmax_same=2038/2303 (88.49%)

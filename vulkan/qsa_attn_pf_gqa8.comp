@@ -1,12 +1,16 @@
 #version 460
-/* Qwen4 QSA GQA-8 sparse prefill attention (BK=16 tiled FP16 LDS + packed-f16 PV, PS-14):
+/* Qwen4 QSA GQA-8 sparse attention for BOTH prefill (QSA_SPLIT_K=0) and split-K
+ * decode/verify (QSA_SPLIT_K=1) (PS-14 + PS-15):
  * One 256-thread workgroup (8 wave32s) handles ALL 8 query heads sharing one KV head (kvh, tok).
- * Stages 4 QSA blocks (16 keys) per iteration using coalesced 16-byte loads + unpack8 into
- * 16 KiB f16vec4 LDS (4x fewer barriers, 16x fewer scale loads than 4-key scalar staging).
- * QK stays pure FP32 (v_fma_mix_f32); PV accumulates 8-key sub-tiles in packed f16vec4
- * flushed into FP32 acc (matching attn_prefill_fa_f16_gqa8.comp).
+ * Stages 16 keys (4 QSA blocks) per tile using coalesced 16-byte loads + unpack8 into
+ * 16 KiB f16vec4 LDS (8x less KV cache bandwidth than 1-WG-per-head qsa_attn_sparse).
+ * QK stays pure FP32 (v_fma_mix_f32); prefill PV uses 8-key packed-f16 flushed to FP32,
+ * split-K decode PV stays pure FP32 (memory-bound, avoids f16 weight underflow).
  * Must run with requiredSubgroupSize = 32 (8 subgroups = 8 Q heads per KV head, head_dim = 256).
  */
+#ifndef QSA_SPLIT_K
+#define QSA_SPLIT_K 0
+#endif
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
@@ -112,6 +116,22 @@ void stage_kv_seg(uint key, uint kvh, uint st_seg, uint st_blk, uint st_half, ui
     }
 }
 
+#if QSA_SPLIT_K
+void write_partial(uint tok, uint h, uint span, uint lane, uint d0, uint d1,
+                   vec4 acc0, vec4 acc1, float m, float l) {
+    const uint pstride = HD + 2u;
+    const uint pbase = ((tok * pc.n_head + h) * pc.n_spans + span) * pstride;
+    y[pbase + d0]      = acc0.x; y[pbase + d0 + 1u] = acc0.y;
+    y[pbase + d0 + 2u] = acc0.z; y[pbase + d0 + 3u] = acc0.w;
+    y[pbase + d1]      = acc1.x; y[pbase + d1 + 1u] = acc1.y;
+    y[pbase + d1 + 2u] = acc1.z; y[pbase + d1 + 3u] = acc1.w;
+    if (lane == 0u) {
+        y[pbase + HD]      = m;
+        y[pbase + HD + 1u] = l;
+    }
+}
+#endif
+
 void main(void) {
     const uint lid  = gl_LocalInvocationID.x;   /* 0..255 */
     const uint qh   = gl_SubgroupID;            /* 0..7 -> one Q head per wave32 */
@@ -124,11 +144,28 @@ void main(void) {
     const uint n_full_blk = (p + 1u) >> 2u;
     const uint n_sel_blk  = min(n_full_blk, 512u);
     const uint tail_cnt   = (p + 1u) & 3u;
+    const uint blk_toks   = n_sel_blk << 2u;
+    const uint n_sel_tok  = blk_toks + tail_cnt;
+
+    const uint d0 = lane * 4u;
+    const uint d1 = 128u + d0;
+
+#if QSA_SPLIT_K
+    const uint span    = gl_WorkGroupID.z;
+    const uint k_start = span * pc.span_keys;
+    const uint k_end   = min(n_sel_tok, k_start + pc.span_keys);
+    if (k_start >= k_end) {
+        write_partial(tok, h, span, lane, d0, d1, vec4(0.0), vec4(0.0), NEG_BIG, 0.0);
+        return;
+    }
+#else
+    const uint k_start = 0u;
+    const uint k_end   = n_sel_tok;
+    if (k_end == 0u) return;
+#endif
 
     /* 1/sqrt(256) = 1/16 is exact in IEEE-754 */
     const uint q_base = (tok * pc.n_head + h) * 256u;
-    const uint d0 = lane * 4u;
-    const uint d1 = 128u + d0;
     const vec4 q0 = vec4(q[q_base + d0], q[q_base + d0 + 1u], q[q_base + d0 + 2u], q[q_base + d0 + 3u]) * 0.0625;
     const vec4 q1 = vec4(q[q_base + d1], q[q_base + d1 + 1u], q[q_base + d1 + 2u], q[q_base + d1 + 3u]) * 0.0625;
 
@@ -142,16 +179,16 @@ void main(void) {
     const uint st_seg  = lid & 15u;    /* 0..15 */
     const uint st_blk  = st_seg >> 1u; /* 0..7 (32-dim quant block) */
     const uint st_half = st_seg & 1u;  /* 0..1 (half of 32-dim block) */
-    const uint b_idx   = st_key >> 2u; /* 0..3 (which of the 4 QSA blocks in this tile) */
-    const uint b_off   = st_key & 3u;  /* 0..3 (token offset inside the QSA block) */
     const uint sidx    = st_key * 64u + st_seg * 4u;
-
     const uint sel_base = tok * 512u;
-    for (uint bi = 0u; bi < n_sel_blk; bi += 4u) {
-        const uint tile_blks = min(4u, n_sel_blk - bi);
-        const uint tile_keys = tile_blks << 2u;
-        if (b_idx < tile_blks) {
-            const uint key = (sel_blk[sel_base + bi + b_idx] << 2u) + b_off;
+
+    for (uint k_off = k_start; k_off < k_end; k_off += BK) {
+        const uint tile_keys = min(BK, k_end - k_off);
+        if (st_key < tile_keys) {
+            const uint k_idx = k_off + st_key;
+            const uint key = (k_idx < blk_toks)
+                ? ((sel_blk[sel_base + (k_idx >> 2u)] << 2u) + (k_idx & 3u))
+                : ((n_full_blk << 2u) + (k_idx - blk_toks));
             stage_kv_seg(key, kvh, st_seg, st_blk, st_half, sidx);
         } else {
             [[unroll]] for (uint c = 0u; c < 4u; c++) {
@@ -162,7 +199,7 @@ void main(void) {
         barrier();
 
         /* Two 8-key sub-tiles: FP32 QK + online softmax + packed-f16 PV flushed to FP32 */
-        [[unroll]] for (uint sub = 0u; sub < 16u; sub += 8u) {
+        [[unroll]] for (uint sub = 0u; sub < BK; sub += 8u) {
             if (sub >= tile_keys) break;
             float s[8];
             [[unroll]] for (uint kk = 0u; kk < 8u; kk++) {
@@ -171,8 +208,8 @@ void main(void) {
                 const float sc = subgroupAdd(d);
                 s[kk] = (sub + kk < tile_keys) ? sc : NEG_BIG;
             }
-            float tmax = max(max(max(s[0], s[1]), max(s[2], s[3])),
-                             max(max(s[4], s[5]), max(s[6], s[7])));
+            const float tmax = max(max(max(s[0], s[1]), max(s[2], s[3])),
+                                   max(max(s[4], s[5]), max(s[6], s[7])));
             const float nm = max(m, tmax);
             const float rs = exp(m - nm);
             m = nm;
@@ -185,6 +222,14 @@ void main(void) {
             acc0 *= rs;
             acc1 *= rs;
 
+#if QSA_SPLIT_K
+            [[unroll]] for (uint kk = 0u; kk < 8u; kk++) {
+                const uint vr = (sub + kk) * 64u + lane;
+                const vec4 pv = vec4(s[kk]);
+                acc0 = fma(pv, vec4(sh_v[vr]),       acc0);
+                acc1 = fma(pv, vec4(sh_v[vr + 32u]), acc1);
+            }
+#else
             f16vec4 pa0 = f16vec4(0.0hf);
             f16vec4 pa1 = f16vec4(0.0hf);
             [[unroll]] for (uint kk = 0u; kk < 8u; kk++) {
@@ -195,32 +240,14 @@ void main(void) {
             }
             acc0 += vec4(pa0);
             acc1 += vec4(pa1);
+#endif
         }
         barrier();
     }
 
-    /* Incomplete tail (0..3 tokens at [4*n_full_blk .. p]) */
-    if (tail_cnt > 0u) {
-        if (st_key < tail_cnt) {
-            const uint key = (n_full_blk << 2u) + st_key;
-            stage_kv_seg(key, kvh, st_seg, st_blk, st_half, sidx);
-        }
-        barrier();
-
-        for (uint i = 0u; i < tail_cnt; i++) {
-            const uint kr = i * 64u + lane;
-            const float d = dot(q0, vec4(sh_k[kr])) + dot(q1, vec4(sh_k[kr + 32u]));
-            const float si = subgroupAdd(d);
-            const float nm = max(m, si);
-            const float rs = exp(m - nm);
-            const float w  = exp(si - nm);
-            l = l * rs + w;
-            acc0 = acc0 * rs + w * vec4(sh_v[kr]);
-            acc1 = acc1 * rs + w * vec4(sh_v[kr + 32u]);
-            m = nm;
-        }
-    }
-
+#if QSA_SPLIT_K
+    write_partial(tok, h, span, lane, d0, d1, acc0, acc1, m, l);
+#else
     const float inv = (l > 0.0) ? (1.0 / l) : 1.0;
     const uint g_base = tok * pc.qg_stride + h * 512u + 256u;
     const uint y_base = (tok * pc.n_head + h) * 256u;
@@ -232,4 +259,5 @@ void main(void) {
     y[y_base + d0 + 2u] = o0.z; y[y_base + d0 + 3u] = o0.w;
     y[y_base + d1]      = o1.x; y[y_base + d1 + 1u] = o1.y;
     y[y_base + d1 + 2u] = o1.z; y[y_base + d1 + 3u] = o1.w;
+#endif
 }

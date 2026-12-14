@@ -31,6 +31,7 @@ static p36_vk_kernel p36_vk_qsa_score_m8;
 static p36_vk_kernel p36_vk_qsa_topk;
 static p36_vk_kernel p36_vk_qsa_attn_sparse;
 static p36_vk_kernel p36_vk_qsa_attn_pf_gqa8;
+static p36_vk_kernel p36_vk_qsa_attn_dec_gqa8;
 static p36_vk_kernel p36_vk_q4_mtp_add;
 static p36_gpu_tensor *p36_vk_qsa_part = NULL;
 static bool p36_vk_q4_kernels_inited = false;
@@ -50,6 +51,7 @@ static void p36_vk_qwen4_init_kernels_unlocked(void) {
     p36_vk_qsa_topk        = P36_VK_KERNEL("vulkan/qsa_topk.spv", 2, 16, 1u << 1);
     p36_vk_qsa_attn_sparse = P36_VK_KERNEL("vulkan/qsa_attn_sparse.spv", 6, 48, 1u << 5);
     p36_vk_qsa_attn_pf_gqa8 = P36_VK_KERNEL("vulkan/qsa_attn_pf_gqa8.spv", 6, 48, 1u << 5);
+    p36_vk_qsa_attn_dec_gqa8 = P36_VK_KERNEL("vulkan/qsa_attn_dec_gqa8.spv", 6, 48, 1u << 5);
     p36_vk_q4_mtp_add      = P36_VK_KERNEL("vulkan/qwen4_mtp_add.spv", 2, 8, 1u << 0);
     p36_vk_q4_kernels_inited = true;
 }
@@ -69,6 +71,7 @@ static void p36_vk_qwen4_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_qsa_topk);
     p36_vk_kernel_destroy(&p36_vk_qsa_attn_sparse);
     p36_vk_kernel_destroy(&p36_vk_qsa_attn_pf_gqa8);
+    p36_vk_kernel_destroy(&p36_vk_qsa_attn_dec_gqa8);
     p36_vk_kernel_destroy(&p36_vk_q4_mtp_add);
     if (p36_vk_qsa_part) {
         p36_vk_tensor_free_unlocked(p36_vk_qsa_part);
@@ -363,8 +366,11 @@ int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
          * Per token this is the exact M=1 decode math (same spans, same combine order). */
         const uint32_t split_tok_cap = 16u; /* = P36_MTP_MAX_DRAFT */
         if (n_tok == 1u || (split_k && n_tok <= split_tok_cap)) {
-            const uint32_t n_spans = 8u;
-            const uint32_t span_keys = 260u; /* 8 * 260 = 2080 >= 2051 max selected tokens */
+            const bool use_gqa8 = (head_dim == 256u && n_head == n_head_kv * 8u);
+            /* GQA-8 shares each K/V tile across all 8 Q heads (8x fewer KV reads); 16 spans
+             * fills 32 WGs (256 wave32s) at M=1 and 128 WGs at M=4 verify (PS-15). */
+            const uint32_t n_spans = use_gqa8 ? 16u : 8u;
+            const uint32_t span_keys = (((2051u + n_spans - 1u) / n_spans) + 3u) & ~3u;
             /* Sized for the largest verify batch at first use: never reallocated while an
              * earlier layer's dispatch in the open command buffer still reads it. */
             const uint64_t part_need = (uint64_t)split_tok_cap * n_head * n_spans * (head_dim + 2u) * sizeof(float);
@@ -383,8 +389,10 @@ int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
                     k_cache_row_bytes, v_cache_row_bytes, 0u
                 };
                 const p36_gpu_tensor *ab[6] = { attn_q, attn_qg, k_cache, v_cache, sel_blk, p36_vk_qsa_part };
-                ok = p36_vk_run_unlocked("qsa_attn_dec", &p36_vk_qsa_attn_sparse, ab, &apc, sizeof(apc),
-                                         n_head, n_tok, n_spans);
+                ok = p36_vk_run_unlocked(use_gqa8 ? "qsa_attn_dec_gqa8" : "qsa_attn_dec",
+                                         use_gqa8 ? &p36_vk_qsa_attn_dec_gqa8 : &p36_vk_qsa_attn_sparse,
+                                         ab, &apc, sizeof(apc),
+                                         use_gqa8 ? n_head_kv : n_head, n_tok, n_spans);
             }
             if (ok) {
                 /* attn_combine folds ceil(n_sel_tok / span_keys) spans for every token.  Use

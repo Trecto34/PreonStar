@@ -423,6 +423,7 @@ VULKAN_SHADERS := \
 	vulkan/qsa_topk.spv \
 	vulkan/qsa_attn_sparse.spv \
 	vulkan/qsa_attn_pf_gqa8.spv \
+	vulkan/qsa_attn_dec_gqa8.spv \
 	vulkan/recur_norm_gate_sigmoid.spv \
 	vulkan/recur_norm_gate_q8_k_sigmoid.spv \
 	vulkan/bcq_wht32.spv \
@@ -685,7 +686,10 @@ vulkan/qsa_attn_sparse.spv: vulkan/qsa_attn_sparse.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/qsa_attn_pf_gqa8.spv: vulkan/qsa_attn_pf_gqa8.comp
-	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
+	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=0 -o $@ $<
+
+vulkan/qsa_attn_dec_gqa8.spv: vulkan/qsa_attn_pf_gqa8.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=1 -o $@ $<
 
 vulkan/recur_norm_gate_sigmoid.spv: vulkan/recur_norm_gate.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_GATE_SIGMOID -o $@ $<

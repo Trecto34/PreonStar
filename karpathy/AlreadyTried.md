@@ -5173,3 +5173,16 @@ Two open PS items overlap entries already closed above in this file; do not star
   * **v1 MTP (`--mtp-draft 5 --mtp-margin 3.0`):** ctl median `134.19` vs cand `133.75` — flat (−0.3%).
   * **v2 plain:** ctl median `98.15` (`98.49 / 97.98`) vs cand `96.42` (`97.12 / 94.60`) — inside ±2.5 t/s server-launch UMA page-placement jitter; no win.
 * `reconsider_if`: `p36_forward_tokens_vulkan` stops running `top2` + fence drain before stochastic sampling, so `apply + topk64` folds into the **single** forward command buffer with zero extra fence round-trip.
+
+## 2026-12-13 Qwen4 BCQ decode/verify: GQA-8 split-K QSA sparse attention (`qsa_attn_dec_gqa8.spv`, `spans=16`, FP32 PV) (PS-15 Part 1) — ACCEPTED, +4.0% 2K / +5.4% 8K plain / +4.3% 8K MTP
+
+* **Why:** `qsa_attn_sparse.comp` dispatched 1 WG per query head (`n_head=16`), reading the same KV head 8× per token (8× KV bandwidth amplification, `43.36 ms` over 64 tokens at 8K).
+* **Change:** Compiled `vulkan/qsa_attn_pf_gqa8.comp` into two separate `.spv`s (`Makefile`: `qsa_attn_pf_gqa8.spv` with `-DQSA_SPLIT_K=0` untouched for prefill; `qsa_attn_dec_gqa8.spv` with `-DQSA_SPLIT_K=1` + pure-FP32 PV for split-K decode/verify, added to `p36_vk_force_wave32` in `vk_02_use_attn_qtile2.inc`). Dispatched with `n_spans=16` (`span_keys=132`, 32 WGs at `M=1`, 128 WGs at `M=4` verify) in `src/vulkan/vk_15_qwen4.inc`. Separating the `.spv` avoided the +5% prefill VGPR regression seen when unifying both paths with a runtime `pc.n_spans` branch.
+* **Kernel (`P36_VK_PROF_KERNEL=1`, 8K plain, n=64):** `qsa_attn_dec_gqa8` **`43.36 -> 17.91 ms` (2.42x faster)**; `dec + comb` **`45.82 -> 21.83 ms` (2.10x)**; `qsa_attn_pf_gqa8` prefill untouched (`1099.7 ms` vs `1141.3 ms` control).
+* **Wall A/B (`swift-qwen4-35b-a3b-bcq-v3`, `-ctk q8_0 -ctv q8_0`, ABBA `ctl/cand/cand/ctl`, `karpathy/evidence/raw/preonstar-20261213/ps15-gqa8-dec-abba.txt`):**
+  * **2K plain (security, n=64):** ctl `94.60 / 95.22` (mean `94.91`) vs cand **`98.23 / 99.13` (mean `98.68`, +4.0%)**
+  * **8K plain (security, n=64):** ctl `92.79 / 92.81` (mean `92.80`) vs cand **`97.58 / 97.95` (mean `97.77`, +5.4%)**
+  * **8K MTP `d5m1` (story, n=128):** ctl `138.64 / 139.23` (mean `138.94`) vs cand **`146.73 / 143.00` (mean `144.87`, +4.3%)**
+  * **Multi-frontier security MTP (`2K/6K/10K/14K`, n=64):** mean acceptance `2.029 -> 2.107`, mean decode `110.20 -> 111.77 t/s` (individual single-frontier greedy trajectories can fork due to Qwen4 2-bit MoE routing ties, but multi-frontier acceptance is neutral-to-positive).
+* **Parity & Quality:** Direct split-K parity (`spans=16, n_tok=4` vs `qsa_attn_sparse spans=8`): **`rel_rms=7.458e-5, max_abs=9.520e-4`**. Teacher-forced **sparse-decode PPL** (`p36-perplexity --decode -c 4608 --chunks 1`, 2,303 consecutive decode tokens at `pos 2304..4607`): ctl PPL **`9.5799 +/- 0.6004`** vs cand PPL **`9.5863 +/- 0.5965`**, paired `dNLL = +0.00067`, median `-0.00001`, `worse/better = 1139/1164`, `argmax_same = 2038/2303 (88.49%)`. `tests/test_qwen4_kernels` PASS.
+* **Not run:** `karpathy/compat_gate.sh` (Swift 27B / Huihui GGUFs not on this host).
