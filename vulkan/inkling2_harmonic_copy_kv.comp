@@ -1,0 +1,38 @@
+#version 460
+
+/* Adaptive-Harmonic Fixed-Point Continuation: copy n_tok KV slots [pos0 .. pos0+n_tok-1]
+ * from Pass-2 (src) to Orbit-2 Pass-3/4/5 (dst) for both SWA ring and full-attn blk32 layouts.
+ * Works uniformly for Q4_1 (wph=20), Q8 (wph=34), and F16 (wph=64) KV buffers.
+ * Dispatch: (n_head_kv, n_tok, 1), local_size_x = 64. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly  buffer SrcK { uint src_k[]; };
+layout(set = 0, binding = 1) readonly  buffer SrcV { uint src_v[]; };
+layout(set = 0, binding = 2) writeonly buffer DstK { uint dst_k[]; };
+layout(set = 0, binding = 3) writeonly buffer DstV { uint dst_v[]; };
+
+layout(push_constant) uniform Push {
+    uint n_head_kv;
+    uint n_tok;
+    uint pos0;
+    uint kv_cap;
+    uint is_swa;
+    uint wph; /* u32 words per (slot, head): 20 (Q4_1), 34 (Q8), 64 (F16) */
+} pc;
+
+void main(void) {
+    uint h = gl_WorkGroupID.x;
+    uint t = gl_WorkGroupID.y;
+    uint tid = gl_LocalInvocationID.x;
+    if (h >= pc.n_head_kv || t >= pc.n_tok || tid >= pc.wph) return;
+
+    uint pos = pc.pos0 + t;
+    uint slot = (pc.is_swa != 0u) ? (pos & (pc.kv_cap - 1u)) : pos;
+    uint kv_idx = (pc.is_swa == 0u)
+                ? ((((slot >> 5u) * pc.n_head_kv + h) * 32u) + (slot & 31u))
+                : (slot * pc.n_head_kv + h);
+    uint off = kv_idx * pc.wph + tid;
+    dst_k[off] = src_k[off];
+    dst_v[off] = src_v[off];
+}

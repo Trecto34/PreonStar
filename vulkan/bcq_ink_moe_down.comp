@@ -1,0 +1,230 @@
+#version 450
+/* BCQ Inkling-2-Mini fused MoE down_proj + weighted sum across top_k active experts.
+ * Supports mixed pv2 (2), pv25 (3), pv3 (4), nf4b (6), q6r (7) at K=1152 (I=1152).
+ * Uses 4 lanes/row (64 output rows/WG = 8 rows/wave32), grid = (ceil(N / 64), M, 1 or top_k).
+ * 2-way software-pipelined weight loads + inline L1 a4 reads (zero xv[] VGPR array pressure).
+ * -DSLOT_SPLIT: grid.z = top_k, writes dtmp[M, top_k, N] for bcq_moe_reduce / bcq_ink_moe_reduce_conv.
+ * Must run with requiredSubgroupSize = 32. */
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer W4 { uvec4 w4[]; };
+layout(std430, binding = 0) readonly buffer W2 { uvec2 w2[]; };
+layout(std430, binding = 0) readonly buffer W1 { uint  w1[]; };
+layout(std430, binding = 1) readonly buffer ET { uint  et[]; };        /* [E * 8] */
+layout(std430, binding = 2) readonly buffer TK { uint  topk_ids[]; };  /* [M * top_k] */
+layout(std430, binding = 3) readonly buffer TW { float topk_wts[]; };  /* [M * top_k] */
+layout(std430, binding = 4) readonly restrict buffer A4 { uvec4 a4[]; }; /* WHT-32 F16 [M, top_k, K] */
+layout(std430, binding = 5) writeonly buffer Y { float y[]; };         /* F32 [M, N] or [M, top_k, N] */
+layout(std430, binding = 6) readonly buffer CB { uint cb[]; };
+
+layout(push_constant) uniform PC {
+    uint M, N, K, top_k;
+} pc;
+
+float read_scale(uint base_sc, uint row, uint g, uint ng) {
+    const uint si = row * ng + g;
+    const f16vec2 sp = unpackFloat2x16(w1[base_sc + (si >> 1u)]);
+    return float((si & 1u) == 0u ? sp.x : sp.y);
+}
+
+float read_scale_u8(uint base_sc, uint row, uint g, uint ng, uint rows) {
+    const uint qb = (base_sc << 2u) + row * ng + g;
+    const uint q = (w1[qb >> 2u] >> ((qb & 3u) << 3u)) & 0xffu;
+    const uint sb = (base_sc << 2u) + rows * ng + row * 2u;
+    const f16vec2 sp = unpackFloat2x16(w1[sb >> 2u]);
+    const float srow = float((row & 1u) == 0u ? sp.x : sp.y);
+    return float(q) * srow;
+}
+
+float read_scale_sel(uint base_sc, uint row, uint g, uint ng, uint rows, bool u8sc) {
+    return u8sc ? read_scale_u8(base_sc, row, g, ng, rows) : read_scale(base_sc, row, g, ng);
+}
+
+float dot_pv_inl(uvec4 w, uint ab_base, uint LPR, uint hv, uint hv2,
+                 uint cbreg, uint cbreg2, bool has_hi, bool is_pv3) {
+    f16vec2 a[4] = f16vec2[4](f16vec2(0.0hf), f16vec2(0.0hf), f16vec2(0.0hf), f16vec2(0.0hf));
+    [[unroll]] for (uint q = 0u; q < 4u; q++) {
+        [[unroll]] for (uint h = 0u; h < 2u; h++) {
+            const uvec4 xv = a4[ab_base + ((q << 1u) + h) * LPR];
+            [[unroll]] for (uint s = 0u; s < 4u; s++) {
+                const uint p = (h << 2u) + s;
+                const uint bit = (q << 3u) + p;
+                uint idx = (w[q] >> (4u * p)) & 15u;
+                if (has_hi) idx |= ((hv >> bit) & 1u) << 4u;
+                uint e = subgroupShuffle(cbreg, idx);
+                if (is_pv3) {
+                    const uint e2 = subgroupShuffle(cbreg2, idx);
+                    e = ((hv2 >> bit) & 1u) != 0u ? e2 : e;
+                }
+                a[s] = fma(unpackFloat2x16(e), unpackFloat2x16(xv[s]), a[s]);
+            }
+        }
+    }
+    return float(a[0].x) + float(a[0].y) + float(a[1].x) + float(a[1].y)
+         + float(a[2].x) + float(a[2].y) + float(a[3].x) + float(a[3].y);
+}
+
+float dot_nf4_inl(uvec4 w, uint ab_base, uint LPR, uint cbreg) {
+    f16vec2 a[4] = f16vec2[4](f16vec2(0.0hf), f16vec2(0.0hf), f16vec2(0.0hf), f16vec2(0.0hf));
+    [[unroll]] for (uint q = 0u; q < 4u; q++) {
+        const uvec4 xv = a4[ab_base + q * LPR];
+        const uint wq = w[q];
+        [[unroll]] for (uint s = 0u; s < 4u; s++) {
+            const f16vec2 v = f16vec2(
+                unpackFloat2x16(subgroupShuffle(cbreg, (wq >> (4u * s)) & 15u)).x,
+                unpackFloat2x16(subgroupShuffle(cbreg, (wq >> (16u + 4u * s)) & 15u)).x);
+            a[s] = fma(v, unpackFloat2x16(xv[s]), a[s]);
+        }
+    }
+    return float(a[0].x) + float(a[0].y) + float(a[1].x) + float(a[1].y)
+         + float(a[2].x) + float(a[2].y) + float(a[3].x) + float(a[3].y);
+}
+
+float dot_q6r_inl(uvec4 w, uvec2 hv, uint ab_base, uint LPR) {
+    const f16vec2 bias = f16vec2(-1056.0hf);
+    vec2 a[4] = vec2[4](vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0));
+    [[unroll]] for (uint q = 0u; q < 4u; q++) {
+        const uvec4 xv = a4[ab_base + q * LPR];
+        const uint wq = w[q];
+        const uint hw = (q < 2u) ? hv.x : hv.y;
+        const uint h = ((q & 1u) != 0u) ? (hw >> 8u) : hw;
+        a[0] = fma(vec2(unpackFloat2x16(( wq         & 0x000F000Fu) | ((h << 4u) & 0x00300030u) | 0x64006400u) + bias), vec2(unpackFloat2x16(xv.x)), a[0]);
+        a[1] = fma(vec2(unpackFloat2x16(((wq >>  4u) & 0x000F000Fu) | ((h << 2u) & 0x00300030u) | 0x64006400u) + bias), vec2(unpackFloat2x16(xv.y)), a[1]);
+        a[2] = fma(vec2(unpackFloat2x16(((wq >>  8u) & 0x000F000Fu) | ( h        & 0x00300030u) | 0x64006400u) + bias), vec2(unpackFloat2x16(xv.z)), a[2]);
+        a[3] = fma(vec2(unpackFloat2x16(((wq >> 12u) & 0x000F000Fu) | ((h >> 2u) & 0x00300030u) | 0x64006400u) + bias), vec2(unpackFloat2x16(xv.w)), a[3]);
+    }
+    return a[0].x + a[0].y + a[1].x + a[1].y + a[2].x + a[2].y + a[3].x + a[3].y;
+}
+
+void main() {
+    const uint m = gl_WorkGroupID.y;
+    const uint row = gl_WorkGroupID.x * 64u + (gl_LocalInvocationID.x >> 2u);
+    const uint j = gl_LocalInvocationID.x & 3u; /* 4 lanes/row */
+    if (m >= pc.M) return;
+
+    const uint lane = gl_SubgroupInvocationID;
+    const uint cb_nf4  = cb[lane & 15u];
+    const uint cb_pv2  = cb[32u + (lane & 15u)];
+    const uint cb_pv25 = cb[64u + lane];
+    const uint cb_pv3a = cb[128u + lane];
+    const uint cb_pv3b = cb[160u + lane];
+    const bool row_ok = (row < pc.N);
+    const uint r_safe = min(row, pc.N - 1u);
+    const uint ng = pc.K >> 7u; /* 9 for K=1152 */
+    const uint k8 = pc.K >> 3u; /* 144 uvec4 per expert act row */
+
+#ifdef SLOT_SPLIT
+    const uint slot_lo = gl_WorkGroupID.z;
+    const uint slot_hi = slot_lo + 1u;
+#else
+    const uint slot_lo = 0u;
+    const uint slot_hi = pc.top_k;
+#endif
+    float total = 0.0;
+    for (uint slot = slot_lo; slot < slot_hi; slot++) {
+        const uint exp_id = topk_ids[m * pc.top_k + slot];
+        const float wt    = topk_wts[m * pc.top_k + slot];
+        const uint et_off = exp_id * 8u + 4u; /* down entry */
+        const uint cid_raw = et[et_off + 0u];
+        const bool u8sc   = (cid_raw & 0x100u) != 0u;
+        const uint cid    = cid_raw & 0xffu;
+        const uint srows  = pc.N;
+        const uint base_w = et[et_off + 1u];
+        const uint hi_w   = et[et_off + 2u];
+        const uint sc_w   = et[et_off + 3u];
+        const uint base_sc = base_w + sc_w;
+        const uint ab8 = (m * pc.top_k + slot) * k8;
+        const uint bw4 = base_w >> 2u;
+
+        float acc = 0.0;
+        if (cid >= 2u && cid <= 4u) {
+            const bool has_hi = (cid >= 3u);
+            const bool is_pv3 = (cid == 4u);
+            const uint cbreg = is_pv3 ? cb_pv3a : (has_hi ? cb_pv25 : cb_pv2);
+            const uint nl = pc.K >> 6u;
+            const uint LPR = 2u;
+            const uint T = nl / LPR;
+            const uint j2 = j & 1u;
+            const uint half_t = j >> 1u;
+            const uint row_w4 = bw4 + r_safe * nl;
+            const uint row_hi = base_w + hi_w + r_safe * nl;
+            for (uint t0 = 0u; t0 < T; t0 += 2u) {
+                const uint t_raw = t0 + half_t;
+                const bool t_ok = (t_raw < T);
+                const uint t = min(t_raw, T - 1u);
+                const uint li = t * LPR + j2;
+                const uvec4 w  = w4[row_w4 + li];
+                const uint hv  = has_hi ? w1[row_hi + li] : 0u;
+                const uint hv2 = is_pv3 ? w1[row_hi + pc.N * nl + li] : 0u;
+                const float sc = t_ok ? read_scale_sel(base_sc, r_safe, li >> 1u, ng, srows, u8sc) : 0.0;
+                acc += sc * dot_pv_inl(w, ab8 + (t * 8u) * LPR + j2, LPR, hv, hv2, cbreg, cb_pv3b, has_hi, is_pv3);
+            }
+        } else if (cid == 6u) {
+            /* nf4b: 2-way software-pipelined over T=9 */
+            const uint nl = pc.K >> 5u;
+            const uint LPR = 4u;
+            const uint T = nl / LPR;
+            const uint row_w4 = bw4 + r_safe * nl;
+            uint t = 0u;
+            for (; t + 1u < T; t += 2u) {
+                const uint li0 = t * LPR + j;
+                const uint li1 = li0 + LPR;
+                const uvec4 wA = w4[row_w4 + li0];
+                const float scA = read_scale_sel(base_sc, r_safe, li0 >> 2u, ng, srows, u8sc);
+                const uvec4 wB = w4[row_w4 + li1];
+                const float scB = read_scale_sel(base_sc, r_safe, li1 >> 2u, ng, srows, u8sc);
+                acc += scA * dot_nf4_inl(wA, ab8 + (t * 4u) * LPR + j, LPR, cb_nf4);
+                acc += scB * dot_nf4_inl(wB, ab8 + ((t + 1u) * 4u) * LPR + j, LPR, cb_nf4);
+            }
+            if (t < T) {
+                const uint li = t * LPR + j;
+                const uvec4 w = w4[row_w4 + li];
+                const float sc = read_scale_sel(base_sc, r_safe, li >> 2u, ng, srows, u8sc);
+                acc += sc * dot_nf4_inl(w, ab8 + (t * 4u) * LPR + j, LPR, cb_nf4);
+            }
+        } else {
+            /* q6r: 2-way software-pipelined over T=9 */
+            const uint nl = pc.K >> 5u;
+            const uint LPR = 4u;
+            const uint T = nl / LPR;
+            const uint row_w4 = bw4 + r_safe * nl;
+            const uint row_h2 = ((base_w + hi_w) >> 1u) + r_safe * nl;
+            uint t = 0u;
+            for (; t + 1u < T; t += 2u) {
+                const uint li0 = t * LPR + j;
+                const uint li1 = li0 + LPR;
+                const uvec4 wA  = w4[row_w4 + li0];
+                const uvec2 hvA = w2[row_h2 + li0];
+                const float scA = read_scale_sel(base_sc, r_safe, li0 >> 2u, ng, srows, u8sc);
+                const uvec4 wB  = w4[row_w4 + li1];
+                const uvec2 hvB = w2[row_h2 + li1];
+                const float scB = read_scale_sel(base_sc, r_safe, li1 >> 2u, ng, srows, u8sc);
+                acc += scA * dot_q6r_inl(wA, hvA, ab8 + (t * 4u) * LPR + j, LPR);
+                acc += scB * dot_q6r_inl(wB, hvB, ab8 + ((t + 1u) * 4u) * LPR + j, LPR);
+            }
+            if (t < T) {
+                const uint li = t * LPR + j;
+                const uvec4 w  = w4[row_w4 + li];
+                const uvec2 hv = w2[row_h2 + li];
+                const float sc = read_scale_sel(base_sc, r_safe, li >> 2u, ng, srows, u8sc);
+                acc += sc * dot_q6r_inl(w, hv, ab8 + (t * 4u) * LPR + j, LPR);
+            }
+        }
+        total += wt * acc;
+    }
+
+    total += subgroupShuffleXor(total, 2u);
+    total += subgroupShuffleXor(total, 1u);
+    if (j == 0u && row_ok) {
+#ifdef SLOT_SPLIT
+        y[(m * pc.top_k + slot_lo) * pc.N + row] = total;
+#else
+        y[m * pc.N + row] = total;
+#endif
+    }
+}

@@ -1,0 +1,42 @@
+#version 460
+
+/* Adaptive-Harmonic Fixed-Point Continuation: causal lag shift of [3, C] F32 shortconv state.
+ *   shift == 1: dst = [dst[1], dst[2], src[2]]
+ *   shift == 2: dst = [dst[2], src[1], src[2]]
+ *   shift >= 3: dst = [src[0], src[1], src[2]]
+ * Dispatch: ((C + 63) / 64, 1, 1), local_size_x = 64. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer Src { float src[]; };
+layout(set = 0, binding = 1) buffer          Dst { float dst[]; };
+
+layout(push_constant) uniform Push {
+    uint C;
+    uint shift;
+} pc;
+
+void main(void) {
+    uint c = gl_GlobalInvocationID.x;
+    if (c >= pc.C) return;
+    uint C = pc.C;
+    if (pc.shift == 1u) {
+        float d1 = dst[C + c];
+        float d2 = dst[2u * C + c];
+        float s2 = src[2u * C + c];
+        dst[c]          = d1;
+        dst[C + c]      = d2;
+        dst[2u * C + c] = s2;
+    } else if (pc.shift == 2u) {
+        float d2 = dst[2u * C + c];
+        float s1 = src[C + c];
+        float s2 = src[2u * C + c];
+        dst[c]          = d2;
+        dst[C + c]      = s1;
+        dst[2u * C + c] = s2;
+    } else {
+        dst[c]          = src[c];
+        dst[C + c]      = src[C + c];
+        dst[2u * C + c] = src[2u * C + c];
+    }
+}

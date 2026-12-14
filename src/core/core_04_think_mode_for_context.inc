@@ -64,6 +64,12 @@ static inline uint64_t p36_ink_kv_row_bytes(void) {
  * Process-wide like g_p36_shape: one model per process.  The context estimate counts only these layers. */
 static uint32_t g_p36_qwen4_stage_lo, g_p36_qwen4_stage_hi;
 
+/* Process-wide Inkling-2-Mini logical layer layout (48 stock T=3, 84 Adaptive-Harmonic T=6,
+ * or 24 when share_cache is enabled). Set by p36_inkling2_init_engine / BCQ Inkling loader. */
+static uint32_t g_p36_ink_n_logical = 48u;
+static bool     g_p36_ink_harmonic_active = false;
+static bool     g_p36_ink_share_cache = false;
+
 p36_context_memory p36_context_memory_estimate_configured(
         p36_backend backend,
         int ctx_size,
@@ -96,13 +102,14 @@ p36_context_memory p36_context_memory_estimate_configured(
     m.comp_cap = 0;
     if (p36_backend_uses_graph(backend)) {
         if (g_p36_shape.variant == P36_VARIANT_INKLING2_LOOP) {
-            uint64_t full_layers = 8ull;
-            uint64_t swa_layers = 40ull;
+            uint64_t n_log = g_p36_ink_share_cache ? 24ull : (g_p36_ink_n_logical ? (uint64_t)g_p36_ink_n_logical : 48ull);
+            uint64_t full_layers = n_log / 6ull;
+            uint64_t swa_layers = n_log - full_layers;
             uint64_t swa_cap = 1024ull;
             uint64_t kv_row = p36_ink_kv_row_bytes();
             uint64_t conv_per_layer = (2ull * 3ull * 1024ull + 2ull * 3ull * 2304ull) * sizeof(float);
             m.raw_bytes = full_layers * (uint64_t)ctx_size * (2ull * kv_row);
-            m.compressed_bytes = swa_layers * swa_cap * (2ull * kv_row) + 48ull * conv_per_layer;
+            m.compressed_bytes = swa_layers * swa_cap * (2ull * kv_row) + n_log * conv_per_layer;
             /* Decode keeps ~1 MiB permanent scratch; prefill lazily aliases ~234 MiB at cap=1024. */
             m.scratch_bytes = (uint64_t)m.prefill_cap * 240000ull + 201024ull * sizeof(float);
         } else {

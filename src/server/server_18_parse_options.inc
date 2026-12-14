@@ -248,6 +248,21 @@ static server_config parse_options(int argc, char **argv) {
             c.engine.chat_template = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--vision") || !strcmp(arg, "--mmproj")) {
             c.engine.vision_path = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--harmonic-sidecar")) {
+            c.engine.harmonic_sidecar = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--harmonic-mode")) {
+            c.engine.harmonic_mode = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--harmonic-tau3")) {
+            c.engine.harmonic_tau3 = parse_float_arg(need_arg(&i, argc, argv, arg), arg, 0.0f, 1e9f);
+        } else if (!strcmp(arg, "--harmonic-warmup")) {
+            c.engine.harmonic_warmup = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--harmonic-ema-alpha")) {
+            c.engine.harmonic_ema_alpha = parse_float_arg(need_arg(&i, argc, argv, arg), arg, 0.0f, 1.0f);
+        } else if (!strcmp(arg, "--harmonic-hard-latch")) {
+            int v = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
+            c.engine.harmonic_hard_latch = (v == 0) ? -1 : v;
+        } else if (!strcmp(arg, "--harmonic-share-cache")) {
+            c.engine.harmonic_share_cache = true;
         } else if (!strcmp(arg, "--mtp")) {
             c.engine.mtp_path = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--mtp-draft")) {

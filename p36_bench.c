@@ -56,6 +56,13 @@ typedef struct {
     bool quality;
     p36_think_mode think_mode;
     const char *dump_frontier_logits_dir;
+    const char *harmonic_sidecar;
+    const char *harmonic_mode;
+    float harmonic_tau3;
+    int harmonic_warmup;
+    float harmonic_ema_alpha;
+    int harmonic_hard_latch;
+    bool harmonic_share_cache;
 } bench_config;
 
 static double bench_now_sec(void) {
@@ -312,6 +319,21 @@ static bench_config parse_options(int argc, char **argv) {
             c.warm_weights = true;
         } else if (!strcmp(arg, "--mtp")) {
             c.mtp_path = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--harmonic-sidecar")) {
+            c.harmonic_sidecar = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--harmonic-mode")) {
+            c.harmonic_mode = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--harmonic-tau3")) {
+            c.harmonic_tau3 = (float)parse_double_arg(need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--harmonic-warmup")) {
+            c.harmonic_warmup = parse_int(need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--harmonic-ema-alpha")) {
+            c.harmonic_ema_alpha = (float)parse_double_arg(need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--harmonic-hard-latch")) {
+            int v = parse_int(need_arg(&i, argc, argv, arg), arg);
+            c.harmonic_hard_latch = (v <= 0) ? -1 : v;
+        } else if (!strcmp(arg, "--harmonic-share-cache")) {
+            c.harmonic_share_cache = true;
         } else if (!strcmp(arg, "--mtp-draft")) {
             c.mtp_draft_tokens = parse_int(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--mtp-margin")) {
@@ -551,6 +573,13 @@ int main(int argc, char **argv) {
         .cache_type_v = cfg.cache_type_v,
         .warm_weights = cfg.warm_weights,
         .quality = cfg.quality,
+        .harmonic_sidecar = cfg.harmonic_sidecar,
+        .harmonic_mode = cfg.harmonic_mode,
+        .harmonic_tau3 = cfg.harmonic_tau3,
+        .harmonic_warmup = cfg.harmonic_warmup,
+        .harmonic_ema_alpha = cfg.harmonic_ema_alpha,
+        .harmonic_hard_latch = cfg.harmonic_hard_latch,
+        .harmonic_share_cache = cfg.harmonic_share_cache,
     };
     p36_engine *engine = NULL;
     if (p36_engine_open(&engine, &opt) != 0) return 1;

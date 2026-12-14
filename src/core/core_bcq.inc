@@ -628,17 +628,31 @@ static bool p36_bcq_vocab_load(p36_vocab *vocab, const char *dir, int eos_id_hin
 
     vocab->bos_id = -1;
     vocab->add_bos = false;
-    vocab->im_start_id     = vocab_lookup_opt(vocab, "<|im_start|>");
-    vocab->im_end_id       = vocab_lookup_opt(vocab, "<|im_end|>");
-    vocab->think_start_id  = vocab_lookup_opt(vocab, "<think>");
-    vocab->think_end_id    = vocab_lookup_opt(vocab, "</think>");
-    vocab->text_start_id   = -1;
-    vocab->vision_start_id = vocab_lookup_opt(vocab, "<|vision_start|>");
-    vocab->vision_end_id   = vocab_lookup_opt(vocab, "<|vision_end|>");
-    vocab->image_pad_id    = vocab_lookup_opt(vocab, "<|image_pad|>");
-    vocab->video_pad_id    = vocab_lookup_opt(vocab, "<|video_pad|>");
-    vocab->eos_id          = eos_id_hint >= 0 ? eos_id_hint
-                           : (vocab->im_end_id >= 0 ? vocab->im_end_id : vocab_lookup_opt(vocab, "<|endoftext|>"));
+    if (g_p36_shape.variant == P36_VARIANT_INKLING2_LOOP) {
+        vocab->im_start_id     = vocab_lookup_opt(vocab, "<|message_model|>");
+        vocab->im_end_id       = vocab_lookup_opt(vocab, "<|end_message|>");
+        vocab->think_start_id  = vocab_lookup_opt(vocab, "<|content_thinking|>");
+        vocab->think_end_id    = vocab_lookup_opt(vocab, "<|end_message|>");
+        vocab->text_start_id   = vocab_lookup_opt(vocab, "<|content_text|>");
+        vocab->vision_start_id = vocab_lookup_opt(vocab, "<|content_image|>");
+        vocab->vision_end_id   = vocab_lookup_opt(vocab, "<|end_message|>");
+        vocab->image_pad_id    = vocab->vision_start_id;
+        vocab->video_pad_id    = vocab_lookup_opt(vocab, "<|video_pad|>");
+        vocab->eos_id          = eos_id_hint >= 0 ? eos_id_hint
+                               : (vocab->im_end_id >= 0 ? vocab->im_end_id : 200006);
+    } else {
+        vocab->im_start_id     = vocab_lookup_opt(vocab, "<|im_start|>");
+        vocab->im_end_id       = vocab_lookup_opt(vocab, "<|im_end|>");
+        vocab->think_start_id  = vocab_lookup_opt(vocab, "<think>");
+        vocab->think_end_id    = vocab_lookup_opt(vocab, "</think>");
+        vocab->text_start_id   = -1;
+        vocab->vision_start_id = vocab_lookup_opt(vocab, "<|vision_start|>");
+        vocab->vision_end_id   = vocab_lookup_opt(vocab, "<|vision_end|>");
+        vocab->image_pad_id    = vocab_lookup_opt(vocab, "<|image_pad|>");
+        vocab->video_pad_id    = vocab_lookup_opt(vocab, "<|video_pad|>");
+        vocab->eos_id          = eos_id_hint >= 0 ? eos_id_hint
+                               : (vocab->im_end_id >= 0 ? vocab->im_end_id : vocab_lookup_opt(vocab, "<|endoftext|>"));
+    }
     return true;
 }
 
@@ -1270,6 +1284,502 @@ static void bcq_qwen4_merge_other(p36_qwen4_weights *q, const p36_qwen4_weights 
     }
 }
 
+static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options *opt,
+                                         bcq_manifest *mf, const char *dir, double t0) {
+    if (mf->n_layers != P36_SHAPE_INKLING2_MINI.n_layer || !mf->has_cb) {
+        fprintf(stderr, "p36: BCQ Inkling2: invalid n_layers=%u or missing codebooks\n", mf->n_layers);
+        return false;
+    }
+    for (uint32_t i = 0; i < mf->n_tensors; i++) {
+        const bcq_tmeta *tm = &mf->tensors[i];
+        if (strcmp(tm->codec, "raw") == 0 || strcmp(tm->codec, "bf16_u16") == 0) continue;
+        if (tm->codec_id != 6u && tm->codec_id != 7u && tm->codec_id != 8u) {
+            fprintf(stderr, "p36: BCQ Inkling2: unknown dense codec '%s' (id=%u) on %s\n",
+                    tm->codec, tm->codec_id, tm->name);
+            return false;
+        }
+    }
+
+    g_p36_shape = P36_SHAPE_INKLING2_MINI;
+    e->variant = P36_VARIANT_INKLING2_LOOP;
+    e->model.is_bcq = true;
+    e->model.fd = -1;
+    e->model.bcq_head_fd = -1;
+    e->model.bcq_dir = p36_strdup(dir);
+    e->model.version = (uint32_t)mf->format_version;
+    e->model.owned = true;
+    {
+        const char *base = strrchr(dir, '/');
+        e->model.bcq_model_name = p36_strdup(base && base[1] ? base + 1 : dir);
+    }
+
+    /* Optional generation_config.json */
+    int gen_eos_id = 200006;
+    {
+        size_t dlen = strlen(dir);
+        char *gpath = xmalloc(dlen + 32);
+        snprintf(gpath, dlen + 32, "%s/generation_config.json", dir);
+        size_t glen = 0;
+        char *gtxt = bcq_read_file(gpath, &glen);
+        free(gpath);
+        if (gtxt) {
+            bcq_jcur c = { gtxt, gtxt + glen };
+            char *kbuf = NULL; size_t kcap = 0, klen = 0;
+            if (bcq_j_eat(&c, '{') && !bcq_j_eat(&c, '}')) {
+                for (;;) {
+                    if (!bcq_j_str_buf(&c, &kbuf, &kcap, &klen) || !bcq_j_eat(&c, ':')) break;
+                    if (strcmp(kbuf, "eos_token_id") == 0) {
+                        bcq_j_ws(&c);
+                        int64_t iv = -1;
+                        if (c.p < c.end && *c.p == '[') {
+                            if (bcq_j_eat(&c, '[') && bcq_j_i64(&c, &iv)) gen_eos_id = (int)iv;
+                            while (c.p < c.end && *c.p != ']') c.p++;
+                            bcq_j_eat(&c, ']');
+                        } else if (bcq_j_i64(&c, &iv)) {
+                            gen_eos_id = (int)iv;
+                        }
+                    } else if (strcmp(kbuf, "temperature") == 0) {
+                        double v = 0; if (bcq_j_f64(&c, &v)) { e->sampling_temp = (float)v; e->sampling_temp_set = true; }
+                    } else if (strcmp(kbuf, "top_k") == 0) {
+                        int64_t v = 0; if (bcq_j_i64(&c, &v)) { e->sampling_top_k = (int)v; e->sampling_top_k_set = true; }
+                    } else if (strcmp(kbuf, "top_p") == 0) {
+                        double v = 0; if (bcq_j_f64(&c, &v)) { e->sampling_top_p = (float)v; e->sampling_top_p_set = true; }
+                    } else {
+                        if (!bcq_j_skip(&c)) break;
+                    }
+                    if (!bcq_j_eat(&c, ',')) break;
+                }
+            }
+            free(kbuf); free(gtxt);
+        }
+    }
+
+    /* Optional chat_template.jinja */
+    if (!e->chat_template) {
+        size_t dlen = strlen(dir);
+        char *tpath = xmalloc(dlen + 32);
+        snprintf(tpath, dlen + 32, "%s/chat_template.jinja", dir);
+        size_t tlen = 0;
+        char *ttxt = bcq_read_file(tpath, &tlen);
+        free(tpath);
+        if (ttxt && tlen > 0) {
+            char err[256] = {0};
+            if (p36_jinja_validate(ttxt, err, sizeof(err))) e->chat_template = ttxt;
+            else free(ttxt);
+        } else {
+            free(ttxt);
+        }
+    }
+
+    if (!p36_bcq_vocab_load(&e->vocab, dir, gen_eos_id)) return false;
+
+    size_t dlen = strlen(dir);
+    char *trunk_path = xmalloc(dlen + 32);
+    char *head_path = xmalloc(dlen + 32);
+    snprintf(trunk_path, dlen + 32, "%s/trunk.safetensors", dir);
+    snprintf(head_path, dlen + 32, "%s/head.safetensors", dir);
+    bcq_st_file trunk_st, head_st;
+    memset(&head_st, 0, sizeof(head_st));
+    head_st.fd = -1;
+    if (!bcq_st_open(&trunk_st, trunk_path) || !bcq_st_open(&head_st, head_path)) {
+        fprintf(stderr, "p36: BCQ Inkling2: cannot open trunk/head safetensors in %s\n", dir);
+        bcq_st_close(&trunk_st, false);
+        bcq_st_close(&head_st, false);
+        free(trunk_path); free(head_path);
+        return false;
+    }
+    free(trunk_path); free(head_path);
+
+    /* Populate Inkling-2-Mini hparams & weights */
+    p36_inkling2_hparams *hp = xcalloc(1, sizeof(*hp));
+    p36_inkling2_weights *iw = xcalloc(1, sizeof(*iw));
+    e->ink_hparams = hp;
+    e->ink_weights = iw;
+
+    hp->n_phys_layer = 24u;
+    hp->n_logical_layer = 48u;
+    hp->n_embd = 2304u;
+    hp->n_head = 24u;
+    hp->n_head_kv = 8u;
+    hp->n_head_dim = 128u;
+    hp->n_expert = 128u;
+    hp->n_expert_used = 8u;
+    hp->n_ff_exp = 1152u;
+    hp->n_vocab_padded = 201024u;
+    hp->n_vocab_unpadded = 200058u;
+    hp->n_swa = 1024u;
+    hp->n_relative = 16u;
+    hp->n_relative_extent = 1024u;
+    hp->n_conv = 4u;
+    hp->attn_res_block_size = 6u;
+    hp->loop_start = 6u;
+    hp->loop_end = 18u;
+    hp->loop_count = 3u;
+    hp->loop_gate_rank = 64u;
+    hp->rms_eps = 1.0e-6f;
+    hp->qk_clip = 22.6274166f;
+    hp->rel_clip = 8.0f;
+    hp->log_scale_floor = 8192.0f;
+    hp->log_scale_alpha = 0.1f;
+    hp->situ_beta = 4.0f;
+    hp->situ_linear_beta = 25.0f;
+    hp->expert_weights_scale = 8.0f;
+    hp->final_logit_softcapping = 30.0f;
+    for (uint32_t ip = 0; ip < 24u; ip++) hp->is_swa[ip] = ((ip % 6u) != 5u);
+
+    /* Raw host arena (~192 MiB: norms + conv + rel_bias + routers + 12 F32 loop controllers) */
+    bcq_raw_builder rb;
+    memset(&rb, 0, sizeof(rb));
+    rb.cap = 220u << 20;
+    rb.buf = xcalloc(1, (size_t)rb.cap);
+    rb.cap_tensors = 1536u;
+    rb.tensors = xcalloc(rb.cap_tensors, sizeof(*rb.tensors));
+
+    e->model.bcq_head_fd = head_st.fd;
+    e->model.bcq_head_map = head_st.map;
+    e->model.bcq_head_size = head_st.file_size;
+
+    /* Host-mmap'd BF16 embed_tokens */
+    {
+        const bcq_tmeta *tm = bcq_mf_find(mf, "embed_tokens.weight");
+        const bcq_st_entry *se = tm ? bcq_st_find(&head_st, tm->key) : NULL;
+        if (!tm || !se) p36_die("BCQ Inkling2: missing embed_tokens.weight in head.safetensors");
+        uint64_t abs_off = head_st.data_base + se->off_start;
+        uint64_t nbytes = se->off_end - se->off_start;
+        iw->token_embd = bcq_add_tensor_slot(&rb, "token_embd.weight", P36_TENSOR_BF16,
+                                             2, hp->n_embd, hp->n_vocab_padded, abs_off, nbytes, -1, true);
+#ifdef MADV_RANDOM
+        madvise((void *)(head_st.map + abs_off), (size_t)nbytes, MADV_RANDOM);
+#endif
+    }
+
+    /* Global raw F32 tensors */
+    iw->token_embd_norm   = bcq_copy_raw_tensor(&rb, &trunk_st, mf, "embed_tokens.embed_norm.weight", P36_TENSOR_F32, 1, hp->n_embd, 0, 0);
+    iw->output_norm       = bcq_copy_raw_tensor(&rb, &trunk_st, mf, "norm.weight", P36_TENSOR_F32, 1, hp->n_embd, 0, 0);
+    iw->output_res_query  = bcq_copy_raw_tensor(&rb, &trunk_st, mf, "final_input.query", P36_TENSOR_F32, 1, hp->n_embd, 0, 0);
+    iw->loop_res_query    = bcq_copy_raw_tensor(&rb, &trunk_st, mf, "loop_res_query", P36_TENSOR_F32, 2, hp->n_embd, 24u, 0);
+    iw->loop_kv_res_query = bcq_copy_raw_tensor(&rb, &trunk_st, mf, "loop_kv_res_query", P36_TENSOR_F32, 2, hp->n_embd, 24u, 0);
+
+    const uint32_t D = hp->n_embd;
+    const uint32_t Q = hp->n_head * hp->n_head_dim;
+    const uint32_t KV = hp->n_head_kv * hp->n_head_dim;
+    for (uint32_t ip = 0; ip < hp->n_phys_layer; ip++) {
+        p36_inkling2_layer_weights *l = &iw->layer[ip];
+        char nm[160];
+        if (hp->is_swa[ip]) {
+            snprintf(nm, sizeof(nm), "layers.%u.input_layernorm.weight", ip);
+            l->attn_norm = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 1, D, 0, 0);
+        } else {
+            snprintf(nm, sizeof(nm), "layers.%u.q_input_layernorm.weight", ip);
+            l->attn_q_inp_norm = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 1, D, 0, 0);
+            snprintf(nm, sizeof(nm), "layers.%u.k_input_layernorm.weight", ip);
+            l->attn_k_inp_norm = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 1, D, 0, 0);
+            snprintf(nm, sizeof(nm), "layers.%u.v_input_layernorm.weight", ip);
+            l->attn_v_inp_norm = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 1, D, 0, 0);
+            snprintf(nm, sizeof(nm), "layers.%u.self_attn.k_proj.sconv.weight_proj.weight", ip);
+            l->attn_k_conv_proj = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, D, hp->n_conv * hp->n_head_kv, 0);
+            snprintf(nm, sizeof(nm), "layers.%u.self_attn.v_proj.sconv.weight_proj.weight", ip);
+            l->attn_v_conv_proj = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, D, hp->n_conv * hp->n_head_kv, 0);
+        }
+        snprintf(nm, sizeof(nm), "layers.%u.self_attn.q_proj.norm.scale", ip);
+        l->attn_q_clip = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, hp->n_head_dim, hp->n_head, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.self_attn.relative_position_bias.norm.scale", ip);
+        l->attn_rel_clip = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, hp->n_relative, hp->n_head, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.self_attn.relative_position_bias.proj", ip);
+        l->attn_rel_bias = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, hp->n_relative, hp->n_relative_extent, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.self_attn.sink_proj.weight", ip);
+        l->attn_sink_proj = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, D, hp->n_head, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.self_attn.k_proj.sconv.conv1d.weight", ip);
+        l->attn_k_conv = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, hp->n_conv, KV, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.self_attn.v_proj.sconv.conv1d.weight", ip);
+        l->attn_v_conv = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, hp->n_conv, KV, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.post_attention_convolution.conv1d.weight", ip);
+        l->attn_post_conv = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, hp->n_conv, D, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.post_mlp_convolution.conv1d.weight", ip);
+        l->ffn_post_conv = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, hp->n_conv, D, 0);
+        if (ip > 0u) {
+            snprintf(nm, sizeof(nm), "layers.%u.attention_input.query", ip);
+            l->attn_res_query = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32,
+                                                    hp->is_swa[ip] ? 1 : 2, D, hp->is_swa[ip] ? 0 : 3u, 0);
+        }
+        snprintf(nm, sizeof(nm), "layers.%u.mlp_input.query", ip);
+        l->ffn_res_query = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 1, D, 0, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.post_attention_layernorm.weight", ip);
+        l->ffn_norm = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 1, D, 0, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.mlp.gate.weight", ip);
+        l->ffn_gate_inp = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, D, hp->n_expert, 0);
+        snprintf(nm, sizeof(nm), "layers.%u.mlp.gate.e_score_correction_bias", ip);
+        l->exp_probs_b = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 1, hp->n_expert, 0, 0);
+
+        if (ip >= hp->loop_start && ip < hp->loop_end) {
+            static const char *const mg[4] = { "q", "k", "v", "mlp" };
+            for (int k = 0; k < 4; k++) {
+                snprintf(nm, sizeof(nm), "layers.%u.%s_message_gate.down_proj.weight", ip, mg[k]);
+                l->loop_down[k] = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, 2u * D, hp->loop_gate_rank, 0);
+                snprintf(nm, sizeof(nm), "layers.%u.%s_message_gate.forget_gate_proj.weight", ip, mg[k]);
+                l->loop_forget[k] = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, hp->loop_gate_rank, D, 0);
+                snprintf(nm, sizeof(nm), "layers.%u.%s_message_gate.message_gate_proj.weight", ip, mg[k]);
+                l->loop_gain[k] = bcq_copy_raw_tensor(&rb, &trunk_st, mf, nm, P36_TENSOR_F32, 2, hp->loop_gate_rank, D, 0);
+            }
+        }
+    }
+
+    e->model.bcq_raw_arena = rb.buf;
+    e->model.bcq_raw_size = rb.used;
+    e->model.map = rb.buf;
+    e->model.size = rb.used;
+    e->model.file_size = rb.used;
+
+#ifndef P36_NO_GPU
+    uint64_t total_gpu_bytes = 0;
+    if (p36_backend_uses_graph(opt->backend)) {
+        if (!p36_gpu_init()) {
+            bcq_st_close(&trunk_st, false);
+            return false;
+        }
+        p36_gpu_bcq_reset();
+
+        uint32_t n_signs = 0;
+        uint64_t signs_words_total = 0;
+        for (uint32_t i = 0; i < trunk_st.n_entries; i++) {
+            if (strncmp(trunk_st.entries[i].name, "signs__", 7) == 0) {
+                n_signs++;
+                signs_words_total += (trunk_st.entries[i].off_end - trunk_st.entries[i].off_start) / 4u;
+            }
+        }
+        const bcq_tmeta *cold_tm = mf->has_hb ? bcq_mf_find(mf, "lm_head_cold.weight") : NULL;
+        const bcq_st_entry *cold_signs_se = (cold_tm && cold_tm->rotate && cold_tm->signs_key[0])
+                                          ? bcq_st_find(&head_st, cold_tm->signs_key) : NULL;
+        if (cold_signs_se) {
+            n_signs++;
+            signs_words_total += (cold_signs_se->off_end - cold_signs_se->off_start) / 4u;
+        }
+
+        uint64_t plan_cap = 2048u;
+        uint64_t *plan = xmalloc((size_t)plan_cap * sizeof(uint64_t));
+        uint32_t plan_n = 0;
+        plan[plan_n++] = P36_BCQ_CB_WORDS * sizeof(uint32_t);
+        plan[plan_n++] = P36_BCQ_CB_WORDS * sizeof(uint32_t);
+        if (signs_words_total) plan[plan_n++] = signs_words_total * sizeof(uint32_t);
+        for (uint32_t i = 0; i < mf->n_tensors; i++) {
+            const bcq_tmeta *tm = &mf->tensors[i];
+            if (strcmp(tm->codec, "raw") == 0 || strcmp(tm->codec, "bf16_u16") == 0) continue;
+            const bcq_st_file *sf = strcmp(tm->file, "head.safetensors") == 0 ? &head_st : &trunk_st;
+            const bcq_st_entry *se = bcq_st_find(sf, tm->key);
+            if (se && plan_n < plan_cap) plan[plan_n++] = se->off_end - se->off_start;
+        }
+        if (mf->has_hb) {
+            const bcq_st_entry *sp = bcq_st_find(&head_st, mf->hb_perm_key);
+            if (sp && plan_n < plan_cap) plan[plan_n++] = sp->off_end - sp->off_start;
+        }
+        for (uint32_t il = 0; il < hp->n_phys_layer; il++) {
+            const bcq_lmeta *lm = &mf->layers[il];
+            if (lm->blob_bytes && plan_n + 2u <= plan_cap) {
+                plan[plan_n++] = lm->blob_bytes;
+                plan[plan_n++] = hp->n_expert * 8u * sizeof(uint32_t);
+            }
+        }
+        for (uint32_t i = 0; i < plan_n; i++) total_gpu_bytes += plan[i];
+        if (!p36_gpu_bcq_arena_plan(plan, plan_n)) {
+            free(plan); bcq_st_close(&trunk_st, false); return false;
+        }
+        free(plan);
+
+        uint32_t cb_gu[P36_BCQ_CB_WORDS] = {0}, cb_dn[P36_BCQ_CB_WORDS] = {0};
+        for (int i = 0; i < 16; i++) {
+            uint16_t h16 = p36_f32_to_f16((float)mf->nf4[i]);
+            cb_gu[i] = (uint32_t)h16;
+            cb_dn[i] = (uint32_t)h16;
+            cb_gu[32 + i] = (uint32_t)p36_f32_to_f16((float)mf->cb_gu_pv2[i][0]) |
+                            ((uint32_t)p36_f32_to_f16((float)mf->cb_gu_pv2[i][1]) << 16);
+            cb_dn[32 + i] = (uint32_t)p36_f32_to_f16((float)mf->cb_dn_pv2[i][0]) |
+                            ((uint32_t)p36_f32_to_f16((float)mf->cb_dn_pv2[i][1]) << 16);
+        }
+        for (int i = 0; i < 32; i++) {
+            cb_gu[64 + i] = (uint32_t)p36_f32_to_f16((float)mf->cb_gu_pv25[i][0]) |
+                            ((uint32_t)p36_f32_to_f16((float)mf->cb_gu_pv25[i][1]) << 16);
+            cb_dn[64 + i] = (uint32_t)p36_f32_to_f16((float)mf->cb_dn_pv25[i][0]) |
+                            ((uint32_t)p36_f32_to_f16((float)mf->cb_dn_pv25[i][1]) << 16);
+        }
+        for (int i = 0; i < 64; i++) {
+            cb_gu[128 + i] = (uint32_t)p36_f32_to_f16((float)mf->cb_gu_pv3[i][0]) |
+                             ((uint32_t)p36_f32_to_f16((float)mf->cb_gu_pv3[i][1]) << 16);
+            cb_dn[128 + i] = (uint32_t)p36_f32_to_f16((float)mf->cb_dn_pv3[i][0]) |
+                             ((uint32_t)p36_f32_to_f16((float)mf->cb_dn_pv3[i][1]) << 16);
+        }
+        if (!p36_gpu_bcq_set_codebooks(cb_gu, cb_dn)) {
+            bcq_st_close(&trunk_st, false); return false;
+        }
+
+        bcq_sign_entry *sign_tab = xcalloc(n_signs ? n_signs : 1u, sizeof(*sign_tab));
+        uint32_t *signs_packed = signs_words_total ? xmalloc((size_t)signs_words_total * sizeof(uint32_t)) : NULL;
+        uint32_t si_idx = 0, s_off = 0;
+        for (uint32_t i = 0; i < trunk_st.n_entries; i++) {
+            const bcq_st_entry *se = &trunk_st.entries[i];
+            if (strncmp(se->name, "signs__", 7) != 0) continue;
+            uint64_t sb = 0;
+            const uint8_t *sp = bcq_st_ptr(&trunk_st, se, &sb);
+            uint32_t nw = (uint32_t)(sb / 4u);
+            snprintf(sign_tab[si_idx].key, sizeof(sign_tab[si_idx].key), "%s", se->name);
+            sign_tab[si_idx].word_off = s_off;
+            memcpy(signs_packed + s_off, sp, (size_t)sb);
+            s_off += nw;
+            si_idx++;
+        }
+        if (cold_signs_se) {
+            uint64_t sb = 0;
+            const uint8_t *sp = bcq_st_ptr(&head_st, cold_signs_se, &sb);
+            uint32_t nw = (uint32_t)(sb / 4u);
+            snprintf(sign_tab[si_idx].key, sizeof(sign_tab[si_idx].key), "%s", cold_signs_se->name);
+            sign_tab[si_idx].word_off = s_off;
+            memcpy(signs_packed + s_off, sp, (size_t)sb);
+            s_off += nw;
+            si_idx++;
+        }
+        if (signs_packed) {
+            bool sok = p36_gpu_bcq_set_signs(signs_packed, s_off) != 0;
+            free(signs_packed);
+            if (!sok) { free(sign_tab); bcq_st_close(&trunk_st, false); return false; }
+        }
+
+        for (uint32_t ip = 0; ip < hp->n_phys_layer; ip++) {
+            p36_inkling2_layer_weights *l = &iw->layer[ip];
+            char nm[160];
+            snprintf(nm, sizeof(nm), "layers.%u.self_attn.q_proj.linear.weight", ip);
+            l->attn_q = bcq_upload_dense_tensor(&rb, &trunk_st, mf, nm, sign_tab, n_signs, D, Q);
+            snprintf(nm, sizeof(nm), "layers.%u.self_attn.k_proj.linear.weight", ip);
+            l->attn_k = bcq_upload_dense_tensor(&rb, &trunk_st, mf, nm, sign_tab, n_signs, D, KV);
+            snprintf(nm, sizeof(nm), "layers.%u.self_attn.v_proj.linear.weight", ip);
+            l->attn_v = bcq_upload_dense_tensor(&rb, &trunk_st, mf, nm, sign_tab, n_signs, D, KV);
+            snprintf(nm, sizeof(nm), "layers.%u.self_attn.relative_position_bias.linear.weight", ip);
+            l->attn_rel = bcq_upload_dense_tensor(&rb, &trunk_st, mf, nm, sign_tab, n_signs, D, hp->n_head * hp->n_relative);
+            snprintf(nm, sizeof(nm), "layers.%u.self_attn.o_proj.gate_proj.weight", ip);
+            l->attn_gate = bcq_upload_dense_tensor(&rb, &trunk_st, mf, nm, sign_tab, n_signs, D, Q);
+            snprintf(nm, sizeof(nm), "layers.%u.self_attn.o_proj.linear.weight", ip);
+            l->attn_output = bcq_upload_dense_tensor(&rb, &trunk_st, mf, nm, sign_tab, n_signs, Q, D);
+        }
+
+        /* lm_head (full q8r or bucketed hot q8r + cold nf4b) */
+        if (mf->has_hb) {
+            const bcq_st_entry *sp = bcq_st_find(&head_st, mf->hb_perm_key);
+            if (!sp || !cold_tm) p36_die("BCQ Inkling2: head_bucket missing perm or lm_head_cold");
+            iw->output = bcq_upload_dense_tensor(&rb, &head_st, mf, "lm_head.weight", sign_tab, n_signs, D, mf->hb_n_hot);
+            uint64_t pbytes = 0;
+            const uint32_t *perm = (const uint32_t *)bcq_st_ptr(&head_st, sp, &pbytes);
+            if (pbytes != (uint64_t)hp->n_vocab_padded * sizeof(uint32_t))
+                p36_die("BCQ Inkling2: head_bucket perm length != vocab_padded");
+            const bcq_st_entry *sc = bcq_st_find(&head_st, cold_tm->key);
+            if (!sc) p36_die("BCQ Inkling2: head_bucket missing lm_head_cold blob");
+            uint64_t cbytes = 0;
+            const uint8_t *cdata = bcq_st_ptr(&head_st, sc, &cbytes);
+            uint32_t cold_soff = cold_tm->rotate ? bcq_find_signs_off(sign_tab, n_signs, cold_tm->signs_key, true) : 0u;
+            int32_t cold_id = p36_gpu_bcq_register_dense(cdata, cbytes, cold_tm->codec_id,
+                                                         cold_tm->shape[0], cold_tm->shape[1],
+                                                         cold_tm->hi_off_w, cold_tm->sc_off_w,
+                                                         cold_tm->lpr, cold_soff, cold_tm->rotate);
+            if (cold_id < 0 || !p36_gpu_bcq_register_head_bucket(iw->output->bcq_id, cold_id, perm, hp->n_vocab_padded))
+                p36_die("BCQ Inkling2: head_bucket registration failed");
+            iw->output->dim[1] = hp->n_vocab_padded;
+            iw->output->elements = (uint64_t)D * hp->n_vocab_padded;
+            fprintf(stderr, "p36: BCQ Inkling2 bucketed lm_head: %u hot (q8r) + %u cold (nf4b)\n",
+                    mf->hb_n_hot, hp->n_vocab_padded - mf->hb_n_hot);
+        } else {
+            iw->output = bcq_upload_dense_tensor(&rb, &head_st, mf, "lm_head.weight", sign_tab, n_signs, D, hp->n_vocab_padded);
+        }
+
+        bcq_st_close(&trunk_st, true);
+
+        char *epath = xmalloc(dlen + 64);
+        for (uint32_t ip = 0; ip < hp->n_phys_layer; ip++) {
+            const bcq_lmeta *lm = &mf->layers[ip];
+            snprintf(epath, dlen + 64, "%s/%s", dir, lm->experts_file);
+            bcq_st_file est;
+            if (!bcq_st_open(&est, epath)) {
+                fprintf(stderr, "p36: BCQ Inkling2: cannot open %s\n", epath);
+                free(epath); free(sign_tab); return false;
+            }
+            const bcq_st_entry *sb = bcq_st_find(&est, "blob");
+            const bcq_st_entry *se = bcq_st_find(&est, "expert_table");
+            if (!sb || !se) {
+                bcq_st_close(&est, true); free(epath); free(sign_tab); return false;
+            }
+            uint64_t bbytes = 0, ebytes = 0;
+            const uint8_t *bptr = bcq_st_ptr(&est, sb, &bbytes);
+            const uint32_t *eptr = (const uint32_t *)bcq_st_ptr(&est, se, &ebytes);
+            if (ebytes != hp->n_expert * 8u * sizeof(uint32_t)) {
+                fprintf(stderr, "p36: BCQ Inkling2: bad expert_table size in %s\n", epath);
+                bcq_st_close(&est, true); free(epath); free(sign_tab); return false;
+            }
+            uint64_t gu_bytes = 0, dn_bytes = 0;
+            for (uint32_t ex = 0; ex < hp->n_expert; ex++) {
+                const uint64_t gu_w = eptr[ex * 8u + 1u];
+                const uint64_t dn_w = eptr[ex * 8u + 5u];
+                const uint64_t nx_w = (ex + 1u < hp->n_expert) ? eptr[(ex + 1u) * 8u + 1u] : (bbytes >> 2u);
+                gu_bytes += (dn_w - gu_w) * 4u;
+                dn_bytes += (nx_w - dn_w) * 4u;
+                uint32_t c_gu = eptr[ex * 8u + 0u] & 0xffu;
+                uint32_t c_dn = eptr[ex * 8u + 4u] & 0xffu;
+                /* 2=pv2, 3=pv25, 4=pv3, 6=nf4b, 7=q6r */
+                if (((c_gu < 2u || c_gu > 4u) && c_gu != 6u && c_gu != 7u) ||
+                    ((c_dn < 2u || c_dn > 4u) && c_dn != 6u && c_dn != 7u)) {
+                    fprintf(stderr, "p36: BCQ Inkling2: unknown expert codec in layer %u expert %u (gu=%u dn=%u)\n",
+                            ip, ex, c_gu, c_dn);
+                    bcq_st_close(&est, true); free(epath); free(sign_tab); return false;
+                }
+            }
+            uint32_t gu_soff = lm->gu_rot ? bcq_find_signs_off(sign_tab, n_signs, lm->gu_signs_key, true) : 0u;
+            uint32_t dn_soff = lm->dn_rot ? bcq_find_signs_off(sign_tab, n_signs, lm->dn_signs_key, true) : 0u;
+            int rok = p36_gpu_bcq_register_moe_layer(ip, bptr, bbytes, eptr, hp->n_expert * 8u,
+                                                     D, hp->n_ff_exp, gu_bytes, dn_bytes,
+                                                     gu_soff, lm->gu_rot, dn_soff, lm->dn_rot);
+            bcq_st_close(&est, true);
+            if (!rok) {
+                fprintf(stderr, "p36: BCQ Inkling2: GPU upload failed for layer %u experts\n", ip);
+                free(epath); free(sign_tab); return false;
+            }
+        }
+        free(epath);
+        free(sign_tab);
+    } else {
+        bcq_st_close(&trunk_st, false);
+    }
+#else
+    bcq_st_close(&trunk_st, false);
+#endif
+
+    for (uint32_t i = 0; i < head_st.n_entries; i++) free(head_st.entries[i].name);
+    free(head_st.entries);
+
+    e->weights.token_embd = iw->token_embd;
+    e->weights.output = iw->output;
+    e->weights.output_norm = iw->output_norm;
+    e->model.tensors = rb.tensors;
+    e->model.n_tensors = rb.n_tensors;
+    e->routed_quant_bits = 4;
+    e->expert_weights_scale = hp->expert_weights_scale;
+    e->mtp_expert_weights_scale = hp->expert_weights_scale;
+
+    if (!p36_inkling2_harmonic_init(e, opt)) return false;
+
+#ifndef P36_NO_GPU
+    if (p36_backend_uses_graph(opt->backend)) {
+        p36_gpu_set_quality(opt->quality);
+        p36_gpu_set_dense_model(false);
+        p36_gpu_set_ssd_streaming(false);
+        if (!p36_vulkan_set_model_spans(e)) return false;
+        p36_vulkan_prewarm_weights(e);
+        if (!p36_gpu_finish_model_cache()) return false;
+        fprintf(stderr, "p36: BCQ Inkling-2-Mini loaded: %s (%.2f GiB GPU weights + %.1f MiB raw arena in %.2fs)\n",
+                e->model.bcq_model_name,
+                (double)total_gpu_bytes / 1073741824.0,
+                (double)e->model.bcq_raw_size / 1048576.0,
+                p36_now_sec() - t0);
+    }
+#endif
+    g_p36_bcq_live++;
+    return true;
+}
+
 static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
     const char *dir = opt->model_path;
     double t0 = p36_now_sec();
@@ -1283,14 +1793,19 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         free(mf.tensors);
         return false;
     }
-    if (strcmp(mf.arch, "qwen4_moe") != 0) {
-        fprintf(stderr, "p36: BCQ: unsupported arch '%s' (expected 'qwen4_moe')\n", mf.arch);
-        free(mf.tensors);
-        return false;
-    }
     if (strcmp(mf.layout, "XCOAL") != 0 || mf.scale_group_size != 128 || mf.rot_block_size != 32) {
         fprintf(stderr, "p36: BCQ: unsupported layout=%s gs=%" PRId64 " rb=%" PRId64 "\n",
                 mf.layout, mf.scale_group_size, mf.rot_block_size);
+        free(mf.tensors);
+        return false;
+    }
+    if (strcmp(mf.arch, "inkling2_loop") == 0) {
+        bool ok = p36_bcq_engine_load_inkling2(e, opt, &mf, dir, t0);
+        free(mf.tensors);
+        return ok;
+    }
+    if (strcmp(mf.arch, "qwen4_moe") != 0) {
+        fprintf(stderr, "p36: BCQ: unsupported arch '%s' (expected 'qwen4_moe' or 'inkling2_loop')\n", mf.arch);
         free(mf.tensors);
         return false;
     }

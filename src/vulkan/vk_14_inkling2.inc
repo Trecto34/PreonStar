@@ -20,6 +20,8 @@ static p36_vk_kernel p36_vk_ink_ctrl_gate_dec_n[3];
 static p36_vk_kernel p36_vk_ink_f32_to_f16;
 static p36_vk_kernel p36_vk_ink_conv;
 static p36_vk_kernel p36_vk_ink_conv_kv_store;
+static p36_vk_kernel p36_vk_ink_harm_copy_kv;
+static p36_vk_kernel p36_vk_ink_harm_shift_conv;
 static p36_vk_kernel p36_vk_ink_clip_norm;
 static p36_vk_kernel p36_vk_ink_clip_norm_batch;
 static p36_vk_kernel p36_vk_ink_rms_norm_q8k;
@@ -98,6 +100,8 @@ static void p36_vk_inkling2_init_kernels_unlocked(void) {
     const bool kv_q8  = !kv_f16 && ((env_q8 && env_q8[0] && env_q8[0] != '0') || (env_q4 && env_q4[0] == '0'));
     const bool kv_q4  = !kv_f16 && !kv_q8;
     p36_vk_ink_conv_kv_store  = P36_VK_KERNEL(kv_f16 ? "vulkan/inkling2_conv_kv_store.spv" : kv_q4 ? "vulkan/inkling2_conv_kv_store_q4.spv" : "vulkan/inkling2_conv_kv_store_q8.spv", 10, 32, (1u << 4) | (1u << 5) | (1u << 8) | (1u << 9));
+    p36_vk_ink_harm_copy_kv   = P36_VK_KERNEL("vulkan/inkling2_harmonic_copy_kv.spv", 4, 24, (1u << 2) | (1u << 3));
+    p36_vk_ink_harm_shift_conv = P36_VK_KERNEL("vulkan/inkling2_harmonic_shift_conv.spv", 2, 8, (1u << 1));
     p36_vk_ink_clip_norm      = P36_VK_KERNEL("vulkan/inkling2_clip_norm.spv", 4, 28, (1u << 0) | (1u << 1));
     p36_vk_ink_clip_norm_batch = P36_VK_KERNEL("vulkan/inkling2_clip_norm_batch.spv", 4, 40, (1u << 0) | (1u << 1));
     p36_vk_ink_rms_norm_q8k   = P36_VK_KERNEL("vulkan/inkling2_rms_norm_q8k.spv", 6, 24, (1u << 2) | (1u << 3));
@@ -162,6 +166,8 @@ static void p36_vk_inkling2_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_ink_f32_to_f16);
     p36_vk_kernel_destroy(&p36_vk_ink_conv);
     p36_vk_kernel_destroy(&p36_vk_ink_conv_kv_store);
+    p36_vk_kernel_destroy(&p36_vk_ink_harm_copy_kv);
+    p36_vk_kernel_destroy(&p36_vk_ink_harm_shift_conv);
     p36_vk_kernel_destroy(&p36_vk_ink_clip_norm);
     p36_vk_kernel_destroy(&p36_vk_ink_clip_norm_batch);
     p36_vk_kernel_destroy(&p36_vk_ink_rms_norm_q8k);
@@ -2022,6 +2028,49 @@ int p36_gpu_inkling2_f32_gemm_tensor(
     p36_vk_kernel *k = (out_dim > 64u) ? &p36_vk_ink_f32_gemm_exact : &p36_vk_ink_f32_gemm;
     ok = p36_vk_run_unlocked("inkling2_f32_gemm", k, bindings, &pc, sizeof(pc),
                              out_dim / 32u, (n_tok + 31u) / 32u, 1);
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_inkling2_harmonic_copy_kv_tensor(
+        const p36_gpu_tensor *src_k,
+        const p36_gpu_tensor *src_v,
+        p36_gpu_tensor       *dst_k,
+        p36_gpu_tensor       *dst_v,
+        uint32_t              n_head_kv,
+        uint32_t              n_tok,
+        uint32_t              pos0,
+        uint32_t              kv_cap,
+        uint32_t              is_swa,
+        uint32_t              words_per_head) {
+    if (!src_k || !src_v || !dst_k || !dst_v || n_tok == 0 || words_per_head == 0 || words_per_head > 64u)
+        return 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    if (!p36_vk.ready) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+    p36_vk_inkling2_init_kernels_unlocked();
+    const p36_gpu_tensor *bindings[4] = { src_k, src_v, dst_k, dst_v };
+    struct { uint32_t n_head_kv, n_tok, pos0, kv_cap, is_swa, wph; } pc = {
+        n_head_kv, n_tok, pos0, kv_cap, is_swa, words_per_head
+    };
+    int ok = p36_vk_run_unlocked("inkling2_harm_copy_kv", &p36_vk_ink_harm_copy_kv,
+                                 bindings, &pc, sizeof(pc), n_head_kv, n_tok, 1);
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_inkling2_harmonic_shift_conv_tensor(
+        const p36_gpu_tensor *src,
+        p36_gpu_tensor       *dst,
+        uint32_t              channels,
+        uint32_t              shift) {
+    if (!src || !dst || channels == 0 || shift == 0) return 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    if (!p36_vk.ready) { pthread_mutex_unlock(&p36_vk_mu); return 0; }
+    p36_vk_inkling2_init_kernels_unlocked();
+    const p36_gpu_tensor *bindings[2] = { src, dst };
+    struct { uint32_t C, shift; } pc = { channels, shift };
+    int ok = p36_vk_run_unlocked("inkling2_harm_shift_conv", &p36_vk_ink_harm_shift_conv,
+                                 bindings, &pc, sizeof(pc), (channels + 63u) / 64u, 1, 1);
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;
 }

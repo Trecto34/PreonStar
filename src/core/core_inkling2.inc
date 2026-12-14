@@ -3,7 +3,7 @@
  * ========================================================================= */
 
 #define P36_INK_MAX_PHYS 32
-#define P36_INK_MAX_LOGICAL 64
+#define P36_INK_MAX_LOGICAL 96
 #define P36_INK_MAX_BLOCKS 8
 
 typedef struct {
@@ -38,6 +38,523 @@ typedef struct {
     float final_logit_softcapping;
     bool is_swa[P36_INK_MAX_PHYS];
 } p36_inkling2_hparams;
+
+/* =========================================================================
+ * Adaptive-Harmonic-Inkling-2-Mini (Period-3 T in {3, 6} Orbit-2 sidecar).
+ * Matches rapid-mlx/Adaptive-Harmonic-Inkling-2-Mini (2,068,994 params):
+ *   modes: stock_t3 | naive_t6 | fixed_t6 | adaptive | adaptive_fast | adaptive_bal | phase_latch
+ * ========================================================================= */
+
+typedef enum {
+    P36_INK_HARM_OFF = 0,
+    P36_INK_HARM_NAIVE_T6,
+    P36_INK_HARM_FIXED_T6,
+    P36_INK_HARM_ADAPTIVE,
+    P36_INK_HARM_PHASE_LATCH,
+} p36_ink_harmonic_mode;
+
+typedef struct {
+    p36_ink_harmonic_mode mode;
+    bool share_cache;
+    bool adapt_prefill;
+    bool has_weights;
+    uint32_t hidden_size;
+    uint32_t gate_rank;
+    float alpha_scale;
+    float tau3;
+    int warmup_tokens;
+    float ema_alpha;
+    int hard_latch_steps;
+    int think_enter_id;
+    int think_exit_ids[8];
+    int n_think_exit_ids;
+
+    float g_h;
+    float g_b;
+    float tanh_g_h;
+    float tanh_g_b;
+    float *gate_h_down;     /* [R, 2*D] */
+    float *gate_h_up;       /* [D, R] */
+    float *gate_h_up_bias;  /* [D] */
+    float *gate_b_down;     /* [R, 2*D] */
+    float *gate_b_up;       /* [D, R] */
+    float *gate_b_up_bias;  /* [D] */
+    float *lora_h_down;     /* [R, 3*D] */
+    float *lora_h_up;       /* [D, R] */
+    float *lora_b_down;     /* [R, 3*D] */
+    float *lora_b_up;       /* [D, R] */
+
+    /* Telemetry */
+    uint64_t decode_toks;
+    uint64_t orbit1_toks;
+    uint64_t orbit2_toks;
+    uint64_t latched_reqs;
+    double s3_sum;
+} p36_ink_harmonic_sidecar;
+
+static inline float p36_ink_bf16_to_f32(uint16_t b) {
+    uint32_t u = (uint32_t)b << 16u;
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+static bool p36_ink_harm_find_json_num(const char *json, const char *key, double *out) {
+    if (!json || !key || !out) return false;
+    char pat[96];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ':') p++;
+    char *endp = NULL;
+    double v = strtod(p, &endp);
+    if (endp == p) return false;
+    *out = v;
+    return true;
+}
+
+static bool p36_ink_harm_extract_tensor(const char *hdr, const uint8_t *data, uint64_t data_len,
+                                        const char *name, float *dst, size_t n_elem) {
+    char pat[128];
+    snprintf(pat, sizeof(pat), "\"%s\"", name);
+    const char *p = strstr(hdr, pat);
+    if (!p) return false;
+    const char *obj = strchr(p + strlen(pat), '{');
+    if (!obj) return false;
+    const char *end = strchr(obj, '}');
+    if (!end) return false;
+    size_t obj_len = (size_t)(end - obj + 1);
+    char *sub = xmalloc(obj_len + 1);
+    memcpy(sub, obj, obj_len);
+    sub[obj_len] = '\0';
+
+    int dtype = 0; /* 1=BF16, 2=F16, 3=F32 */
+    if (strstr(sub, "\"BF16\"")) dtype = 1;
+    else if (strstr(sub, "\"F16\"")) dtype = 2;
+    else if (strstr(sub, "\"F32\"")) dtype = 3;
+
+    const char *off_p = strstr(sub, "\"data_offsets\"");
+    uint64_t o0 = 0, o1 = 0;
+    bool ok_off = false;
+    if (off_p) {
+        const char *br = strchr(off_p, '[');
+        if (br) {
+            char *ep1 = NULL, *ep2 = NULL;
+            o0 = strtoull(br + 1, &ep1, 10);
+            if (ep1 && *ep1) {
+                while (*ep1 == ' ' || *ep1 == ',') ep1++;
+                o1 = strtoull(ep1, &ep2, 10);
+                ok_off = (ep2 != ep1 && o1 > o0 && o1 <= data_len);
+            }
+        }
+    }
+    free(sub);
+    if (!dtype || !ok_off) return false;
+    size_t elem_sz = (dtype == 3) ? 4u : 2u;
+    if ((o1 - o0) != (uint64_t)n_elem * elem_sz) return false;
+    const uint8_t *src = data + o0;
+    if (dtype == 1) {
+        const uint16_t *s16 = (const uint16_t *)src;
+        for (size_t i = 0; i < n_elem; i++) dst[i] = p36_ink_bf16_to_f32(s16[i]);
+    } else if (dtype == 2) {
+        const uint16_t *s16 = (const uint16_t *)src;
+        for (size_t i = 0; i < n_elem; i++) dst[i] = p36_f16_to_f32(s16[i]);
+    } else {
+        memcpy(dst, src, n_elem * sizeof(float));
+    }
+    return true;
+}
+
+static bool p36_ink_harm_load_weights(p36_ink_harmonic_sidecar *h, const char *sf_path) {
+    FILE *fp = fopen(sf_path, "rb");
+    if (!fp) {
+        fprintf(stderr, "p36: harmonic sidecar cannot open %s\n", sf_path);
+        return false;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return false; }
+    long fsz = ftell(fp);
+    if (fsz < 16) { fclose(fp); return false; }
+    rewind(fp);
+    uint64_t hdr_len = 0;
+    if (fread(&hdr_len, 8, 1, fp) != 1 || hdr_len == 0 || hdr_len > (uint64_t)fsz - 8u || hdr_len > (16u << 20)) {
+        fclose(fp);
+        return false;
+    }
+    char *hdr = xmalloc((size_t)hdr_len + 1u);
+    if (fread(hdr, 1, (size_t)hdr_len, fp) != (size_t)hdr_len) {
+        free(hdr); fclose(fp); return false;
+    }
+    hdr[hdr_len] = '\0';
+    uint64_t data_len = (uint64_t)fsz - 8u - hdr_len;
+    uint8_t *data = xmalloc((size_t)data_len);
+    if (fread(data, 1, (size_t)data_len, fp) != (size_t)data_len) {
+        free(hdr); free(data); fclose(fp); return false;
+    }
+    fclose(fp);
+
+    const size_t D = h->hidden_size;
+    const size_t R = h->gate_rank;
+    h->gate_h_down    = xmalloc(R * 2u * D * sizeof(float));
+    h->gate_h_up      = xmalloc(D * R * sizeof(float));
+    h->gate_h_up_bias = xmalloc(D * sizeof(float));
+    h->gate_b_down    = xmalloc(R * 2u * D * sizeof(float));
+    h->gate_b_up      = xmalloc(D * R * sizeof(float));
+    h->gate_b_up_bias = xmalloc(D * sizeof(float));
+    h->lora_h_down    = xmalloc(R * 3u * D * sizeof(float));
+    h->lora_h_up      = xmalloc(D * R * sizeof(float));
+    h->lora_b_down    = xmalloc(R * 3u * D * sizeof(float));
+    h->lora_b_up      = xmalloc(D * R * sizeof(float));
+
+    bool ok = true;
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "g_h", &h->g_h, 1);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "g_b", &h->g_b, 1);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "gate_h_down.weight", h->gate_h_down, R * 2u * D);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "gate_h_up.weight",   h->gate_h_up,   D * R);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "gate_h_up.bias",     h->gate_h_up_bias, D);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "gate_b_down.weight", h->gate_b_down, R * 2u * D);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "gate_b_up.weight",   h->gate_b_up,   D * R);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "gate_b_up.bias",     h->gate_b_up_bias, D);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "lora_h_down.weight", h->lora_h_down, R * 3u * D);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "lora_h_up.weight",   h->lora_h_up,   D * R);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "lora_b_down.weight", h->lora_b_down, R * 3u * D);
+    ok &= p36_ink_harm_extract_tensor(hdr, data, data_len, "lora_b_up.weight",   h->lora_b_up,   D * R);
+    free(hdr);
+    free(data);
+    if (!ok) {
+        fprintf(stderr, "p36: harmonic sidecar %s missing/mismatched tensor(s)\n", sf_path);
+        return false;
+    }
+    h->tanh_g_h = tanhf(h->g_h);
+    h->tanh_g_b = tanhf(h->g_b);
+    h->has_weights = true;
+    return true;
+}
+
+static void p36_inkling2_harmonic_free(p36_engine *e) {
+    if (!e || !e->ink_harmonic) return;
+    p36_ink_harmonic_sidecar *h = (p36_ink_harmonic_sidecar *)e->ink_harmonic;
+    if (h->decode_toks > 0) {
+        double frac = (double)h->orbit2_toks / (double)h->decode_toks;
+        double mean_p = 3.0 + 3.0 * frac;
+        fprintf(stderr,
+                "p36: harmonic stats: decode=%" PRIu64 " orbit1=%" PRIu64 " orbit2=%" PRIu64
+                " (%.1f%%, mean_passes=%.2f, mean_s3=%.4f, latched=%" PRIu64 ")\n",
+                h->decode_toks, h->orbit1_toks, h->orbit2_toks,
+                100.0 * frac, mean_p, h->s3_sum / (double)h->decode_toks, h->latched_reqs);
+    }
+    free(h->gate_h_down);
+    free(h->gate_h_up);
+    free(h->gate_h_up_bias);
+    free(h->gate_b_down);
+    free(h->gate_b_up);
+    free(h->gate_b_up_bias);
+    free(h->lora_h_down);
+    free(h->lora_h_up);
+    free(h->lora_b_down);
+    free(h->lora_b_up);
+    free(h);
+    e->ink_harmonic = NULL;
+}
+
+static const char *p36_ink_harm_mode_name(p36_ink_harmonic_mode m) {
+    switch (m) {
+    case P36_INK_HARM_NAIVE_T6:    return "naive_t6";
+    case P36_INK_HARM_FIXED_T6:    return "fixed_t6";
+    case P36_INK_HARM_ADAPTIVE:    return "adaptive";
+    case P36_INK_HARM_PHASE_LATCH: return "phase_latch";
+    default:                       return "stock_t3";
+    }
+}
+
+static bool p36_inkling2_harmonic_init(p36_engine *e, const p36_engine_options *opt) {
+    p36_inkling2_hparams *hp = (p36_inkling2_hparams *)e->ink_hparams;
+    if (!hp) return true;
+
+    g_p36_ink_n_logical = hp->n_logical_layer;
+    g_p36_ink_harmonic_active = false;
+    g_p36_ink_share_cache = false;
+
+    const char *raw_mode = (opt && opt->harmonic_mode && opt->harmonic_mode[0])
+                         ? opt->harmonic_mode : getenv("INKLING2_HARMONIC_MODE");
+    const char *raw_sidecar = (opt && opt->harmonic_sidecar && opt->harmonic_sidecar[0])
+                            ? opt->harmonic_sidecar : getenv("INKLING2_HARMONIC_SIDECAR");
+    const char *env_enable = getenv("INKLING2_HARMONIC_ENABLE");
+    bool enabled = (raw_mode && raw_mode[0]) || (raw_sidecar && raw_sidecar[0]) ||
+                   (env_enable && env_enable[0] == '1');
+    if (!enabled) return true;
+
+    if (!raw_mode || !raw_mode[0]) raw_mode = "phase_latch";
+    if (!strcmp(raw_mode, "stock_t3") || !strcmp(raw_mode, "off") || !strcmp(raw_mode, "none")) {
+        return true;
+    }
+
+    p36_ink_harmonic_mode mode = P36_INK_HARM_OFF;
+    bool tau_preset_bal = false;
+    if (!strcmp(raw_mode, "naive_t6")) mode = P36_INK_HARM_NAIVE_T6;
+    else if (!strcmp(raw_mode, "fixed_t6")) mode = P36_INK_HARM_FIXED_T6;
+    else if (!strcmp(raw_mode, "phase_latch")) { mode = P36_INK_HARM_PHASE_LATCH; tau_preset_bal = true; }
+    else if (!strcmp(raw_mode, "adaptive") || !strcmp(raw_mode, "adaptive_fast")) mode = P36_INK_HARM_ADAPTIVE;
+    else if (!strcmp(raw_mode, "adaptive_bal") || !strcmp(raw_mode, "adaptive_balanced")) {
+        mode = P36_INK_HARM_ADAPTIVE; tau_preset_bal = true;
+    } else {
+        fprintf(stderr, "p36: unsupported --harmonic-mode=%s\n", raw_mode);
+        return false;
+    }
+
+    p36_ink_harmonic_sidecar *h = xcalloc(1, sizeof(*h));
+    h->mode = mode;
+    h->hidden_size = hp->n_embd;
+    h->gate_rank = hp->loop_gate_rank ? hp->loop_gate_rank : 64u;
+    h->alpha_scale = 2.0f;
+    h->warmup_tokens = 768;
+    h->ema_alpha = 0.08f;
+    h->hard_latch_steps = 2048;
+    h->think_enter_id = 200008;
+    static const int default_exits[6] = { 200004, 200024, 200049, 200057, 200006, 200010 };
+    memcpy(h->think_exit_ids, default_exits, sizeof(default_exits));
+    h->n_think_exit_ids = 6;
+
+    const char *env_share = getenv("INKLING2_HARMONIC_SHARE_CACHE");
+    h->share_cache = (opt && opt->harmonic_share_cache) || (env_share && env_share[0] == '1');
+    const char *env_ap = getenv("INKLING2_HARMONIC_ADAPTIVE_PREFILL");
+    h->adapt_prefill = (env_ap && env_ap[0] == '1');
+
+    char sf_buf[1024] = {0};
+    char mf_buf[1024] = {0};
+    if (mode != P36_INK_HARM_NAIVE_T6) {
+        if (!raw_sidecar || !raw_sidecar[0]) {
+            /* Auto-probe inside model directory (BCQ container) or shared default location. */
+            struct stat st;
+            if (opt && opt->model_path) {
+                snprintf(sf_buf, sizeof(sf_buf), "%s/inkling2_harmonic_adapter.safetensors", opt->model_path);
+                if (stat(sf_buf, &st) != 0 || !S_ISREG(st.st_mode)) sf_buf[0] = '\0';
+            }
+            if (!sf_buf[0]) {
+                const char *home = getenv("HOME");
+                if (home) {
+                    snprintf(sf_buf, sizeof(sf_buf), "%s/bcq-models/shared/inkling2-harmonic/inkling2_harmonic_adapter.safetensors", home);
+                    if (stat(sf_buf, &st) != 0 || !S_ISREG(st.st_mode)) sf_buf[0] = '\0';
+                }
+            }
+            if (!sf_buf[0]) {
+                fprintf(stderr, "p36: --harmonic-mode %s requires --harmonic-sidecar <path|dir>\n", raw_mode);
+                free(h);
+                return false;
+            }
+        } else if (strcmp(raw_sidecar, "zero_init") != 0) {
+            struct stat st;
+            if (stat(raw_sidecar, &st) == 0 && S_ISDIR(st.st_mode)) {
+                snprintf(sf_buf, sizeof(sf_buf), "%s/inkling2_harmonic_adapter.safetensors", raw_sidecar);
+                snprintf(mf_buf, sizeof(mf_buf), "%s/inkling2_harmonic_adapter.json", raw_sidecar);
+            } else {
+                snprintf(sf_buf, sizeof(sf_buf), "%s", raw_sidecar);
+            }
+        }
+        if (sf_buf[0] && !mf_buf[0]) {
+            const char *slash = strrchr(sf_buf, '/');
+            if (slash) {
+                size_t dlen = (size_t)(slash - sf_buf);
+                if (dlen + 36 < sizeof(mf_buf)) {
+                    memcpy(mf_buf, sf_buf, dlen);
+                    snprintf(mf_buf + dlen, sizeof(mf_buf) - dlen, "/inkling2_harmonic_adapter.json");
+                }
+            } else {
+                snprintf(mf_buf, sizeof(mf_buf), "inkling2_harmonic_adapter.json");
+            }
+        }
+    }
+
+    double tau3_bal = 1.457849, tau3_fast = 1.522414, tau3_latch = 1.457849;
+    if (mf_buf[0]) {
+        FILE *mfp = fopen(mf_buf, "rb");
+        if (mfp) {
+            fseek(mfp, 0, SEEK_END);
+            long msz = ftell(mfp);
+            if (msz > 0 && msz < 65536) {
+                rewind(mfp);
+                char *mj = xmalloc((size_t)msz + 1u);
+                if (fread(mj, 1, (size_t)msz, mfp) == (size_t)msz) {
+                    mj[msz] = '\0';
+                    double v = 0;
+                    if (p36_ink_harm_find_json_num(mj, "alpha_scale", &v) && v > 0) h->alpha_scale = (float)v;
+                    if (p36_ink_harm_find_json_num(mj, "gate_rank", &v) && v > 0) h->gate_rank = (uint32_t)v;
+                    if (p36_ink_harm_find_json_num(mj, "tau3_bal", &v)) tau3_bal = v;
+                    if (p36_ink_harm_find_json_num(mj, "tau3_fast", &v)) tau3_fast = v;
+                    if (p36_ink_harm_find_json_num(mj, "tau3_latch", &v)) tau3_latch = v;
+                    if (p36_ink_harm_find_json_num(mj, "latch_warmup_tokens", &v) && v >= 0) h->warmup_tokens = (int)v;
+                    if (p36_ink_harm_find_json_num(mj, "ema_alpha", &v) && v > 0) h->ema_alpha = (float)v;
+                    if (p36_ink_harm_find_json_num(mj, "hard_latch_steps", &v) && v >= 0) h->hard_latch_steps = (int)v;
+                }
+                free(mj);
+            }
+            fclose(mfp);
+        }
+    }
+
+    if (mode == P36_INK_HARM_PHASE_LATCH) h->tau3 = (float)tau3_latch;
+    else h->tau3 = (float)(tau_preset_bal ? tau3_bal : tau3_fast);
+
+    const char *env_tau3 = getenv("INKLING2_HARMONIC_TAU3");
+    if (opt && opt->harmonic_tau3 > 0.0f) {
+        h->tau3 = opt->harmonic_tau3;
+    } else if (env_tau3 && env_tau3[0] && strcmp(env_tau3, "auto") != 0) {
+        if (!strcmp(env_tau3, "fast")) h->tau3 = (float)tau3_fast;
+        else if (!strcmp(env_tau3, "bal") || !strcmp(env_tau3, "balanced")) h->tau3 = (float)tau3_bal;
+        else h->tau3 = (float)atof(env_tau3);
+    }
+    if (h->tau3 >= 1e6f) h->adapt_prefill = true;
+
+    const char *env_wu = getenv("INKLING2_HARMONIC_LATCH_WARMUP");
+    if (opt && opt->harmonic_warmup > 0) h->warmup_tokens = opt->harmonic_warmup;
+    else if (env_wu && env_wu[0]) h->warmup_tokens = atoi(env_wu);
+
+    const char *env_ema = getenv("INKLING2_HARMONIC_EMA_ALPHA");
+    if (opt && opt->harmonic_ema_alpha > 0.0f) h->ema_alpha = opt->harmonic_ema_alpha;
+    else if (env_ema && env_ema[0]) h->ema_alpha = (float)atof(env_ema);
+
+    const char *env_hl = getenv("INKLING2_HARMONIC_HARD_LATCH_STEPS");
+    if (opt && opt->harmonic_hard_latch != 0) h->hard_latch_steps = (opt->harmonic_hard_latch < 0) ? 0 : opt->harmonic_hard_latch;
+    else if (env_hl && env_hl[0]) h->hard_latch_steps = atoi(env_hl);
+
+    if (mode != P36_INK_HARM_NAIVE_T6 && sf_buf[0]) {
+        if (!p36_ink_harm_load_weights(h, sf_buf)) {
+            free(h->gate_h_down); free(h->gate_h_up); free(h->gate_h_up_bias);
+            free(h->gate_b_down); free(h->gate_b_up); free(h->gate_b_up_bias);
+            free(h->lora_h_down); free(h->lora_h_up);
+            free(h->lora_b_down); free(h->lora_b_up);
+            free(h);
+            return false;
+        }
+    }
+
+    /* Upgrade logical loop depth from T=3 (48 visits) to T=6 (84 visits). */
+    if (hp->loop_count == 3u) {
+        uint32_t n_core = hp->loop_end - hp->loop_start;
+        hp->loop_count = 6u;
+        hp->n_logical_layer = hp->n_phys_layer + 5u * n_core;
+    }
+    e->ink_harmonic = h;
+    g_p36_ink_n_logical = hp->n_logical_layer;
+    g_p36_ink_harmonic_active = true;
+    g_p36_ink_share_cache = h->share_cache;
+
+    fprintf(stderr,
+            "p36: Adaptive-Harmonic-Inkling-2-Mini enabled (mode=%s, logical=%u, share_cache=%d, "
+            "tau3=%.6f, g_h=%.5f, g_b=%.5f, warmup=%d, ema_alpha=%.3f, hard_latch=%d)\n",
+            p36_ink_harm_mode_name(h->mode), hp->n_logical_layer, h->share_cache ? 1 : 0,
+            h->tau3, h->g_h, h->g_b, h->warmup_tokens, h->ema_alpha, h->hard_latch_steps);
+    return true;
+}
+
+static bool p36_ink_harm_is_exit_token(const p36_ink_harmonic_sidecar *h, int tok) {
+    for (int i = 0; i < h->n_think_exit_ids; i++) {
+        if (tok == h->think_exit_ids[i]) return true;
+    }
+    return false;
+}
+
+static bool p36_ink_harm_scan_phase(const p36_ink_harmonic_sidecar *h, const int *tokens,
+                                    uint32_t n_tok, bool prev_in_thinking, bool is_cont) {
+    if (!tokens || n_tok == 0) return is_cont ? prev_in_thinking : false;
+    int last_enter = -1, last_exit = -1;
+    for (uint32_t i = 0; i < n_tok; i++) {
+        if (tokens[i] == h->think_enter_id) last_enter = (int)i;
+        else if (p36_ink_harm_is_exit_token(h, tokens[i])) last_exit = (int)i;
+    }
+    if (last_enter < 0 && last_exit < 0) return is_cont ? prev_in_thinking : false;
+    return last_enter > last_exit;
+}
+
+static void p36_ink_harm_rms_unit(const float *x, float *out, uint32_t D) {
+    double ss = 0.0;
+    for (uint32_t i = 0; i < D; i++) ss += (double)x[i] * (double)x[i];
+    float inv = 1.0f / sqrtf((float)(ss / (double)D) + 1.0e-6f);
+    for (uint32_t i = 0; i < D; i++) out[i] = x[i] * inv;
+}
+
+/* Exact F32 implementation of Orbit2HarmonicSidecarPT.mix_orbit2 for one token. */
+static void p36_ink_harm_mix_token(const p36_ink_harmonic_sidecar *h,
+                                   const float *h1, const float *b1,
+                                   const float *h2, const float *b2,
+                                   float *h_out, float *b12_norm_out) {
+    const uint32_t D = h->hidden_size;
+    const uint32_t R = h->gate_rank;
+    float *dh = xmalloc(D * sizeof(float));
+    float *db = xmalloc(D * sizeof(float));
+    float *u1 = xmalloc(D * sizeof(float));
+    float *ub1 = xmalloc(D * sizeof(float));
+    float *udh = xmalloc(D * sizeof(float));
+    float *udb = xmalloc(D * sizeof(float));
+    float *feat_gh = xmalloc(2u * D * sizeof(float));
+    float *feat_gb = xmalloc(2u * D * sizeof(float));
+    float *feat3   = xmalloc(3u * D * sizeof(float));
+    float *b12_raw = xmalloc(D * sizeof(float));
+    float z_gh[128], z_gb[128], z_lh[128], z_lb[128];
+
+    for (uint32_t i = 0; i < D; i++) {
+        dh[i] = h2[i] - h1[i];
+        db[i] = b2[i] - b1[i];
+    }
+    p36_ink_harm_rms_unit(h1, u1, D);
+    p36_ink_harm_rms_unit(b1, ub1, D);
+    p36_ink_harm_rms_unit(dh, udh, D);
+    p36_ink_harm_rms_unit(db, udb, D);
+
+    memcpy(feat_gh, u1, D * sizeof(float));
+    memcpy(feat_gh + D, udh, D * sizeof(float));
+    memcpy(feat_gb, ub1, D * sizeof(float));
+    memcpy(feat_gb + D, udb, D * sizeof(float));
+    memcpy(feat3, u1, D * sizeof(float));
+    memcpy(feat3 + D, udh, D * sizeof(float));
+    memcpy(feat3 + 2u * D, udb, D * sizeof(float));
+
+    const uint32_t D2 = 2u * D;
+    const uint32_t D3 = 3u * D;
+    for (uint32_t r = 0; r < R; r++) {
+        const float *wgh = h->gate_h_down + (size_t)r * D2;
+        const float *wgb = h->gate_b_down + (size_t)r * D2;
+        const float *wlh = h->lora_h_down + (size_t)r * D3;
+        const float *wlb = h->lora_b_down + (size_t)r * D3;
+        float s_gh = 0.0f, s_gb = 0.0f, s_lh = 0.0f, s_lb = 0.0f;
+        for (uint32_t j = 0; j < D2; j++) {
+            s_gh += wgh[j] * feat_gh[j];
+            s_gb += wgb[j] * feat_gb[j];
+        }
+        for (uint32_t j = 0; j < D3; j++) {
+            s_lh += wlh[j] * feat3[j];
+            s_lb += wlb[j] * feat3[j];
+        }
+        z_gh[r] = s_gh / (1.0f + expf(-s_gh));
+        z_gb[r] = s_gb / (1.0f + expf(-s_gb));
+        z_lh[r] = s_lh / (1.0f + expf(-s_lh));
+        z_lb[r] = s_lb / (1.0f + expf(-s_lb));
+    }
+
+    for (uint32_t i = 0; i < D; i++) {
+        const float *ugh = h->gate_h_up + (size_t)i * R;
+        const float *ugb = h->gate_b_up + (size_t)i * R;
+        const float *ulh = h->lora_h_up + (size_t)i * R;
+        const float *ulb = h->lora_b_up + (size_t)i * R;
+        float g_h_pre = h->gate_h_up_bias[i];
+        float g_b_pre = h->gate_b_up_bias[i];
+        float lh = 0.0f, lb = 0.0f;
+        for (uint32_t r = 0; r < R; r++) {
+            g_h_pre += ugh[r] * z_gh[r];
+            g_b_pre += ugb[r] * z_gb[r];
+            lh += ulh[r] * z_lh[r];
+            lb += ulb[r] * z_lb[r];
+        }
+        float ah = h->alpha_scale / (1.0f + expf(-g_h_pre));
+        float ab = h->alpha_scale / (1.0f + expf(-g_b_pre));
+        h_out[i]   = h1[i] + h->tanh_g_h * (ah * dh[i]) + lh;
+        b12_raw[i] = b1[i] + h->tanh_g_b * (ab * db[i]) + lb;
+    }
+    p36_ink_harm_rms_unit(b12_raw, b12_norm_out, D);
+
+    free(dh); free(db); free(u1); free(ub1); free(udh); free(udb);
+    free(feat_gh); free(feat_gb); free(feat3); free(b12_raw);
+}
 
 typedef struct {
     p36_tensor *attn_norm;
@@ -367,6 +884,10 @@ typedef struct {
     p36_gpu_tensor *moe_mid;           /* [cap * 8, 1152] */
     p36_gpu_tensor *moe_down;          /* [cap * 8, 2304] */
     p36_gpu_tensor *moe_out;           /* [cap, 2304] */
+    p36_gpu_tensor *harm_h_p2;         /* [cap, 2304] Adaptive-Harmonic pass-1 output (NULL when off) */
+    p36_gpu_tensor *harm_h_orb1;       /* [cap, 2304] Adaptive-Harmonic pass-2 output */
+    p36_gpu_tensor *harm_b12_orb1;     /* [cap, 2304] raw b12 at pass 2, ip=12 */
+    p36_gpu_tensor *harm_b12_orb2;     /* [cap, 2304] raw b12 at pass 5, ip=12 */
 } p36_inkling2_scratch;
 
 typedef struct {
@@ -387,6 +908,11 @@ typedef struct {
     p36_gpu_tensor *conv_ffn_post[P36_INK_MAX_LOGICAL];
     bool is_swa_logical[P36_INK_MAX_LOGICAL];
     uint32_t n_logical;
+    bool harm_share_cache;
+    bool harm_in_thinking;
+    int64_t harm_think_steps;
+    double harm_ema_s3;
+    bool harm_latched_orbit2;
 
     p36_inkling2_scratch decode;       /* permanent cap=1 (~0.3 MiB, zero false aliasing) */
     p36_inkling2_scratch prefill;      /* lazy aliased slab (freed on decode/reset) */
@@ -443,6 +969,10 @@ static void p36_inkling2_scratch_free(p36_inkling2_scratch *sc) {
     p36_gpu_tensor_free(sc->moe_mid);
     p36_gpu_tensor_free(sc->moe_down);
     p36_gpu_tensor_free(sc->moe_out);
+    p36_gpu_tensor_free(sc->harm_h_p2);
+    p36_gpu_tensor_free(sc->harm_h_orb1);
+    p36_gpu_tensor_free(sc->harm_b12_orb1);
+    p36_gpu_tensor_free(sc->harm_b12_orb2);
     p36_gpu_tensor_free(sc->embed_stage);
     p36_gpu_tensor_free(sc->slab);
     memset(sc, 0, sizeof(*sc));
@@ -622,6 +1152,13 @@ static bool p36_inkling2_scratch_init(p36_inkling2_scratch *sc, uint32_t cap, bo
         sc->q8[i] = p36_gpu_tensor_view(sc->q8_buf, (uint64_t)i * q8_bytes, q8_bytes);
         if (!sc->attn_in_view[i] || !sc->ctrl_h[i] || !sc->norm[i] || !sc->q8[i]) goto fail;
     }
+    if (g_p36_ink_harmonic_active) {
+        sc->harm_h_p2     = p36_gpu_tensor_alloc(tok_embd_bytes);
+        sc->harm_h_orb1   = p36_gpu_tensor_alloc(tok_embd_bytes);
+        sc->harm_b12_orb1 = p36_gpu_tensor_alloc(tok_embd_bytes);
+        sc->harm_b12_orb2 = p36_gpu_tensor_alloc(tok_embd_bytes);
+        if (!sc->harm_h_p2 || !sc->harm_h_orb1 || !sc->harm_b12_orb1 || !sc->harm_b12_orb2) goto fail;
+    }
     return true;
 
 fail:
@@ -746,6 +1283,10 @@ static bool p36_inkling2_vulkan_runtime_reset(p36_vulkan_runtime *rt) {
             return false;
         }
     }
+    ink->harm_in_thinking = false;
+    ink->harm_think_steps = 0;
+    ink->harm_ema_s3 = 0.0;
+    ink->harm_latched_orbit2 = false;
     return true;
 }
 
@@ -793,7 +1334,8 @@ static p36_vulkan_runtime *p36_inkling2_vulkan_runtime_create(int ctx_size, uint
     ink->full_kv_init_cap = (init_cap + 31u) & ~31u;
     ink->full_kv_cap = ink->full_kv_init_cap;
     ink->swa_kv_cap = 1024u;
-    ink->n_logical = 48u;
+    ink->harm_share_cache = g_p36_ink_share_cache;
+    ink->n_logical = g_p36_ink_share_cache ? 24u : (g_p36_ink_n_logical ? g_p36_ink_n_logical : 48u);
 
     const uint32_t D = 2304u;
     const uint32_t KV = 1024u;
@@ -817,11 +1359,13 @@ static p36_vulkan_runtime *p36_inkling2_vulkan_runtime_create(int ctx_size, uint
     if (!p36_inkling2_scratch_init(&ink->decode, 1u, false)) goto fail;
 
     /* Per-logical-layer KV cache (int8 or F16, see p36_ink_kv_row_bytes) and shortconv state (F32, 3 history slots). */
+    uint32_t coda_start = (ink->n_logical > 12u) ? (ink->n_logical - 6u) : 18u;
     for (uint32_t il = 0; il < ink->n_logical; il++) {
         uint32_t ip;
-        if (il < 6u) ip = il;
-        else if (il < 42u) ip = 6u + ((il - 6u) % 12u);
-        else ip = 18u + (il - 42u);
+        if (ink->n_logical <= 24u) ip = il;
+        else if (il < 6u) ip = il;
+        else if (il < coda_start) ip = 6u + ((il - 6u) % 12u);
+        else ip = 18u + (il - coda_start);
         bool is_swa = ((ip % 6u) != 5u);
         ink->is_swa_logical[il] = is_swa;
         uint32_t cap = is_swa ? ink->swa_kv_cap : ink->full_kv_cap;
@@ -1019,6 +1563,7 @@ typedef struct {
     uint32_t bank_n;
     bool skip_head;                              /* stop at n_logical_layer before the final mix and LM head (P36_STAGE_NO_HEAD) */
     void *pool;                                  /* p36_ink_pool of the engine, NULL = every layer runs here */
+    p36_ink_harmonic_sidecar *harm;              /* Adaptive-Harmonic sidecar (NULL when off) */
 } p36_ink_fwd;
 
 static inline p36_gpu_tensor *p36_ink_rv(const p36_ink_fwd *f, p36_gpu_tensor *base,
@@ -1072,6 +1617,7 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
 
     const p36_inkling2_layer_weights *l = &w->layer[ip];
     const bool is_swa = hp->is_swa[ip];
+    const uint32_t cache_il = (f->harm && f->harm->share_cache) ? ip : il;
 
     /* Loop boundary handling */
     if (n_core > 0 && ip == hp->loop_start && pass >= 0) {
@@ -1321,10 +1867,10 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
         const bool swa_stage = is_swa && (rn > 1u);
         INK_CHK(p36_gpu_inkling2_conv_kv_store_tensor(k_r, v_r, m->map, m->size,
                                                       l->attn_k_conv->abs_offset, l->attn_v_conv->abs_offset,
-                                                      ink->conv_k[il], ink->conv_v[il],
+                                                      ink->conv_k[cache_il], ink->conv_v[cache_il],
                                                       is_swa ? NULL : kdyn_r, is_swa ? NULL : vdyn_r,
-                                                      swa_stage ? sc->swa_tmp_k : ink->kv_k[il],
-                                                      swa_stage ? sc->swa_tmp_v : ink->kv_v[il],
+                                                      swa_stage ? sc->swa_tmp_k : ink->kv_k[cache_il],
+                                                      swa_stage ? sc->swa_tmp_v : ink->kv_v[cache_il],
                                                       hp->n_head_kv, rn,
                                                       swa_stage ? 0u : pos0,
                                                       kv_cap,
@@ -1345,7 +1891,7 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
         if (!batch_clip) {
             INK_CHK(p36_gpu_inkling2_attn_tensor(ao_r, q_r, r_r,
                                                  m->map, m->size, l->attn_rel_bias->abs_offset, l->attn_rel_bias->bytes,
-                                                 sinks_r, gate_r, ink->kv_k[il], ink->kv_v[il],
+                                                 sinks_r, gate_r, ink->kv_k[cache_il], ink->kv_v[cache_il],
                                                  swa_stage ? sc->swa_tmp_k : NULL, swa_stage ? sc->swa_tmp_v : NULL,
                                                  hp->n_head, hp->n_head_kv, rn, pos0, kv_cap,
                                                  is_swa ? 1u : 0u, hp->n_relative_extent, attn_scale), "attn");
@@ -1361,15 +1907,15 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
             uint32_t first = ink->swa_kv_cap - start;
             if (first > cnt) first = cnt;
             uint64_t kv_row_bytes = p36_ink_kv_row_bytes();
-            INK_CHK(p36_gpu_tensor_copy(ink->kv_k[il], (uint64_t)start * kv_row_bytes,
+            INK_CHK(p36_gpu_tensor_copy(ink->kv_k[cache_il], (uint64_t)start * kv_row_bytes,
                                         sc->swa_tmp_k, (uint64_t)src_off * kv_row_bytes, (uint64_t)first * kv_row_bytes), "swa_commit_k1");
-            INK_CHK(p36_gpu_tensor_copy(ink->kv_v[il], (uint64_t)start * kv_row_bytes,
+            INK_CHK(p36_gpu_tensor_copy(ink->kv_v[cache_il], (uint64_t)start * kv_row_bytes,
                                         sc->swa_tmp_v, (uint64_t)src_off * kv_row_bytes, (uint64_t)first * kv_row_bytes), "swa_commit_v1");
             if (cnt > first) {
                 uint32_t second = cnt - first;
-                INK_CHK(p36_gpu_tensor_copy(ink->kv_k[il], 0, sc->swa_tmp_k,
+                INK_CHK(p36_gpu_tensor_copy(ink->kv_k[cache_il], 0, sc->swa_tmp_k,
                                             (uint64_t)(src_off + first) * kv_row_bytes, (uint64_t)second * kv_row_bytes), "swa_commit_k2");
-                INK_CHK(p36_gpu_tensor_copy(ink->kv_v[il], 0, sc->swa_tmp_v,
+                INK_CHK(p36_gpu_tensor_copy(ink->kv_v[cache_il], 0, sc->swa_tmp_v,
                                             (uint64_t)(src_off + first) * kv_row_bytes, (uint64_t)second * kv_row_bytes), "swa_commit_v2");
             }
         }
@@ -1384,8 +1930,8 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
             const p36_ink_row *rd = &f->row[r];
             if (rd->ghost_of >= 0) continue;
             amask |= (1u << r);
-            ck[r] = rd->ink->kv_k[il];
-            cv[r] = rd->ink->kv_v[il];
+            ck[r] = rd->ink->kv_k[cache_il];
+            cv[r] = rd->ink->kv_v[cache_il];
             pos_a[r] = rd->pos0;
             cap_a[r] = is_swa ? rd->ink->swa_kv_cap : rd->ink->full_kv_cap;
         }
@@ -1416,7 +1962,7 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
         uint32_t has_res = is_boundary ? 0u : 1u;
         INK_CHK(p36_gpu_inkling2_post_attn_mix_tensor(sc->blocks_normed, sc->wo_out, inp_sa_t,
                                                       m->map, m->size,
-                                                      l->attn_post_conv->abs_offset, ink->conv_attn_post[il],
+                                                      l->attn_post_conv->abs_offset, ink->conv_attn_post[cache_il],
                                                       sc->ffn_inp,
                                                       l->ffn_res_query->abs_offset, l->ffn_res_query->bytes,
                                                       l->ffn_norm->abs_offset, pass <= 0,
@@ -1445,11 +1991,11 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
             p36_gpu_tensor *cur_r = p36_ink_rv(f, sc->cur, P36_INK_RV_CUR, r);
             if (is_boundary) {
                 INK_CHK(p36_gpu_inkling2_conv_tensor(ffn_r, wo_r, m->map, m->size,
-                                                     l->attn_post_conv->abs_offset, rd->ink->conv_attn_post[il],
+                                                     l->attn_post_conv->abs_offset, rd->ink->conv_attn_post[cache_il],
                                                      NULL, NULL, D, rd->n_tok, 0, 0, inv_sqrt_5), "post_conv_b");
             } else {
                 INK_CHK(p36_gpu_inkling2_conv_tensor(ffn_r, wo_r, m->map, m->size,
-                                                     l->attn_post_conv->abs_offset, rd->ink->conv_attn_post[il],
+                                                     l->attn_post_conv->abs_offset, rd->ink->conv_attn_post[cache_il],
                                                      NULL, cur_r, D, rd->n_tok, 0, 0, inv_sqrt_5), "post_conv");
             }
         }
@@ -1486,10 +2032,34 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                                                 n_tok, hp->n_expert, hp->n_expert_used, hp->expert_weights_scale), "router_topk");
     /* The fused decode reduce+conv (n_tok == 1) reads the one descriptor's ffn_post
      * state; the multi-row path leaves conv_state unused and convolves per descriptor below. */
-    if (n_tok >= 2u && n_tok <= 4u && f->n_row == n_tok) {
+    if (m->is_bcq) {
+        if (n_tok == 1u) {
+            INK_CHK(p36_gpu_bcq_ink_moe_ffn(sc->cur, sc->norm[0], sc->selected, sc->router_w,
+                                            ip, 1u, hp->n_expert_used,
+                                            hp->situ_beta, hp->situ_linear_beta,
+                                            m->map, m->size, l->ffn_post_conv->abs_offset,
+                                            f->row[0].ink->conv_ffn_post[cache_il], sc->ffn_inp, inv_sqrt_5), "bcq_ink_moe_1");
+        } else {
+            INK_CHK(p36_gpu_bcq_ink_moe_ffn(sc->moe_out, sc->norm[0], sc->selected, sc->router_w,
+                                            ip, n_tok, hp->n_expert_used,
+                                            hp->situ_beta, hp->situ_linear_beta,
+                                            NULL, 0, 0, NULL, NULL, 0.0f), "bcq_ink_moe");
+            for (uint32_t r = 0; r < f->n_row; r++) {
+                const p36_ink_row *rd = &f->row[r];
+                if (rd->ghost_of >= 0) continue;
+                p36_gpu_tensor *cur_r = p36_ink_rv(f, sc->cur, P36_INK_RV_CUR, r);
+                p36_gpu_tensor *moe_r = p36_ink_rv(f, sc->moe_out, P36_INK_RV_MOE_OUT, r);
+                p36_gpu_tensor *ffn_r = p36_ink_rv(f, sc->ffn_inp, P36_INK_RV_FFN_INP, r);
+                INK_CHK(p36_gpu_inkling2_conv_tensor(cur_r, moe_r, m->map, m->size,
+                                                     l->ffn_post_conv->abs_offset, rd->ink->conv_ffn_post[cache_il],
+                                                     NULL, ffn_r, D, rd->n_tok, 0, 0, inv_sqrt_5), "conv_ffn_bcq");
+            }
+            INK_CHK(p36_ink_ghost_copy(f, sc->cur, (uint64_t)D * sizeof(float)), "ghost_conv_ffn_bcq");
+        }
+    } else if (n_tok >= 2u && n_tok <= 4u && f->n_row == n_tok) {
         p36_gpu_tensor *cs[4] = { NULL, NULL, NULL, NULL };
         for (uint32_t r = 0; r < n_tok; r++) {
-            if (f->row[r].ghost_of < 0) cs[r] = f->row[r].ink->conv_ffn_post[il];
+            if (f->row[r].ghost_of < 0) cs[r] = f->row[r].ink->conv_ffn_post[cache_il];
         }
         INK_CHK(p36_gpu_inkling2_moe_ffn_decode_batch_tensor(
                     sc->cur, sc->moe_mid, sc->moe_down,
@@ -1515,7 +2085,7 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                                                 l->ffn_down_exps->abs_offset, l->ffn_down_exps->type, l->ffn_down_exps->bytes,
                                                 l->ffn_down_exps_scale ? l->ffn_down_exps_scale->abs_offset : 0,
                                                 l->ffn_down_exps_scale != NULL,
-                                                l->ffn_post_conv->abs_offset, f->row[0].ink->conv_ffn_post[il], sc->ffn_inp, inv_sqrt_5,
+                                                l->ffn_post_conv->abs_offset, f->row[0].ink->conv_ffn_post[cache_il], sc->ffn_inp, inv_sqrt_5,
                                                 sc->norm[0], sc->selected, sc->router_w,
                                                 n_tok, D, hp->n_ff_exp, D, hp->n_expert, hp->n_expert_used,
                                                 hp->situ_beta, hp->situ_linear_beta), "moe_ffn");
@@ -1527,7 +2097,7 @@ static bool p36_inkling2_layer_rows(p36_ink_fwd *f, uint32_t il) {
                 p36_gpu_tensor *moe_r = p36_ink_rv(f, sc->moe_out, P36_INK_RV_MOE_OUT, r);
                 p36_gpu_tensor *ffn_r = p36_ink_rv(f, sc->ffn_inp, P36_INK_RV_FFN_INP, r);
                 INK_CHK(p36_gpu_inkling2_conv_tensor(cur_r, moe_r, m->map, m->size,
-                                                     l->ffn_post_conv->abs_offset, rd->ink->conv_ffn_post[il],
+                                                     l->ffn_post_conv->abs_offset, rd->ink->conv_ffn_post[cache_il],
                                                      NULL, ffn_r, D, rd->n_tok, 0, 0, inv_sqrt_5), "conv_ffn");
             }
             INK_CHK(p36_ink_ghost_copy(f, sc->cur, (uint64_t)D * sizeof(float)), "ghost_conv_ffn");
@@ -1585,8 +2155,207 @@ static bool p36_inkling2_stage_rows(p36_ink_fwd *f,
     }
     f->n_core = hp->loop_count > 1 ? (hp->loop_end - hp->loop_start) : 0;
 
-    for (uint32_t il = il_start; il < il_end; il++) {
-        if (!p36_inkling2_layer_rows(f, il)) return false;
+    if (f->harm && il_start == 0u && il_end == hp->n_logical_layer && f->n_row == 1u &&
+        hp->loop_count == 6u && f->n_core == 12u) {
+        p36_ink_harmonic_sidecar *harm = f->harm;
+        p36_inkling2_runtime *ink = f->row[0].ink;
+        const uint32_t pos0 = f->row[0].pos0;
+        const uint32_t core_start = hp->loop_start;   /* 6 */
+        const uint32_t pass1_end  = core_start + 2u * f->n_core; /* 30 */
+        const uint32_t pass2_end  = core_start + 3u * f->n_core; /* 42 */
+        const uint32_t orb2_end   = core_start + 6u * f->n_core; /* 78 */
+        const uint32_t b12_p2_il  = core_start + 2u * f->n_core + 6u; /* 36 (pass 2, ip=12) */
+        const uint32_t b12_p5_il  = core_start + 5u * f->n_core + 6u; /* 72 (pass 5, ip=12) */
+        const uint64_t tok_bytes  = (uint64_t)n_tok * D * sizeof(float);
+
+        /* Prelude (0..5) + Pass 0 (6..17) + Pass 1 (18..29) */
+        for (uint32_t il = 0u; il < pass1_end; il++) {
+            if (!p36_inkling2_layer_rows(f, il)) return false;
+        }
+        if (!p36_gpu_copy_f32_tensor(sc->harm_h_p2, sc->cur, n_tok * D)) return false;
+
+        /* Pass 2 (30..41), capturing raw b12 right before ip=12 (il=36) */
+        for (uint32_t il = pass1_end; il < pass2_end; il++) {
+            if (il == b12_p2_il) {
+                if (!p36_gpu_copy_f32_tensor(sc->harm_b12_orb1, sc->cur, n_tok * D)) return false;
+            }
+            if (!p36_inkling2_layer_rows(f, il)) return false;
+        }
+        if (!p36_gpu_copy_f32_tensor(sc->harm_h_orb1, sc->cur, n_tok * D)) return false;
+
+        /* Decide Orbit-1 halt (T=3) vs Orbit-2 escalation (T=6). */
+        const bool is_decode = (n_tok == 1u && pos0 > 0u);
+        bool run_orbit2 = true;
+        if (harm->mode == P36_INK_HARM_PHASE_LATCH) {
+            if (!is_decode) {
+                ink->harm_in_thinking = p36_ink_harm_scan_phase(
+                    harm, tokens, n_tok, ink->harm_in_thinking, pos0 > 0u);
+                ink->harm_think_steps = 0;
+                ink->harm_ema_s3 = 0.0;
+                ink->harm_latched_orbit2 = false;
+                run_orbit2 = false;
+            } else {
+                float *h2_buf = xmalloc(tok_bytes);
+                float *h3_buf = xmalloc(tok_bytes);
+                bool rok = p36_gpu_tensor_read(sc->harm_h_p2, 0, h2_buf, tok_bytes) &&
+                           p36_gpu_tensor_read(sc->harm_h_orb1, 0, h3_buf, tok_bytes);
+                if (!rok) { free(h2_buf); free(h3_buf); return false; }
+                double num2 = 0.0, den2 = 0.0;
+                for (uint32_t i = 0; i < D; i++) {
+                    double d = (double)h3_buf[i] - (double)h2_buf[i];
+                    num2 += d * d;
+                    den2 += (double)h2_buf[i] * (double)h2_buf[i];
+                }
+                free(h2_buf); free(h3_buf);
+                double s3 = sqrt(num2) / (sqrt(den2) + 1.0e-6);
+
+                if (tokens) {
+                    int tok = tokens[0];
+                    if (tok == harm->think_enter_id) {
+                        ink->harm_in_thinking = true;
+                        ink->harm_think_steps = 0;
+                        ink->harm_ema_s3 = 0.0;
+                        ink->harm_latched_orbit2 = false;
+                    } else if (p36_ink_harm_is_exit_token(harm, tok)) {
+                        ink->harm_in_thinking = false;
+                        ink->harm_think_steps = 0;
+                        ink->harm_ema_s3 = 0.0;
+                        ink->harm_latched_orbit2 = false;
+                    }
+                }
+                if (ink->harm_in_thinking) {
+                    ink->harm_think_steps++;
+                    int64_t step = ink->harm_think_steps;
+                    double ema = (step == 1) ? s3 : ((1.0 - (double)harm->ema_alpha) * ink->harm_ema_s3 + (double)harm->ema_alpha * s3);
+                    ink->harm_ema_s3 = ema;
+                    if (!ink->harm_latched_orbit2 && step >= (int64_t)harm->warmup_tokens) {
+                        if (ema > (double)harm->tau3 ||
+                            (harm->hard_latch_steps > 0 && step >= (int64_t)harm->hard_latch_steps)) {
+                            ink->harm_latched_orbit2 = true;
+                            harm->latched_reqs++;
+                        }
+                    }
+                }
+                run_orbit2 = (ink->harm_in_thinking && ink->harm_latched_orbit2);
+                harm->decode_toks++;
+                harm->s3_sum += s3;
+                if (run_orbit2) harm->orbit2_toks++;
+                else harm->orbit1_toks++;
+            }
+        } else if (harm->mode == P36_INK_HARM_ADAPTIVE) {
+            if (!is_decode && !harm->adapt_prefill) {
+                run_orbit2 = false;
+            } else {
+                float *h2_buf = xmalloc(tok_bytes);
+                float *h3_buf = xmalloc(tok_bytes);
+                bool rok = p36_gpu_tensor_read(sc->harm_h_p2, 0, h2_buf, tok_bytes) &&
+                           p36_gpu_tensor_read(sc->harm_h_orb1, 0, h3_buf, tok_bytes);
+                if (!rok) { free(h2_buf); free(h3_buf); return false; }
+                bool any_act = false;
+                double s3_last = 0.0;
+                for (uint32_t t = 0; t < n_tok; t++) {
+                    double num2 = 0.0, den2 = 0.0;
+                    const float *a = h3_buf + (size_t)t * D;
+                    const float *b = h2_buf + (size_t)t * D;
+                    for (uint32_t i = 0; i < D; i++) {
+                        double d = (double)a[i] - (double)b[i];
+                        num2 += d * d;
+                        den2 += (double)b[i] * (double)b[i];
+                    }
+                    s3_last = sqrt(num2) / (sqrt(den2) + 1.0e-6);
+                    if (s3_last > (double)harm->tau3) any_act = true;
+                }
+                free(h2_buf); free(h3_buf);
+                run_orbit2 = any_act;
+                if (is_decode) {
+                    harm->decode_toks++;
+                    harm->s3_sum += s3_last;
+                    if (run_orbit2) harm->orbit2_toks++;
+                    else harm->orbit1_toks++;
+                }
+            }
+        } else if (is_decode) {
+            harm->decode_toks++;
+            harm->orbit2_toks++;
+        }
+
+        if (!run_orbit2) {
+            /* Fixed-Point Continuation Law: mirror Pass-2 KV & causal-shift ShortConv states into Passes 3, 4, 5. */
+            if (!harm->share_cache) {
+                const uint32_t KV = hp->n_head_kv * hp->n_head_dim;
+                const uint32_t wph = (uint32_t)(p36_ink_kv_row_bytes() / (hp->n_head_kv * 4u));
+                const uint32_t shift = (n_tok >= 3u) ? 3u : n_tok;
+                for (uint32_t p_dst = 3u; p_dst < 6u; p_dst++) {
+                    for (uint32_t off = 0u; off < f->n_core; off++) {
+                        const uint32_t ip = core_start + off;
+                        const uint32_t src_il = core_start + 2u * f->n_core + off;
+                        const uint32_t dst_il = core_start + p_dst * f->n_core + off;
+                        const bool swa = hp->is_swa[ip];
+                        const uint32_t kv_cap = swa ? ink->swa_kv_cap : ink->full_kv_cap;
+                        if (!p36_gpu_inkling2_harmonic_copy_kv_tensor(
+                                ink->kv_k[src_il], ink->kv_v[src_il],
+                                ink->kv_k[dst_il], ink->kv_v[dst_il],
+                                hp->n_head_kv, n_tok, pos0, kv_cap, swa ? 1u : 0u, wph) ||
+                            !p36_gpu_inkling2_harmonic_shift_conv_tensor(ink->conv_k[src_il], ink->conv_k[dst_il], KV, shift) ||
+                            !p36_gpu_inkling2_harmonic_shift_conv_tensor(ink->conv_v[src_il], ink->conv_v[dst_il], KV, shift) ||
+                            !p36_gpu_inkling2_harmonic_shift_conv_tensor(ink->conv_attn_post[src_il], ink->conv_attn_post[dst_il], D, shift) ||
+                            !p36_gpu_inkling2_harmonic_shift_conv_tensor(ink->conv_ffn_post[src_il], ink->conv_ffn_post[dst_il], D, shift)) {
+                            fprintf(stderr, "p36: inkling2 harmonic twin-copy failed (p=%u off=%u)\n", p_dst, off);
+                            return false;
+                        }
+                    }
+                }
+            }
+        } else {
+            /* Orbit 2: Passes 3, 4, 5 (42..77), capturing raw b12 right before pass 5 ip=12 (il=72) */
+            for (uint32_t il = pass2_end; il < orb2_end; il++) {
+                if (il == b12_p5_il) {
+                    if (!p36_gpu_copy_f32_tensor(sc->harm_b12_orb2, sc->cur, n_tok * D)) return false;
+                }
+                if (!p36_inkling2_layer_rows(f, il)) return false;
+            }
+            if (harm->has_weights) {
+                float *h1_buf = xmalloc(tok_bytes);
+                float *b1_buf = xmalloc(tok_bytes);
+                float *h2_buf = xmalloc(tok_bytes);
+                float *b2_buf = xmalloc(tok_bytes);
+                float *ho_buf = xmalloc(tok_bytes);
+                float *bo_buf = xmalloc(tok_bytes);
+                bool ok = p36_gpu_copy_f32_tensor(sc->harm_h_p2, sc->cur, n_tok * D) &&
+                          p36_gpu_tensor_read(sc->harm_h_orb1,   0, h1_buf, tok_bytes) &&
+                          p36_gpu_tensor_read(sc->harm_b12_orb1, 0, b1_buf, tok_bytes) &&
+                          p36_gpu_tensor_read(sc->harm_h_p2,     0, h2_buf, tok_bytes) &&
+                          p36_gpu_tensor_read(sc->harm_b12_orb2, 0, b2_buf, tok_bytes);
+                if (ok) {
+                    for (uint32_t t = 0; t < n_tok; t++) {
+                        const size_t off = (size_t)t * D;
+                        p36_ink_harm_mix_token(harm, h1_buf + off, b1_buf + off,
+                                               h2_buf + off, b2_buf + off,
+                                               ho_buf + off, bo_buf + off);
+                    }
+                    const uint64_t blk2_off = 2ull * (uint64_t)state_stride * sizeof(float);
+                    ok = p36_gpu_tensor_write(sc->harm_h_orb1,   0, ho_buf, tok_bytes) &&
+                         p36_gpu_tensor_write(sc->harm_b12_orb1, 0, bo_buf, tok_bytes) &&
+                         p36_gpu_tensor_copy(sc->cur, 0, sc->harm_h_orb1, 0, tok_bytes) &&
+                         p36_gpu_tensor_copy(sc->blocks_normed, blk2_off, sc->harm_b12_orb1, 0, tok_bytes);
+                }
+                free(h1_buf); free(b1_buf); free(h2_buf); free(b2_buf);
+                free(ho_buf); free(bo_buf);
+                if (!ok) {
+                    fprintf(stderr, "p36: inkling2 harmonic mix_orbit2 failed\n");
+                    return false;
+                }
+            }
+        }
+
+        /* Coda (78..83) */
+        for (uint32_t il = orb2_end; il < il_end; il++) {
+            if (!p36_inkling2_layer_rows(f, il)) return false;
+        }
+    } else {
+        for (uint32_t il = il_start; il < il_end; il++) {
+            if (!p36_inkling2_layer_rows(f, il)) return false;
+        }
     }
 
     /* Final fused depth-residual mix + output_norm (+ Q8_K on decode!) */
@@ -1705,6 +2474,7 @@ static bool p36_forward_tokens_inkling2_vulkan(p36_session *s,
     p36_ink_fwd f = {
         .m = m, .hp = hp, .w = w, .sc = sc,
         .row = &row, .n_row = 1u, .n_tok = n_tok, .rv = NULL,
+        .harm = (p36_ink_harmonic_sidecar *)e->ink_harmonic,
     };
     f.pool = e->pool;
     return p36_inkling2_forward_rows(&f, tokens, embeddings, stage, logits_out, logits_all_rows);
@@ -1801,6 +2571,7 @@ static bool p36_inkling2_sessions_batch_supported(p36_decode_item *items, int co
     const char *en = getenv("P36_INK_SESSION_BATCH");
     if (en && en[0] && !strcmp(en, "0")) return false;
     if (!items || !e || count < 2 || count > (int)P36_INK_BATCH_MAX) return false;
+    if (e->ink_harmonic) return false;
     const p36_inkling2_hparams *hp = (const p36_inkling2_hparams *)e->ink_hparams;
     if (!hp || !e->ink_weights || hp->n_vocab_unpadded != (uint32_t)P36_N_VOCAB) return false;
     for (int i = 0; i < count; i++) {

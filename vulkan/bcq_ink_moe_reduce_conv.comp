@@ -1,0 +1,41 @@
+#version 460
+/* Fused M=1 decode MoE slot-reduce + Inkling-2 post-MLP causal ShortConv (l_cache=4) + residual add.
+ * Eliminates 48 separate bcq_moe_reduce + 48 inkling2_conv dispatches & barriers per token!
+ * Input:  dtmp[top_k, N], conv_w[N] vec4, conv_state[3, N], res[N] (ffn_inp)
+ * Output: out_buf[N] (cur), updated conv_state[3, N]. */
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer Dtmp   { float dtmp[]; };
+layout(set = 0, binding = 1) readonly buffer Weight { vec4  w[]; };
+layout(set = 0, binding = 2) buffer State           { float state[]; };
+layout(set = 0, binding = 3) readonly buffer Res    { float res[]; };
+layout(set = 0, binding = 4) writeonly buffer Out   { float out_buf[]; };
+
+layout(push_constant) uniform PC {
+    uint N;
+    uint top_k;
+    float inv_scale;
+    uint _pad;
+} pc;
+
+void main(void) {
+    const uint c = gl_GlobalInvocationID.x;
+    if (c >= pc.N) return;
+
+    const uint N = pc.N;
+    float x3 = 0.0;
+    for (uint s = 0u; s < pc.top_k; s++) {
+        x3 += dtmp[s * N + c];
+    }
+
+    const float s0 = state[c];
+    const float s1 = state[N + c];
+    const float s2 = state[2u * N + c];
+    const vec4 kw = w[c];
+    const float acc = s0 * kw.x + s1 * kw.y + s2 * kw.z + x3 * kw.w;
+    out_buf[c] = (x3 + acc) * pc.inv_scale + res[c];
+
+    state[c]         = s1;
+    state[N + c]     = s2;
+    state[2u * N + c] = x3;
+}

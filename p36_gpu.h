@@ -1186,6 +1186,24 @@ int p36_gpu_inkling2_conv_kv_store_tensor(
         float                 inv_scale,
         float                 qk_clip);
 
+int p36_gpu_inkling2_harmonic_copy_kv_tensor(
+        const p36_gpu_tensor *src_k,
+        const p36_gpu_tensor *src_v,
+        p36_gpu_tensor       *dst_k,
+        p36_gpu_tensor       *dst_v,
+        uint32_t              n_head_kv,
+        uint32_t              n_tok,
+        uint32_t              pos0,
+        uint32_t              kv_cap,
+        uint32_t              is_swa,
+        uint32_t              words_per_head);
+
+int p36_gpu_inkling2_harmonic_shift_conv_tensor(
+        const p36_gpu_tensor *src,
+        p36_gpu_tensor       *dst,
+        uint32_t              channels,
+        uint32_t              shift);
+
 int p36_gpu_inkling2_control_prep_down_batch_tensor(
         p36_gpu_tensor       *h_out,
         const void           *model_map,
@@ -1762,6 +1780,13 @@ int p36_gpu_bcq_moe_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *x,
                            const p36_gpu_tensor *topk_ids, const p36_gpu_tensor *topk_wts,
                            const p36_gpu_tensor *shared_out, const p36_gpu_tensor *shared_scalar,
                            uint32_t layer, uint32_t top_k, uint32_t M);
+int p36_gpu_bcq_ink_moe_ffn(p36_gpu_tensor *out, const p36_gpu_tensor *x,
+                            const p36_gpu_tensor *topk_ids, const p36_gpu_tensor *topk_wts,
+                            uint32_t layer, uint32_t M, uint32_t top_k,
+                            float situ_beta, float situ_linear_beta,
+                            const void *conv_map, uint64_t conv_map_size,
+                            uint64_t conv_w_offset, p36_gpu_tensor *conv_state,
+                            const p36_gpu_tensor *conv_res, float conv_inv_scale);
 int p36_gpu_bcq_set_moe_signs(uint32_t layer, const uint32_t *words, uint32_t n_words);
 int p36_gpu_bcq_register_flashhead(int32_t lm_dense_id, const uint32_t *perm, uint32_t V,
                                    const void *centroids_f16, uint32_t C, uint32_t K);

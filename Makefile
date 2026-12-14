@@ -351,6 +351,8 @@ VULKAN_SHADERS := \
 	vulkan/inkling2_conv_kv_store.spv \
 	vulkan/inkling2_conv_kv_store_q8.spv \
 	vulkan/inkling2_conv_kv_store_q4.spv \
+	vulkan/inkling2_harmonic_copy_kv.spv \
+	vulkan/inkling2_harmonic_shift_conv.spv \
 	vulkan/inkling2_clip_norm.spv \
 	vulkan/inkling2_clip_norm_batch.spv \
 	vulkan/inkling2_moe_down_reduce_conv_batch.spv \
@@ -439,6 +441,8 @@ VULKAN_SHADERS := \
 	vulkan/bcq_dense_q6r_m8.spv \
 	vulkan/bcq_dense_q6r_m16.spv \
 	vulkan/bcq_dense_q6r_mm.spv \
+	vulkan/bcq_dense_q6r_f32.spv \
+	vulkan/bcq_dense_q6r_f32_w64.spv \
 	vulkan/bcq_dense_q8r.spv \
 	vulkan/bcq_dense_q8r_f32.spv \
 	vulkan/bcq_dense_q8r_f32_w64.spv \
@@ -474,6 +478,12 @@ VULKAN_SHADERS := \
 	vulkan/bcq_moe_down.spv \
 	vulkan/bcq_moe_down_tail.spv \
 	vulkan/bcq_moe_down_slot.spv \
+	vulkan/bcq_ink_moe_gate_up.spv \
+	vulkan/bcq_ink_moe_down.spv \
+	vulkan/bcq_ink_moe_down_slot.spv \
+	vulkan/bcq_ink_moe_gate_up_grp.spv \
+	vulkan/bcq_ink_moe_down_grp.spv \
+	vulkan/bcq_ink_moe_reduce_conv.spv \
 	vulkan/bcq_moe_tiles.spv \
 	vulkan/bcq_moe_gate_up_grp.spv \
 	vulkan/bcq_moe_down_grp.spv \
@@ -527,6 +537,12 @@ vulkan/bcq_dense_q6r_m16.spv: vulkan/bcq_dense.comp
 
 vulkan/bcq_dense_q6r_mm.spv: vulkan/bcq_dense_q6r_mm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
+
+vulkan/bcq_dense_q6r_f32.spv: vulkan/bcq_dense_q6r_f32.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DWG_SIZE=256 -o $@ $<
+
+vulkan/bcq_dense_q6r_f32_w64.spv: vulkan/bcq_dense_q6r_f32.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DWG_SIZE=64 -o $@ $<
 
 vulkan/bcq_dense_q8r_mm.spv: vulkan/bcq_dense_q8r_mm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
@@ -632,6 +648,24 @@ vulkan/bcq_moe_down_tail.spv: vulkan/bcq_moe_down.comp
 
 vulkan/bcq_moe_down_slot.spv: vulkan/bcq_moe_down.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DSLOT_SPLIT -o $@ $<
+
+vulkan/bcq_ink_moe_gate_up.spv: vulkan/bcq_ink_moe_gate_up.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
+
+vulkan/bcq_ink_moe_down.spv: vulkan/bcq_ink_moe_down.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
+
+vulkan/bcq_ink_moe_down_slot.spv: vulkan/bcq_ink_moe_down.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DSLOT_SPLIT -o $@ $<
+
+vulkan/bcq_ink_moe_gate_up_grp.spv: vulkan/bcq_ink_moe_gate_up_grp.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
+
+vulkan/bcq_ink_moe_down_grp.spv: vulkan/bcq_ink_moe_down_grp.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
+
+vulkan/bcq_ink_moe_reduce_conv.spv: vulkan/bcq_ink_moe_reduce_conv.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/bcq_moe_tiles.spv: vulkan/bcq_moe_tiles.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
@@ -820,6 +854,12 @@ vulkan/inkling2_conv_kv_store_q8.spv: vulkan/inkling2_conv_kv_store.comp
 
 vulkan/inkling2_conv_kv_store_q4.spv: vulkan/inkling2_conv_kv_store.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DKV_Q4 -o $@ $<
+
+vulkan/inkling2_harmonic_copy_kv.spv: vulkan/inkling2_harmonic_copy_kv.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
+
+vulkan/inkling2_harmonic_shift_conv.spv: vulkan/inkling2_harmonic_shift_conv.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
 
 vulkan/inkling2_clip_norm.spv: vulkan/inkling2_clip_norm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<

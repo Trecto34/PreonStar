@@ -859,6 +859,7 @@ struct p36_engine {
     float clover_coreset_top_p;
     void *ink_hparams;
     void *ink_weights;
+    void *ink_harmonic; /* p36_ink_harmonic_sidecar, Adaptive-Harmonic Orbit-2 sidecar (NULL when off) */
     void *ink_batch;   /* p36_ink_batch_state, batched decode scratch */
     bool warm_weights;
     uint32_t stage_il_start;

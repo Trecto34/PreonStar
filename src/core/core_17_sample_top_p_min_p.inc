@@ -1215,7 +1215,7 @@ int p36_engine_open(p36_engine **out, const p36_engine_options *opt) {
         return 1;
     }
     if (e->variant == P36_VARIANT_INKLING2_LOOP) {
-        if (!p36_inkling2_init_engine(e)) {
+        if (!p36_inkling2_init_engine(e) || !p36_inkling2_harmonic_init(e, opt)) {
             p36_engine_close(e);
             return 1;
         }
@@ -1408,6 +1408,7 @@ void p36_engine_close(p36_engine *e) {
     free(e->chat_template);
     free(e->ink_hparams);
     free(e->ink_weights);
+    p36_inkling2_harmonic_free(e);
     p36_ssd_memory_lock_release(&e->simulated_memory);
     free(e);
 }

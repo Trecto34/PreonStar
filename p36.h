@@ -138,6 +138,14 @@ typedef struct {
     int qpool_mtp;                /* --qpool-mtp on|off: 0 = not given (acts as off), 1 = off, 2 = on: a request without "mtp" runs MTP */
     int qpool_mtp_fill;           /* --qpool-mtp-fill request|always: 0 = not given (acts as request), 1 = request: fill the MTP KV only for MTP-on requests, 2 = always: fill every row */
     bool qpool_parity;            /* --parity: FP32 hop only, logits rows readable from the last stage */
+    /* Adaptive-Harmonic-Inkling-2-Mini (Period-3 T in {3, 6} Orbit-2 sidecar). */
+    const char *harmonic_sidecar; /* --harmonic-sidecar <file|dir> (or INKLING2_HARMONIC_SIDECAR) */
+    const char *harmonic_mode;    /* --harmonic-mode stock_t3|naive_t6|fixed_t6|adaptive|adaptive_fast|adaptive_bal|phase_latch */
+    float harmonic_tau3;          /* <= 0 = auto from manifest / preset */
+    int harmonic_warmup;          /* <= 0 = auto (768) */
+    float harmonic_ema_alpha;     /* <= 0 = auto (0.08) */
+    int harmonic_hard_latch;      /* 0 = auto (2048), < 0 = disabled, > 0 = explicit steps */
+    bool harmonic_share_cache;    /* --harmonic-share-cache: share 24-layer KV/conv across passes */
 } p36_engine_options;
 
 typedef struct {
