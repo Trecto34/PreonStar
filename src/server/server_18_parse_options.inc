@@ -6388,7 +6388,151 @@ static void test_qwen4_official_prompt(void) {
     chat_msgs_free(&msgs);
 }
 
+static void test_response_language(void) {
+    const char *codes[] = {"ar", "de", "el", "en", "es", "fr", "hi", "it", "ja",
+                           "ko", "pt", "ru", "uk", "vi", "zh", NULL};
+    const char *native[] = {"سلام", "Straße", "φως", "Hello", "año", "été", "भारत", "città", "東京です",
+                            "한글", "ação", "дом", "Київ", "đó", "汉字"};
+    const char *other[] = {"ส", "ປ", "ក", "က", "ש", "ক", "த", "Ա", "ა", "�", NULL};
+    for (int i = 0; codes[i]; i++) {
+        char name[8];
+        snprintf(name, sizeof(name), "\"%s\"", codes[i]);
+        const char *value = name;
+        request selected = {0};
+        TEST_ASSERT(parse_response_language(&value, &selected) && selected.response_language);
+        const struct reply_language *lang = selected.response_language;
+        TEST_ASSERT(!lang->reminder || (lang->code_hint && *lang->code_hint));
+        TEST_ASSERT(!reply_script_mismatch(lang, native[i], strlen(native[i])));
+        TEST_ASSERT(!reply_script_mismatch(lang, "฿120 € ١٢ 30°C API 🙂", strlen("฿120 € ١٢ 30°C API 🙂")));
+        for (int j = 0; other[j]; j++) {
+            const char *str = other[j];
+            size_t len = strlen(str);
+            for (size_t k = 0; k < len; k++)
+                TEST_ASSERT(reply_candidate_mismatch(lang, str, k, str + k, len - k));
+        }
+    }
+    int ids[3];
+    TEST_ASSERT(reply_reject_once(ids, 0, 3, 11));
+    TEST_ASSERT(!reply_reject_once(ids, 1, 3, 11));
+    TEST_ASSERT(reply_reject_once(ids, 1, 3, 23));
+    TEST_ASSERT(!reply_reject_once(ids, 2, 3, 11));
+    TEST_ASSERT(reply_reject_once(ids, 2, 3, 37));
+    TEST_ASSERT(!reply_reject_once(ids, 3, 3, 47));
+    TEST_ASSERT(ids[0] == 11 && ids[1] == 23 && ids[2] == 37);
+    request r = {0};
+    const char *p = "\"JA\"";
+    TEST_ASSERT(parse_response_language(&p, &r) && r.response_language);
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "東京です", strlen("東京です")));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "A한", strlen("A한")));
+    p = "\"ko\"";
+    TEST_ASSERT(parse_response_language(&p, &r));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "加速화", strlen("加速화")));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "かな", strlen("かな")));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "한글 API 2× 🙂", strlen("한글 API 2× 🙂")));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "漢", 2));
+    const char *mixed[] = {"ส", "ປ", "ក", "က", "đ", "ệ", "�", NULL};
+    const char *keep[] = {"한", "฿", "€", "🙂", NULL};
+    for (int group = 0; group < 2; group++) {
+        const char **cases = group ? keep : mixed;
+        for (int j = 0; cases[j]; j++) {
+            const char *str = cases[j];
+            size_t len = strlen(str);
+            for (size_t k = 0; k < len; k++) {
+                TEST_ASSERT(reply_candidate_mismatch(r.response_language, str, k, str + k, len - k) == !group);
+            }
+        }
+    }
+    TEST_ASSERT(!reply_candidate_mismatch(r.response_language, "ส", 1, "ส" + 1, 1));
+    TEST_ASSERT(reply_candidate_mismatch(r.response_language, "ส", 2, "X", 1));
+    TEST_ASSERT(!reply_candidate_mismatch(r.response_language, "฿", 2, "฿" + 2, 1));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, " blue", 5));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "Good", 4));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " https", 6));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "http", 4));
+    TEST_ASSERT(reply_code_state(false, "```python", 9));
+    TEST_ASSERT(!reply_code_state(true, "```", 3));
+    TEST_ASSERT(!reply_code_state(false, "`name`", 6));
+    TEST_ASSERT(!reply_code_spans(NULL) && !reply_code_spans("a ` b"));
+    TEST_ASSERT(!reply_code_spans("```python\nprint(1)"));
+    TEST_ASSERT(reply_code_spans("```python\nprint('`')\n```"));
+    TEST_ASSERT(reply_code_spans("copy `สวัสดี`") == 1);
+    TEST_ASSERT(reply_code_spans("compare `one` and `two`") == 2);
+    TEST_ASSERT(reply_code_spans("```a ` b``` and `open") == 1);
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " API", 4));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " GitHub", 7));
+    chat_msgs msgs = {0};
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("user"), .content = xstrdup("Hello")});
+    r.json_mode = true;
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(msgs.len == 1);
+    r.json_mode = false;
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(msgs.len == 2 && role_is_system(msgs.v[0].role));
+    TEST_ASSERT(strstr(msgs.v[0].content, "자연스러운 한국어") && !strcmp(msgs.v[1].content, "Hello"));
+    chat_msgs_free(&msgs);
+    msgs = (chat_msgs){0};
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("system"), .content = xstrdup("Be brief.")});
+    p = "\"fr\"";
+    TEST_ASSERT(parse_response_language(&p, &r));
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(msgs.len == 1 && !strncmp(msgs.v[0].content, "Be brief.\n\n", 11));
+    TEST_ASSERT(strstr(msgs.v[0].content, "français naturel"));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "été", strlen("été")));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "Ж", strlen("Ж")));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " bleu", 5));
+    for (int i = 0; i < 3; i++) {
+        const char *roles[] = {"user", "tool", "assistant"};
+        chat_msgs history = {0};
+        chat_msgs_push(&history, (chat_msg){.role = xstrdup(roles[i]), .content = xstrdup("source")});
+        r.json_mode = true;
+        apply_response_language(&history, &r);
+        TEST_ASSERT(history.len == 1);
+        r.json_mode = false;
+        apply_response_language(&history, &r);
+        TEST_ASSERT(history.len == (i == 2 ? 2 : 3));
+        TEST_ASSERT(!strcmp(history.v[1].content, "source"));
+        if (i != 2) {
+            TEST_ASSERT(role_is_system(history.v[2].role));
+            TEST_ASSERT(strstr(history.v[2].content, "français"));
+            TEST_ASSERT((strstr(history.v[2].content, "Traduis") != NULL) == (i == 1));
+            TEST_ASSERT((strstr(history.v[2].content, "Omit") != NULL) == (i == 0));
+        }
+        chat_msgs_free(&history);
+    }
+    chat_msgs comparison = {0};
+    chat_msgs_push(&comparison, (chat_msg){.role = xstrdup("user"), .content = xstrdup("`x` or `y`")});
+    apply_response_language(&comparison, &r);
+    TEST_ASSERT(comparison.len == 3 && strstr(comparison.v[2].content, "output format"));
+    TEST_ASSERT(strstr(comparison.v[2].content, "français") && !strstr(comparison.v[2].content, "Conserve"));
+    chat_msgs_free(&comparison);
+    for (int tool = 0; tool < 2; tool++) {
+        chat_msgs sample = {0};
+        chat_msgs_push(&sample, (chat_msg){.role = xstrdup(tool ? "tool" : "user"),
+                                          .content = xstrdup("copy `สวัสดี`")});
+        apply_response_language(&sample, &r);
+        TEST_ASSERT(sample.len == 3 && !strcmp(sample.v[1].content, "copy `สวัสดี`"));
+        const char *hint = sample.v[2].content;
+        TEST_ASSERT((strstr(hint, "Conserve le code") != NULL) == !tool);
+        TEST_ASSERT((strstr(hint, "Traduis") != NULL) == tool);
+        TEST_ASSERT(!strstr(hint, "Omit") && !strstr(hint, "สวัสดี"));
+        chat_msgs_free(&sample);
+    }
+    p = "\"auto\"";
+    TEST_ASSERT(parse_response_language(&p, &r) && !r.response_language);
+    size_t before = strlen(msgs.v[0].content);
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(strlen(msgs.v[0].content) == before);
+    chat_msgs_free(&msgs);
+    p = "null";
+    TEST_ASSERT(parse_response_language(&p, &r) && !r.response_language);
+    p = "\"unknown\"";
+    TEST_ASSERT(!parse_response_language(&p, &r));
+    p = "123";
+    TEST_ASSERT(!parse_response_language(&p, &r));
+}
+
 static void p36_server_unit_tests_run(void) {
+    test_response_language();
     test_response_format_parse();
     test_qwen4_official_prompt();
     test_inkling2_prompt_and_tool_round();

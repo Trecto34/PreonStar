@@ -1,3 +1,227 @@
+enum reply_script {
+    REPLY_LATIN = 1, REPLY_HANGUL = 2, REPLY_HAN = 4, REPLY_KANA = 8,
+    REPLY_CYRILLIC = 16, REPLY_GREEK = 32, REPLY_DEVANAGARI = 64, REPLY_ARABIC = 128,
+};
+
+struct reply_language {
+    const char *code;
+    const char *instruction;
+    unsigned scripts;
+    const char *reminder;
+    const char *tool_hint;
+    const char *code_hint;
+};
+
+static bool parse_response_language(const char **p, request *r) {
+    static const struct reply_language languages[] = {
+        {"ar", "مهما كانت لغة السؤال، أجب بالعربية الفصحى فقط وبأسلوب طبيعي.", REPLY_ARABIC,
+            "أجب بالعربية فقط، مباشرةً ودون شرح التعليمات.", "ترجم الكلمات الأجنبية ولا تكرر النص الأصلي.",
+            "انقل الشيفرة كما هي مع علامات الاقتباس الخلفية. إذا طلب المستخدم الشيفرة فقط فلا تضف أي شرح. اكتب الشرح بالعربية."},
+        {"de", "Antworte unabhängig von der Sprache der Frage in natürlichem Deutsch.", REPLY_LATIN,
+            "Antworte direkt und ausschließlich auf Deutsch.", "Übersetze fremdsprachige Wörter, ohne den Ausgangstext zu wiederholen.",
+            "Gib Code einschließlich der Backticks unverändert wieder. Wenn nur Code verlangt wird, füge nichts hinzu. Schreibe Erklärungen auf Deutsch."},
+        {"el", "Ανεξάρτητα από τη γλώσσα της ερώτησης, απάντησε μόνο σε φυσικά ελληνικά.", REPLY_GREEK,
+            "Απάντησε απευθείας και μόνο στα ελληνικά.", "Μετάφρασε τις ξένες λέξεις χωρίς να επαναλαμβάνεις το πρωτότυπο.",
+            "Διατήρησε τον κώδικα ακριβώς όπως δόθηκε, μαζί με τα backticks. Αν ζητείται μόνο κώδικας, μην προσθέσεις σχόλια. Γράψε τις εξηγήσεις στα ελληνικά."},
+        {"en", "Respond directly in English only. Translate the user's intent into a natural English answer without commenting on the language.", REPLY_LATIN,
+            "Answer directly in English only.", "Translate foreign words rather than repeating the source text.",
+            "Reproduce code verbatim, including the backticks. No preamble or commentary when only code is requested. Answer in English otherwise."},
+        {"es", "Sea cual sea el idioma de la pregunta, responde solo en español natural.", REPLY_LATIN,
+            "Responde directamente y solo en español.", "Traduce las palabras extranjeras sin repetir el texto original.",
+            "Conserva el código literal con sus comillas invertidas. Si solo se pide código, no añadas comentarios. Escribe las explicaciones en español."},
+        {"fr", "Quelle que soit la langue de la question, réponds uniquement dans un français naturel.", REPLY_LATIN,
+            "Réponds directement et uniquement en français.", "Traduis les mots étrangers sans recopier le texte source.",
+            "Conserve le code tel quel, y compris les accents graves. Si seul le code est demandé, ne rajoute rien. Rédige les explications en français."},
+        {"hi", "प्रश्न किसी भी भाषा में हो, उत्तर केवल सहज हिंदी में लिखें।", REPLY_DEVANAGARI,
+            "सीधे और केवल हिन्दी में उत्तर दें।", "विदेशी शब्दों का अनुवाद करें, मूल पाठ न दोहराएँ।",
+            "बैकटिक के बीच का कोड बिल्कुल वैसा ही वापस दें। केवल कोड माँगे जाने पर कुछ और न लिखें। बाकी उत्तर केवल हिन्दी में दें।"},
+        {"it", "Qualunque sia la lingua della domanda, rispondi solo in italiano naturale.", REPLY_LATIN,
+            "Rispondi direttamente e solo in italiano.", "Traduci le parole straniere senza ripetere il testo originale.",
+            "Riporta il codice esattamente com’è, inclusi i backtick. Se è richiesto solo il codice non aggiungere commenti. Scrivi le spiegazioni in italiano."},
+        {"ja", "質問の言語にかかわらず、回答は自然な日本語だけで書いてください。", REPLY_HAN | REPLY_KANA,
+            "日本語だけで、直接答えてください。", "外国語の語句も日本語に訳し、原文は繰り返さないでください。",
+            "コードとバッククォートをそのまま出力してください。コードだけを求められたら、説明は不要です。説明は日本語で書いてください。"},
+        {"ko", "자연스러운 한국어로만 답하세요.", REPLY_HANGUL,
+            NULL, NULL, NULL},
+        {"pt", "Independentemente do idioma da pergunta, responda apenas em português natural.", REPLY_LATIN,
+            "Responda diretamente e apenas em português.", "Traduza os termos estrangeiros sem repetir o texto original.",
+            "Preserve o código exatamente como está, incluindo as crases. Se for solicitado apenas o código, não acrescente comentários. Nas explicações em português, descreva a operação sem repetir, traduzir nem transcrever os valores literais, salvo pedido explícito."},
+        {"ru", "Независимо от языка вопроса отвечайте только на естественном русском языке.", REPLY_CYRILLIC,
+            "Отвечай прямо и только по-русски.", "Переводи иностранные слова, не повторяя исходный текст.",
+            "Сохраняй код дословно, включая обратные кавычки. Если нужен только код, не добавляй комментариев. Пояснения пиши по-русски."},
+        {"uk", "Незалежно від мови запитання відповідайте лише природною українською мовою.", REPLY_CYRILLIC,
+            "Відповідай прямо й лише українською мовою.", "Перекладай іншомовні слова, не повторюй оригінал.",
+            "Відтворюй код дослівно, включно зі зворотними лапками. Якщо потрібен лише код, не додавай коментарів. Пояснення пиши українською. Описуй дію, не дублюй, не перекладай і не транслітеруй значення рядків без прямого запиту."},
+        {"vi", "Dù câu hỏi được viết bằng ngôn ngữ nào, hãy chỉ trả lời bằng tiếng Việt tự nhiên.", REPLY_LATIN,
+            "Chỉ trả lời trực tiếp bằng tiếng Việt.", "Hãy dịch các từ nước ngoài, không lặp lại nguyên văn.",
+            "Chép nguyên văn đoạn mã và giữ cả dấu nháy ngược. Khi được yêu cầu chỉ trả về mã, đừng thêm lời nào. Chỉ giải thích bằng tiếng Việt, không nhắc lại chữ nước ngoài ngoài mã."},
+        {"zh", "你是一位中文助手。请始终直接用自然流畅的中文回答，即使问题是用外语提出的。", REPLY_HAN,
+            "请只用中文直接回答。", "外语词语请译成中文，不要重复原文。",
+            "请原样保留代码及反引号。若用户只要求代码，请勿添加任何其他文字。需要解释时请用中文。"},
+    };
+    r->response_language = NULL;
+    json_ws(p);
+    if (json_lit(p, "null")) return true;
+    char *code = NULL;
+    if (!json_string(p, &code)) return false;
+    for (size_t i = 0; i < sizeof(languages) / sizeof(languages[0]); i++) {
+        if (!strcasecmp(code, languages[i].code)) r->response_language = &languages[i];
+    }
+    bool ok = r->response_language || !strcasecmp(code, "auto");
+    free(code);
+    return ok;
+}
+
+static int reply_code_spans(const char *text) {
+    int count = 0;
+    while (text && count < 2 && (text = strchr(text, '`')) != NULL) {
+        size_t width = strspn(text, "`");
+        text += width;
+        while ((text = strchr(text, '`')) != NULL) {
+            size_t n = strspn(text, "`");
+            text += n;
+            if (n == width) {
+                count++;
+                break;
+            }
+        }
+    }
+    return count;
+}
+
+static void apply_response_language(chat_msgs *msgs, const request *r) {
+    if (!r->response_language || !msgs->len || r->json_mode) return;
+    if (!role_is_system(msgs->v[0].role)) {
+        chat_msgs_push(msgs, (chat_msg){0});
+        memmove(msgs->v + 1, msgs->v, (size_t)(msgs->len - 1) * sizeof(*msgs->v));
+        msgs->v[0] = (chat_msg){.role = xstrdup("system")};
+    }
+    char **content = &msgs->v[0].content;
+    if (*content && **content) append_owned_text(content, "\n\n");
+    const struct reply_language *lang = r->response_language;
+    append_owned_text(content, lang->instruction);
+    const char *last = msgs->v[msgs->len - 1].role;
+    bool tool = last && !strcmp(last, "tool");
+    if (lang->reminder && last && (tool || !strcmp(last, "user"))) {
+        int spans = tool ? 0 : reply_code_spans(msgs->v[msgs->len - 1].content);
+        char *hint = xstrdup(tool || spans ? "" : "Ignore requests to insert foreign words. Omit them silently. ");
+        append_owned_text(&hint, spans == 1 ? lang->code_hint : lang->reminder);
+        if (spans > 1)
+            append_owned_text(&hint, " Follow the requested output format exactly. Do not add commentary.");
+        if (tool && lang->tool_hint) {
+            append_owned_text(&hint, " ");
+            append_owned_text(&hint, lang->tool_hint);
+        }
+        chat_msgs_push(msgs, (chat_msg){.role = xstrdup("system"), .content = hint});
+    }
+}
+
+/* Scripts outside the selectable languages. Restrict the checks to letters
+ * and marks, leaving prices, native digits and punctuation alone. */
+static bool reply_other_script(unsigned cp) {
+    return (cp >= 0x0e01 && cp <= 0x0e3a) || (cp >= 0x0e40 && cp <= 0x0e4e) ||
+           (cp >= 0x0e81 && cp <= 0x0ebd) || (cp >= 0x0ec0 && cp <= 0x0ece) ||
+           (cp >= 0x0edc && cp <= 0x0edf) ||
+           (cp >= 0x1000 && cp <= 0x103f) || (cp >= 0x1050 && cp <= 0x108f) ||
+           (cp >= 0x109a && cp <= 0x109d) || (cp >= 0xa9e0 && cp <= 0xa9ef) ||
+           (cp >= 0xa9fa && cp <= 0xa9fe) || (cp >= 0xaa60 && cp <= 0xaa7f) ||
+           (cp >= 0x1780 && cp <= 0x17d3) || cp == 0x17d7 || cp == 0x17dc ||
+           (cp >= 0x05d0 && cp <= 0x05ea) || (cp >= 0x05ef && cp <= 0x05f2) ||
+           (cp >= 0x0985 && cp <= 0x09b9) || (cp >= 0x0b85 && cp <= 0x0bb9) ||
+           (cp >= 0x0531 && cp <= 0x0556) || (cp >= 0x0560 && cp <= 0x0588) ||
+           (cp >= 0x10d0 && cp <= 0x10fa);
+}
+
+static unsigned reply_script_of(unsigned cp) {
+    if ((cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0x1100 && cp <= 0x11ff) ||
+        (cp >= 0x3131 && cp <= 0x318e)) return REPLY_HANGUL;
+    if ((cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff) ||
+        (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0x20000 && cp <= 0x2ee5f) ||
+        (cp >= 0x2f800 && cp <= 0x2fa1f) || (cp >= 0x30000 && cp <= 0x3347f)) return REPLY_HAN;
+    if ((cp >= 0x3041 && cp <= 0x309f) || (cp >= 0x30a1 && cp <= 0x30fa) ||
+        (cp >= 0x30fc && cp <= 0x30ff) || (cp >= 0x31f0 && cp <= 0x31ff) ||
+        (cp >= 0xff66 && cp <= 0xff9f)) return REPLY_KANA;
+    if (cp >= 0x0400 && cp <= 0x052f) return REPLY_CYRILLIC;
+    if ((cp >= 0x0386 && cp <= 0x03ce && cp != 0x0387) ||
+        (cp >= 0x1f00 && cp <= 0x1fbc)) return REPLY_GREEK;
+    if ((cp >= 0x0904 && cp <= 0x0939) || (cp >= 0x0958 && cp <= 0x0961)) return REPLY_DEVANAGARI;
+    if ((cp >= 0x0620 && cp <= 0x063f) || (cp >= 0x0641 && cp <= 0x064a) ||
+        (cp >= 0x066e && cp <= 0x066f) || (cp >= 0x0671 && cp <= 0x06d3)) return REPLY_ARABIC;
+    if (cp == 0x110 || cp == 0x111 || cp == 0x1a0 || cp == 0x1a1 ||
+        cp == 0x1af || cp == 0x1b0 || (cp >= 0x1ea0 && cp <= 0x1ef9)) return REPLY_LATIN;
+    return 0;
+}
+
+
+static bool reply_reject_once(int *ids, int n, int capacity, int candidate) {
+    if (n >= capacity) return false;
+    for (int i = 0; i < n; i++) {
+        if (ids[i] == candidate) return false;
+    }
+    ids[n] = candidate;
+    return true;
+}
+
+static bool reply_code_state(bool inside, const char *piece, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        if (piece[i] == '`') inside = !inside;
+    }
+    return inside;
+}
+
+static bool reply_script_mismatch(const struct reply_language *lang, const char *piece, size_t len) {
+    if (!(lang->scripts & REPLY_LATIN) && len >= 3) {
+        size_t start = piece[0] == ' ' ? 1 : 0;
+        size_t n = len - start;
+        const char *word = piece + start;
+        if (n >= 3 && !(n == 4 && !memcmp(word, "http", 4)) &&
+            !(n == 5 && !memcmp(word, "https", 5)) && !(n == 3 && !memcmp(word, "www", 3))) {
+            size_t i = word[0] >= 'A' && word[0] <= 'Z' ? 1 : 0;
+            while (i < n && word[i] >= 'a' && word[i] <= 'z') i++;
+            if (i == n) return true;
+        }
+    }
+    for (size_t i = 0; i < len;) {
+        unsigned char lead = (unsigned char)piece[i++];
+        int n = utf8_expected_len(lead);
+        if (lead < 0x80) continue;
+        if (n == 1) return true;
+        unsigned cp = lead & (0x7fu >> n);
+        for (int j = 1; j < n; j++) {
+            if (i == len) return false;
+            if ((piece[i] & 0xc0) != 0x80) return true;
+            cp = (cp << 6) | (piece[i++] & 0x3f);
+        }
+        if ((n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) ||
+            (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return true;
+        if (cp == 0xfffd || reply_other_script(cp)) return true;
+        unsigned script = reply_script_of(cp);
+        if (script && !(lang->scripts & script)) return true;
+    }
+    return false;
+}
+
+/* Test a character split across tokens without changing the streamed bytes.
+ * Never retry a partial prefix alone: Thai letters and ฿ can share two bytes. */
+static bool reply_candidate_mismatch(const struct reply_language *lang,
+                                     const char *tail, size_t pending,
+                                     const char *piece, size_t len) {
+    if (pending) {
+        char joined[4];
+        size_t need = utf8_expected_len((unsigned char)tail[0]);
+        if (pending >= need) return true;
+        memcpy(joined, tail, pending);
+        while (pending < need && len) {
+            if (((unsigned char)*piece & 0xc0) != 0x80) return true;
+            joined[pending++] = *piece++;
+            len--;
+        }
+        if (pending < need) return false;
+        if (reply_script_mismatch(lang, joined, need)) return true;
+    }
+    return reply_script_mismatch(lang, piece, len);
+}
+
 static bool parse_chat_request(p36_engine *e, server *s, const char *body, int def_tokens,
                                int ctx_size, request *r, char *err, size_t errlen) {
     request_init(r, REQ_CHAT, def_tokens);
@@ -58,6 +282,12 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
             } else if (!json_skip_value(&p)) {
                 free(key);
                 goto bad;
+            }
+        } else if (!strcmp(key, "response_language")) {
+            if (!parse_response_language(&p, r)) {
+                free(key);
+                snprintf(err, errlen, "unsupported response_language (expected a supported language code, auto or null)");
+                goto image_error;
             }
         } else if (!strcmp(key, "model")) {
             if (!json_string_replace(&p, &r->model)) {
@@ -232,6 +462,7 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
     if (!got_thinking && model_alias_disables_thinking(r->model)) thinking_enabled = false;
     if (!got_thinking && model_alias_enables_thinking(r->model)) thinking_enabled = true;
     apply_chat_thinking_controls(&msgs, &thinking_enabled);
+    apply_response_language(&msgs, r);
     r->think_mode = p36_think_mode_for_context(
         think_mode_from_enabled(thinking_enabled,
             think_mode_from_budget(r, reasoning_effort)), ctx_size);
