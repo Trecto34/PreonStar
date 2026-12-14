@@ -19,7 +19,7 @@ layout(set = 0, binding = 4) buffer VCache { uint vc[]; };
 
 layout(push_constant) uniform Push {
     uint src_stride; uint n_head; uint pos0; uint n_tok; uint cap;
-    float eps; uint k_row_bytes; uint v_row_bytes;
+    float eps; uint k_row_bytes; uint v_row_bytes; uint rope_pos0;
 } pc;
 
 shared double sh_sum[256];
@@ -70,7 +70,8 @@ void main(void) {
     /* Phase 2: Qwen RoPE */
     if (lid < 32u) {
         float theta_scale = pow(10000000.0f, -2.0f / 64.0f);
-        float theta[4] = { float(pos), float(pos), float(pos), 0.0f };
+        float rpos = float(pc.rope_pos0 + tok);
+        float theta[4] = { rpos, rpos, rpos, 0.0f };
         for (uint i = 0u; i < lid; i++) {
             theta[0] *= theta_scale; theta[1] *= theta_scale; theta[2] *= theta_scale;
         }

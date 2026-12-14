@@ -828,19 +828,20 @@ int p36_gpu_rms_norm_rope_qwen_rows_tensor(p36_gpu_tensor *dst,
     return ok;
 }
 
-int p36_gpu_rms_norm_rope_qwen_kv_store_tensor(p36_gpu_tensor *k_cache,
-                                                p36_gpu_tensor *v_cache,
-                                                const p36_gpu_tensor *k,
-                                                const p36_gpu_tensor *v,
-                                                const void *model_map,
-                                                uint64_t model_size,
-                                                uint64_t weight_offset,
-                                                uint32_t src_stride,
-                                                uint32_t n_head,
-                                                uint32_t pos0,
-                                                uint32_t n_tok,
-                                                uint32_t cap,
-                                                float eps) {
+int p36_gpu_rms_norm_rope_qwen_kv_store_tensor_at(p36_gpu_tensor *k_cache,
+                                                   p36_gpu_tensor *v_cache,
+                                                   const p36_gpu_tensor *k,
+                                                   const p36_gpu_tensor *v,
+                                                   const void *model_map,
+                                                   uint64_t model_size,
+                                                   uint64_t weight_offset,
+                                                   uint32_t src_stride,
+                                                   uint32_t n_head,
+                                                   uint32_t pos0,
+                                                   uint32_t rope_pos0,
+                                                   uint32_t n_tok,
+                                                   uint32_t cap,
+                                                   float eps) {
     const uint32_t head_dim = P36_VK_N_HEAD_DIM;
     uint64_t rows = (uint64_t)n_head * n_tok;
     uint64_t cache_values = (uint64_t)cap * n_head * head_dim;
@@ -867,7 +868,8 @@ int p36_gpu_rms_norm_rope_qwen_kv_store_tensor(p36_gpu_tensor *k_cache,
         uint32_t n_tok;
         uint32_t cap;
         float eps;
-    } push = { src_stride, n_head, pos0, n_tok, cap, eps };
+        uint32_t rope_pos0;
+    } push = { src_stride, n_head, pos0, n_tok, cap, eps, rope_pos0 };
     pthread_mutex_lock(&p36_vk_mu);
     p36_gpu_tensor *wt = p36_vk_weight_get_unlocked(weight, head_dim * sizeof(float));
     int ok = wt != NULL;
@@ -881,10 +883,7 @@ int p36_gpu_rms_norm_rope_qwen_kv_store_tensor(p36_gpu_tensor *k_cache,
     return ok;
 }
 
-/* Fused RMS norm + Qwen RoPE + quantized KV store (Q8_0 K / Q4_0 V).
- * Same semantics as p36_gpu_rms_norm_rope_qwen_kv_store_tensor but writes
- * quantized blocks directly on the GPU, eliminating the host round-trip. */
-int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(p36_gpu_tensor *k_cache,
+int p36_gpu_rms_norm_rope_qwen_kv_store_tensor(p36_gpu_tensor *k_cache,
                                                 p36_gpu_tensor *v_cache,
                                                 const p36_gpu_tensor *k,
                                                 const p36_gpu_tensor *v,
@@ -896,9 +895,31 @@ int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(p36_gpu_tensor *k_cache,
                                                 uint32_t pos0,
                                                 uint32_t n_tok,
                                                 uint32_t cap,
-                                                float eps,
-                                                uint32_t k_row_bytes,
-                                                uint32_t v_row_bytes) {
+                                                float eps) {
+    return p36_gpu_rms_norm_rope_qwen_kv_store_tensor_at(
+        k_cache, v_cache, k, v, model_map, model_size, weight_offset,
+        src_stride, n_head, pos0, pos0, n_tok, cap, eps);
+}
+
+/* Fused RMS norm + Qwen RoPE + quantized KV store (Q8_0 K / Q4_0 V).
+ * Same semantics as p36_gpu_rms_norm_rope_qwen_kv_store_tensor_at but writes
+ * quantized blocks directly on the GPU, eliminating the host round-trip. */
+int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor_at(p36_gpu_tensor *k_cache,
+                                                        p36_gpu_tensor *v_cache,
+                                                        const p36_gpu_tensor *k,
+                                                        const p36_gpu_tensor *v,
+                                                        const void *model_map,
+                                                        uint64_t model_size,
+                                                        uint64_t weight_offset,
+                                                        uint32_t src_stride,
+                                                        uint32_t n_head,
+                                                        uint32_t pos0,
+                                                        uint32_t rope_pos0,
+                                                        uint32_t n_tok,
+                                                        uint32_t cap,
+                                                        float eps,
+                                                        uint32_t k_row_bytes,
+                                                        uint32_t v_row_bytes) {
     const uint32_t head_dim = P36_VK_N_HEAD_DIM;
     uint64_t rows = (uint64_t)n_head * n_tok;
     uint64_t src_floats;
@@ -931,7 +952,8 @@ int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(p36_gpu_tensor *k_cache,
         float eps;
         uint32_t k_row_bytes;
         uint32_t v_row_bytes;
-    } push = { src_stride, n_head, pos0, n_tok, cap, eps, k_row_bytes, v_row_bytes };
+        uint32_t rope_pos0;
+    } push = { src_stride, n_head, pos0, n_tok, cap, eps, k_row_bytes, v_row_bytes, rope_pos0 };
     pthread_mutex_lock(&p36_vk_mu);
     p36_gpu_tensor *wt = p36_vk_weight_get_unlocked(weight, head_dim * sizeof(float));
     int ok = wt != NULL;
@@ -943,6 +965,26 @@ int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(p36_gpu_tensor *k_cache,
     }
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;
+}
+
+int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(p36_gpu_tensor *k_cache,
+                                                p36_gpu_tensor *v_cache,
+                                                const p36_gpu_tensor *k,
+                                                const p36_gpu_tensor *v,
+                                                const void *model_map,
+                                                uint64_t model_size,
+                                                uint64_t weight_offset,
+                                                uint32_t src_stride,
+                                                uint32_t n_head,
+                                                uint32_t pos0,
+                                                uint32_t n_tok,
+                                                uint32_t cap,
+                                                float eps,
+                                                uint32_t k_row_bytes,
+                                                uint32_t v_row_bytes) {
+    return p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor_at(
+        k_cache, v_cache, k, v, model_map, model_size, weight_offset,
+        src_stride, n_head, pos0, pos0, n_tok, cap, eps, k_row_bytes, v_row_bytes);
 }
 
 /* Short causal conv1d + SiLU on the host: fp64 tap accumulation like

@@ -773,31 +773,31 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                                        rope_pos0, n_tok, positions, quality)) return false;
     {
         const char *env = getenv("P36_VK_NORM_ROPE_KV");
-        bool fused_kv = !positions && rope_pos0 == pos0 && !quality &&
+        bool fused_kv = !positions && !quality &&
                         (!env || !env[0] || env[0] != '0') &&
                         cache->type_k == 0u && cache->type_v == 0u &&
                         cache->k_row_bytes == P36_N_HEAD_KV * P36_N_HEAD_DIM * sizeof(uint16_t) &&
                         cache->v_row_bytes == P36_N_HEAD_KV * P36_N_VALUE_DIM * sizeof(uint16_t);
         if (fused_kv) {
-            if (!p36_gpu_rms_norm_rope_qwen_kv_store_tensor(
+            if (!p36_gpu_rms_norm_rope_qwen_kv_store_tensor_at(
                     cache->k, cache->v, k, v,
                     m->map, m->size, l->attn_k_norm->abs_offset,
                     P36_N_HEAD_DIM, P36_N_HEAD_KV,
-                    pos0, n_tok, cache->cap, P36_RMS_EPS)) {
+                    pos0, rope_pos0, n_tok, cache->cap, P36_RMS_EPS)) {
                 return false;
             }
-        } else if (!positions && rope_pos0 == pos0 && !quality &&
+        } else if (!positions && !quality &&
                    (!env || !env[0] || env[0] != '0') &&
                    cache->type_k == P36_KV_CACHE_Q8_0 &&
                    (cache->type_v == P36_KV_CACHE_Q4_0 ||
                     cache->type_v == P36_KV_CACHE_Q8_0) &&
                    (P36_N_HEAD_DIM % 32u) == 0u &&
                    (P36_N_VALUE_DIM % 32u) == 0u &&
-                   p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(
+                   p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor_at(
                        cache->k, cache->v, k, v,
                        m->map, m->size, l->attn_k_norm->abs_offset,
                        P36_N_HEAD_DIM, P36_N_HEAD_KV,
-                       pos0, n_tok, cache->cap, P36_RMS_EPS,
+                       pos0, rope_pos0, n_tok, cache->cap, P36_RMS_EPS,
                        cache->k_row_bytes, cache->v_row_bytes)) {
             /* Fused quantized KV store succeeded */
         } else {

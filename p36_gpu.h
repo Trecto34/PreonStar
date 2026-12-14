@@ -694,6 +694,22 @@ int p36_gpu_rms_norm_rope_qwen_rows_tensor(
         uint32_t              n_tok,
         float                 eps);
 
+int p36_gpu_rms_norm_rope_qwen_kv_store_tensor_at(
+        p36_gpu_tensor       *k_cache,
+        p36_gpu_tensor       *v_cache,
+        const p36_gpu_tensor *k,
+        const p36_gpu_tensor *v,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              weight_offset,
+        uint32_t              src_stride,
+        uint32_t              n_head,
+        uint32_t              pos0,
+        uint32_t              rope_pos0,
+        uint32_t              n_tok,
+        uint32_t              cap,
+        float                 eps);
+
 int p36_gpu_rms_norm_rope_qwen_kv_store_tensor(
         p36_gpu_tensor       *k_cache,
         p36_gpu_tensor       *v_cache,
@@ -708,6 +724,24 @@ int p36_gpu_rms_norm_rope_qwen_kv_store_tensor(
         uint32_t              n_tok,
         uint32_t              cap,
         float                 eps);
+
+int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor_at(
+        p36_gpu_tensor       *k_cache,
+        p36_gpu_tensor       *v_cache,
+        const p36_gpu_tensor *k,
+        const p36_gpu_tensor *v,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              weight_offset,
+        uint32_t              src_stride,
+        uint32_t              n_head,
+        uint32_t              pos0,
+        uint32_t              rope_pos0,
+        uint32_t              n_tok,
+        uint32_t              cap,
+        float                 eps,
+        uint32_t              k_row_bytes,
+        uint32_t              v_row_bytes);
 
 int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(
         p36_gpu_tensor       *k_cache,

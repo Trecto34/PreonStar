@@ -328,7 +328,7 @@ int p36_gpu_init(void) {
     p36_vk.rope = P36_VK_KERNEL("vulkan/rope_qwen.spv", 1, 16, 1u << 0);
     p36_vk.rope_mrope = P36_VK_KERNEL("vulkan/rope_qwen_mrope.spv", 2, 12, 1u << 0);
     p36_vk.rms_norm_rope = P36_VK_KERNEL("vulkan/rms_norm_rope_qwen.spv", 3, 24, 1u << 2);
-    p36_vk.rms_norm_rope_kv = P36_VK_KERNEL("vulkan/rms_norm_rope_kv_qwen.spv", 5, 24,
+    p36_vk.rms_norm_rope_kv = P36_VK_KERNEL("vulkan/rms_norm_rope_kv_qwen.spv", 5, 28,
                                             (1u << 2) | (1u << 4));
     p36_vk.top2 = P36_VK_KERNEL("vulkan/top2.spv", 3, 12, (1u << 1) | (1u << 2));
     p36_vk.argmax_rows = P36_VK_KERNEL("vulkan/argmax_rows.spv", 3, 12,
@@ -425,7 +425,7 @@ int p36_gpu_init(void) {
     p36_vk.moe_tiles = P36_VK_KERNEL("vulkan/moe_tiles.spv", 3, 20, 1u << 1);
     p36_vk.kv_store = P36_VK_KERNEL("vulkan/kv_store.spv", 4, 16, (1u << 0) | (1u << 1));
     p36_vk.kv_store_quant = P36_VK_KERNEL("vulkan/kv_store_quant.spv", 2, 20, 1u << 0);
-    p36_vk.rms_norm_rope_kv_quant = P36_VK_KERNEL("vulkan/rms_norm_rope_kv_qwen_quant.spv", 5, 32, (1u << 2) | (1u << 4));
+    p36_vk.rms_norm_rope_kv_quant = P36_VK_KERNEL("vulkan/rms_norm_rope_kv_qwen_quant.spv", 5, 36, (1u << 2) | (1u << 4));
     p36_vk.moe_gate_up_f32b = P36_VK_KERNEL("vulkan/moe_gate_up_f32b.spv", 8, 24, 1u << 6);
     p36_vk.moe_gate_up_f32b_iq2s = P36_VK_KERNEL("vulkan/moe_gate_up_f32b_iq2s.spv", 8, 24, 1u << 6);
     p36_vk.moe_gate_up_decode = P36_VK_KERNEL("vulkan/moe_gate_up_decode.spv", 8, 24, 1u << 6);

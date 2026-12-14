@@ -29,6 +29,7 @@ layout(push_constant) uniform Push {
     uint n_tok;
     uint cap;
     float eps;
+    uint rope_pos0;
 } pc;
 
 shared double sh_sum[256];
@@ -52,9 +53,9 @@ void main(void) {
     if (lid < 32u) {
         float theta_scale = pow(10000000.0f, -2.0f / 64.0f);
         float theta[4] = {
-            float(pc.pos0 + tok),
-            float(pc.pos0 + tok),
-            float(pc.pos0 + tok),
+            float(pc.rope_pos0 + tok),
+            float(pc.rope_pos0 + tok),
+            float(pc.rope_pos0 + tok),
             0.0f
         };
         for (uint i = 0u; i < lid; i++) {

@@ -448,7 +448,7 @@ void p36_gpu_parallel_for_rows(uint64_t n_rows,
  * flush even under dirty_all, and scratch memory is bounded by the
  * seq-based retirement sweep on each eager submit rather than by the
  * accidental per-chunk drain. */
-enum { P36_VK_WRITTEN_CAP = 64 };
+enum { P36_VK_WRITTEN_CAP = 128 };
 static p36_gpu_tensor *p36_vk_batch_written[P36_VK_WRITTEN_CAP];
 static uint32_t p36_vk_batch_written_n;
 static bool p36_vk_batch_dirty_all;
