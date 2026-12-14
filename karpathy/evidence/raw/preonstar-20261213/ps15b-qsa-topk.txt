@@ -1,0 +1,27 @@
+=== PS-15 Part 2: qsa_topk.comp (1-barrier subgroup scan, bucket-0 agg, early-exit, coalesced compact) ===
+n_full=512 (8 edge-case patterns): BIT-EXACT PASS (0 mismatches)
+n_full=513 (8 edge-case patterns): BIT-EXACT PASS (0 mismatches)
+n_full=2048 (8 edge-case patterns): BIT-EXACT PASS (0 mismatches)
+n_full=8192 (8 edge-case patterns): BIT-EXACT PASS (0 mismatches)
+n_full=8193 (8 edge-case patterns): BIT-EXACT PASS (0 mismatches)
+--- 8K FRONTIER LOGITS BIT-EXACT CHECK ---
+  8K_ctl: 8192,8192,1049.08,64,82.13,32780
+  8K_ctl: p36:   op qsa_topk                     dispatches=2560 flushes=0 barriers=2560 groups=123520 record_ms=7.603 submit_wait_ms=0.000 gpu_ms=35.485 wall_ms=0.000
+  8K_ctl: p36:   vulkan/qsa_topk.spv              dispatches=2560 groups=123520 gpu_ms=35.485 pct=0.2
+  8K_cand: 8192,8192,1096.64,64,82.06,32780
+  8K_cand: p36:   op qsa_topk                     dispatches=2560 flushes=0 barriers=2560 groups=123520 record_ms=7.776 submit_wait_ms=0.000 gpu_ms=28.363 wall_ms=0.000
+  8K_cand: p36:   vulkan/qsa_topk.spv              dispatches=2560 groups=123520 gpu_ms=28.363 pct=0.2
+6a40932f9e18c6bfaa2d697d79156200  /home/server/.gemini/antigravity-cli/brain/d6913900-2eab-4e1f-8e6f-1701e8629b58/scratch/topk_ctl/frontier_008192.logits.json
+6a40932f9e18c6bfaa2d697d79156200  /home/server/.gemini/antigravity-cli/brain/d6913900-2eab-4e1f-8e6f-1701e8629b58/scratch/topk_cand/frontier_008192.logits.json
+--- 24K KERNEL PROFILE (n=64) ---
+  24K_ctl: 24576,24576,1038.30,64,76.92,98316
+  24K_ctl: p36:   op qsa_topk                     dispatches=7680 flushes=0 barriers=7679 groups=451200 record_ms=89.556 submit_wait_ms=0.000 gpu_ms=335.125 wall_ms=0.000
+  24K_ctl: p36:   vulkan/qsa_topk.spv              dispatches=7680 groups=451200 gpu_ms=335.125 pct=0.7
+  24K_cand: 24576,24576,997.98,64,77.17,98316
+  24K_cand: p36:   op qsa_topk                     dispatches=7680 flushes=0 barriers=7679 groups=451200 record_ms=93.337 submit_wait_ms=0.000 gpu_ms=204.415 wall_ms=0.000
+  24K_cand: p36:   vulkan/qsa_topk.spv              dispatches=7680 groups=451200 gpu_ms=204.415 pct=0.4
+--- 24K PLAIN UNPROFILED ABBA (security, n=64) ---
+  ctl: 24576,24576,982.42,64,82.74,98316
+  cand: 24576,24576,984.70,64,86.12,98316
+  cand: 24576,24576,977.23,64,91.66,98316
+  ctl: 24576,24576,982.76,64,85.55,98316

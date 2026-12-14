@@ -5186,3 +5186,14 @@ Two open PS items overlap entries already closed above in this file; do not star
   * **Multi-frontier security MTP (`2K/6K/10K/14K`, n=64):** mean acceptance `2.029 -> 2.107`, mean decode `110.20 -> 111.77 t/s` (individual single-frontier greedy trajectories can fork due to Qwen4 2-bit MoE routing ties, but multi-frontier acceptance is neutral-to-positive).
 * **Parity & Quality:** Direct split-K parity (`spans=16, n_tok=4` vs `qsa_attn_sparse spans=8`): **`rel_rms=7.458e-5, max_abs=9.520e-4`**. Teacher-forced **sparse-decode PPL** (`p36-perplexity --decode -c 4608 --chunks 1`, 2,303 consecutive decode tokens at `pos 2304..4607`): ctl PPL **`9.5799 +/- 0.6004`** vs cand PPL **`9.5863 +/- 0.5965`**, paired `dNLL = +0.00067`, median `-0.00001`, `worse/better = 1139/1164`, `argmax_same = 2038/2303 (88.49%)`. `tests/test_qwen4_kernels` PASS.
 * **Not run:** `karpathy/compat_gate.sh` (Swift 27B / Huihui GGUFs not on this host).
+
+## 2026-12-13 Qwen4 QSA `qsa_topk.comp`: 1-barrier subgroup scans, bucket-0 aggregation, `final_cnt==1` early exit, coalesced compaction (PS-15 Part 2) — ACCEPTED, bit-identical, 1.64x kernel / +5.6% 24K decode
+
+* **Why:** `qsa_topk.comp` executed 6× 16-barrier Hillis-Steele scans (96 barriers/WG), hammered `sh_hist[0]` with atomic bank conflicts on exact-zero ReLU scores, ran all 4 radix sweeps unconditionally, and did 3 uncoalesced thread-chunked compaction sweeps (`c0 = lid * chunk`).
+* **Change (`vulkan/qsa_topk.comp`):** Replaced the 16-barrier Hillis-Steele scans with ping-pong 1-barrier subgroup scans (`GL_KHR_shader_subgroup_arithmetic`), aggregated bucket-0 counts per subgroup before a single `atomicAdd`, added exact early radix exit when `final_cnt == 1u` (emitting the single threshold block directly at slot `511` during the forward sweep and skipping the reverse tie sweep), and replaced chunked compaction with coalesced 256-block forward/reverse sweeps preserving exact ascending `>` + newest-first `==` order.
+* **Bit-exactness (`karpathy/evidence/raw/preonstar-20261213/ps15b-qsa-topk.txt`):**
+  * Standalone GPU test (`n_full = 512, 513, 2048, 8192, 8193` × 8 adversarial tie/zero/negative patterns): **40/40 BIT-EXACT (0 mismatches)**.
+  * Whole-model 8K frontier logits (`tests/long_context_security_prompt.txt`): **100% bit-identical** (`md5 6a40932f9e18c6bfaa2d697d79156200` on both `ctl` and `cand`).
+* **Speed (`swift-qwen4-35b-a3b-bcq-v3`, `-ctk q8_0 -ctv q8_0`):**
+  * Kernel (`P36_VK_PROF_KERNEL=1`): 8K `35.485 -> 28.363 ms` (**1.25x**); 24K **`335.125 -> 204.415 ms` (1.64x, -39.0%)**.
+  * Wall ABBA (24K plain, security, n=64): ctl `82.74 / 85.55` (mean `84.15`) vs cand **`86.12 / 91.66` (mean `88.89`, +5.6%)**; prefill flat (`982.6 -> 981.0 t/s`).
