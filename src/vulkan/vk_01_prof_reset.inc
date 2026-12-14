@@ -475,7 +475,7 @@ static bool p36_vk_hazard_all;
  * compute queue is the GFX ring, where RADV turns TRANSFER_WRITE into a CB/DB
  * flush plus an end-of-pipe RELEASE_MEM/WAIT_REG_MEM round trip.  A
  * compute-only barrier measured 2.25 vs 3.61 us per link in a 400-dispatch
- * chain (evidence/raw/barrier-masks-20261117).  P36_VK_BARRIER_FULL=1 keeps
+ * chain (research/evidence/raw/barrier-masks-20261117).  P36_VK_BARRIER_FULL=1 keeps
  * the old masks on every barrier (A/B and debug switch).
  *
  * Without a pending copy the source access mask is 0 (1.90 us per link).

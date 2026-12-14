@@ -1,7 +1,7 @@
 # Roadmap
 
 To-dos at a glance. Details, measurements and acceptance criteria live in
-`roadmap/`. Performance verdicts still go to `karpathy/AlreadyTried.md`.
+`roadmap/`. Performance verdicts still go to `research/karpathy/AlreadyTried.md`.
 
 ## f16 attention — [roadmap/attention-f16.md](roadmap/attention-f16.md)
 
@@ -23,7 +23,7 @@ To-dos at a glance. Details, measurements and acceptance criteria live in
 - [ ] Offline pruning tool `gguf-tools/prune-experts`
 - [ ] Engine audit for `expert_count != 256`
 
-## Decode synchronisation — `karpathy/AlreadyTried.md` (2026-11-17 hazard barrier)
+## Decode synchronisation — `research/karpathy/AlreadyTried.md` (2026-11-17 hazard barrier)
 
 - [x] Hazard barrier carries TRANSFER masks only when a copy is pending (`6c5f966`; +3.98% MoE / +1.35% dense decode)
 - [x] Dst-only barrier form (`234b660`; 1.90 vs 2.25 us/barrier; +1.55% MoE decode) — relies on GFX10 L2 coherence, re-check after Mesa upgrades

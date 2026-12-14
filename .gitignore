@@ -57,7 +57,7 @@ TODO.md
 /tests/test_moe_down
 /tests/test_moe_quant_types
 /Karpathy
-/karpathy/__pycache__/
+/research/karpathy/__pycache__/
 /.karpathy/
 
 # Working notes for the optimization effort: session logs, handoffs, raw

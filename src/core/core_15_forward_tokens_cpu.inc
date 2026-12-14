@@ -1228,7 +1228,7 @@ static bool p36_forward_recurrent_vulkan(p36_session *s,
      * the two the individual calls below would each do internally, plus
      * one dispatch instead of two -- ssm_alpha/beta are tiny (2048x32) so
      * dispatch/quantize overhead dominates their cost, not DRAM bandwidth
-     * (see karpathy/evidence/raw/iq2m-reprofile-2026-09-21.md). */
+     * (see research/karpathy/evidence/raw/iq2m-reprofile-2026-09-21.md). */
     if (!pair_projected && n_tok == 1u &&
         l->ssm_beta->type == P36_TENSOR_IQ2_S &&
         l->ssm_alpha->type == P36_TENSOR_IQ2_S) {

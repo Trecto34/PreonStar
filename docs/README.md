@@ -32,7 +32,7 @@ running. Everything else lives here.
 | [testing.md](testing.md) | test targets and the CI gate |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | correctness and speed regression rules for contributors |
 | [../QA_BEFORE_RELEASES.md](../QA_BEFORE_RELEASES.md) | the release test matrix |
-| [../karpathy/CAMPAIGN.md](../karpathy/CAMPAIGN.md) | the measurement campaign: gates, noise floors, exact commands |
+| [../research/karpathy/CAMPAIGN.md](../research/karpathy/CAMPAIGN.md) | the measurement campaign: gates, noise floors, exact commands |
 
 ## Hardware support
 
