@@ -1153,19 +1153,43 @@ static p36_tensor *bcq_mtp_copy_f32(bcq_raw_builder *rb, const bcq_st_file *st,
     return bcq_add_tensor_slot(rb, key, P36_TENSOR_F32, 1, len, 0, off, nb, -1, false);
 }
 
-static p36_tensor *bcq_mtp_upload_q8r(bcq_raw_builder *rb, const bcq_st_file *st,
-                                      const char *key, uint64_t exp_in, uint64_t exp_out,
-                                      uint64_t *gpu_bytes) {
+static p36_tensor *bcq_mtp_upload_dense(bcq_raw_builder *rb, const bcq_st_file *st,
+                                        const char *key, uint64_t exp_in, uint64_t exp_out,
+                                        uint64_t *gpu_bytes) {
     const bcq_st_entry *se = bcq_st_find(st, key);
     if (!se) { fprintf(stderr, "p36: BCQ MTP: missing dense key %s\n", key); exit(1); }
     uint64_t nb = 0;
     const uint8_t *ptr = bcq_st_ptr(st, se, &nb);
-    uint32_t sc_off_w = (uint32_t)((exp_out * exp_in) >> 2u);
-    int32_t id = p36_gpu_bcq_register_dense(ptr, nb, 8u, (uint32_t)exp_out, (uint32_t)exp_in,
-                                            sc_off_w, sc_off_w, 1u, 0u, false);
+    const uint64_t ng = (exp_in + 127u) / 128u;
+    const uint64_t sc_words = (exp_out * ng + 1u) >> 1u;
+    const uint64_t q8_cw = (exp_out * exp_in + 3u) >> 2u;
+    const uint64_t q8_nb = ((q8_cw + sc_words + 15u) & ~15ull) * 4u;
+    const uint64_t lo_cw = (exp_out * exp_in) >> 3u;
+    const uint64_t hi_cw = (exp_out * exp_in) >> 4u;
+    const uint64_t q6_nb = ((lo_cw + hi_cw + sc_words + 15u) & ~15ull) * 4u;
+    const uint64_t nf_nb = ((lo_cw + sc_words + 15u) & ~15ull) * 4u;
+    const uint32_t nl32 = (uint32_t)(exp_in / 32u);
+    const uint32_t lpr32 = nl32 < 32u ? nl32 : 32u;
+    uint32_t cid = 8u, hi_w = (uint32_t)q8_cw, sc_w = (uint32_t)q8_cw, lpr = 1u;
+    uint32_t p36_type = P36_TENSOR_BCQ_Q8R;
+    if (nb == q8_nb) {
+        /* unrotated q8r (default) */
+    } else if (nb == q6_nb) {
+        cid = 7u; hi_w = (uint32_t)lo_cw; sc_w = (uint32_t)(lo_cw + hi_cw); lpr = lpr32;
+        p36_type = P36_TENSOR_BCQ_Q6R;
+    } else if (nb == nf_nb) {
+        cid = 6u; hi_w = (uint32_t)lo_cw; sc_w = (uint32_t)lo_cw; lpr = lpr32;
+        p36_type = P36_TENSOR_BCQ_NF4B;
+    } else {
+        fprintf(stderr, "p36: BCQ MTP: unexpected dense blob size for %s (%" PRIu64 " B; q8r=%" PRIu64 " q6r=%" PRIu64 " nf4b=%" PRIu64 ")\n",
+                key, nb, q8_nb, q6_nb, nf_nb);
+        exit(1);
+    }
+    int32_t id = p36_gpu_bcq_register_dense(ptr, nb, cid, (uint32_t)exp_out, (uint32_t)exp_in,
+                                            hi_w, sc_w, lpr, 0u, false);
     if (id < 0) { fprintf(stderr, "p36: BCQ MTP: GPU upload failed for %s\n", key); exit(1); }
     if (gpu_bytes) *gpu_bytes += nb;
-    return bcq_add_tensor_slot(rb, key, P36_TENSOR_BCQ_Q8R, 2, exp_in, exp_out, 0, nb, id, false);
+    return bcq_add_tensor_slot(rb, key, p36_type, 2, exp_in, exp_out, 0, nb, id, false);
 }
 
 static p36_tensor *bcq_mtp_upload_merged_hc(bcq_raw_builder *rb, const bcq_st_file *st,
@@ -1627,31 +1651,35 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         /* An in-process second stage keeps the first stage's BCQ registry and arena. */
         if (g_p36_bcq_live == 0u) p36_gpu_bcq_reset();
 
-        /* Collect sign masks from trunk.safetensors */
+        /* Collect sign masks from trunk.safetensors and head.safetensors (e.g. rotated lm_head_cold) */
         bcq_sign_entry *sign_tab = NULL;
         uint32_t n_signs = 0, cap_signs = 0;
         uint32_t *sign_words = NULL;
         uint32_t total_sign_words = 0, cap_sign_words = 0;
-        for (uint32_t i = 0; i < trunk_st.n_entries; i++) {
-            const bcq_st_entry *se = &trunk_st.entries[i];
-            if (strncmp(se->name, "signs__", 7) != 0) continue;
-            uint64_t nb = 0;
-            const uint8_t *ptr = bcq_st_ptr(&trunk_st, se, &nb);
-            uint32_t nw = (uint32_t)(nb / 4u);
-            if (n_signs == cap_signs) {
-                cap_signs = cap_signs ? cap_signs * 2u : 64u;
-                sign_tab = xrealloc(sign_tab, (size_t)cap_signs * sizeof(*sign_tab));
+        const bcq_st_file *sign_files[2] = { &trunk_st, &head_st };
+        for (int sf = 0; sf < 2; sf++) {
+            const bcq_st_file *cur_st = sign_files[sf];
+            for (uint32_t i = 0; i < cur_st->n_entries; i++) {
+                const bcq_st_entry *se = &cur_st->entries[i];
+                if (strncmp(se->name, "signs__", 7) != 0) continue;
+                uint64_t nb = 0;
+                const uint8_t *ptr = bcq_st_ptr(cur_st, se, &nb);
+                uint32_t nw = (uint32_t)(nb / 4u);
+                if (n_signs == cap_signs) {
+                    cap_signs = cap_signs ? cap_signs * 2u : 64u;
+                    sign_tab = xrealloc(sign_tab, (size_t)cap_signs * sizeof(*sign_tab));
+                }
+                snprintf(sign_tab[n_signs].key, sizeof(sign_tab[n_signs].key), "%s", se->name);
+                sign_tab[n_signs].word_off = total_sign_words;
+                n_signs++;
+                if (total_sign_words + nw > cap_sign_words) {
+                    cap_sign_words = cap_sign_words ? cap_sign_words * 2u : 4096u;
+                    while (total_sign_words + nw > cap_sign_words) cap_sign_words *= 2u;
+                    sign_words = xrealloc(sign_words, (size_t)cap_sign_words * sizeof(uint32_t));
+                }
+                memcpy(sign_words + total_sign_words, ptr, (size_t)nb);
+                total_sign_words += nw;
             }
-            snprintf(sign_tab[n_signs].key, sizeof(sign_tab[n_signs].key), "%s", se->name);
-            sign_tab[n_signs].word_off = total_sign_words;
-            n_signs++;
-            if (total_sign_words + nw > cap_sign_words) {
-                cap_sign_words = cap_sign_words ? cap_sign_words * 2u : 4096u;
-                while (total_sign_words + nw > cap_sign_words) cap_sign_words *= 2u;
-                sign_words = xrealloc(sign_words, (size_t)cap_sign_words * sizeof(uint32_t));
-            }
-            memcpy(sign_words + total_sign_words, ptr, (size_t)nb);
-            total_sign_words += nw;
         }
 
         /* Plan BCQ Vulkan arena blocks (exact sizing, <= 2 GiB per BO) */
@@ -1869,10 +1897,11 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         }
         {
             const bcq_tmeta *cold_tm = mf.has_hb ? bcq_mf_find(&mf, mf.hb_cold) : NULL;
-            const char *drop_keys[5] = { "lm_head", mf.has_fh ? mf.fh_perm_key : NULL,
+            const char *drop_keys[6] = { "lm_head", mf.has_fh ? mf.fh_perm_key : NULL,
                                          mf.has_fh ? mf.fh_centroids_key : NULL,
-                                         mf.has_hb ? mf.hb_perm_key : NULL, cold_tm ? cold_tm->key : NULL };
-            for (int dk = 0; dk < 5; dk++) {
+                                         mf.has_hb ? mf.hb_perm_key : NULL, cold_tm ? cold_tm->key : NULL,
+                                         (cold_tm && cold_tm->rotate && cold_tm->signs_key[0]) ? cold_tm->signs_key : NULL };
+            for (int dk = 0; dk < 6; dk++) {
                 if (!drop_keys[dk]) continue;
                 const bcq_st_entry *se = bcq_st_find(&head_st, drop_keys[dk]);
                 if (se) {
@@ -1984,39 +2013,39 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
                                                           P36_Q4_HC_LOW_RANK, P36_Q4_HC * P36_N_EMBD, 0, bu, id_u, false);
                 mtp_gpu_bytes += bd + bu;
             }
-            q->mtp_fc_emb = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__fc_embedding__weight", P36_N_EMBD, P36_N_EMBD, &mtp_gpu_bytes);
-            q->mtp_fc_h   = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__fc_hidden__weight", P36_N_EMBD, P36_N_EMBD, &mtp_gpu_bytes);
+            q->mtp_fc_emb = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__fc_embedding__weight", P36_N_EMBD, P36_N_EMBD, &mtp_gpu_bytes);
+            q->mtp_fc_h   = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__fc_hidden__weight", P36_N_EMBD, P36_N_EMBD, &mtp_gpu_bytes);
             mql->hc_attn_down_inject = bcq_mtp_upload_merged_hc(&rb, &mtp_st,
                 "mtp__layers__0__attn_hyper_connection__input_mix_weight_down__weight",
                 "mtp__layers__0__attn_hyper_connection__block_inject_weight__weight", &mtp_gpu_bytes);
-            mql->hc_attn_up = bcq_mtp_upload_q8r(&rb, &mtp_st,
+            mql->hc_attn_up = bcq_mtp_upload_dense(&rb, &mtp_st,
                 "mtp__layers__0__attn_hyper_connection__input_mix_weight_up__weight",
                 P36_Q4_HC_LOW_RANK, P36_Q4_HC * P36_N_EMBD, &mtp_gpu_bytes);
             mql->hc_ffn_down_inject = bcq_mtp_upload_merged_hc(&rb, &mtp_st,
                 "mtp__layers__0__mlp_hyper_connection__input_mix_weight_down__weight",
                 "mtp__layers__0__mlp_hyper_connection__block_inject_weight__weight", &mtp_gpu_bytes);
-            mql->hc_ffn_up = bcq_mtp_upload_q8r(&rb, &mtp_st,
+            mql->hc_ffn_up = bcq_mtp_upload_dense(&rb, &mtp_st,
                 "mtp__layers__0__mlp_hyper_connection__input_mix_weight_up__weight",
                 P36_Q4_HC_LOW_RANK, P36_Q4_HC * P36_N_EMBD, &mtp_gpu_bytes);
-            ml->attn_q = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__self_attn__q_proj__weight",
+            ml->attn_q = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__self_attn__q_proj__weight",
                 P36_N_EMBD, P36_N_HEAD * P36_N_HEAD_DIM * 2u, &mtp_gpu_bytes);
-            ml->attn_k = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__self_attn__k_proj__weight",
+            ml->attn_k = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__self_attn__k_proj__weight",
                 P36_N_EMBD, P36_N_HEAD_KV * P36_N_HEAD_DIM, &mtp_gpu_bytes);
-            ml->attn_v = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__self_attn__v_proj__weight",
+            ml->attn_v = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__self_attn__v_proj__weight",
                 P36_N_EMBD, P36_N_HEAD_KV * P36_N_VALUE_DIM, &mtp_gpu_bytes);
-            ml->attn_output = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__self_attn__o_proj__weight",
+            ml->attn_output = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__self_attn__o_proj__weight",
                 P36_N_SSM_INNER, P36_N_EMBD, &mtp_gpu_bytes);
-            mql->idx_q_proj = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__self_attn__indexer__index_qk_proj__weight",
+            mql->idx_q_proj = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__self_attn__indexer__index_qk_proj__weight",
                 P36_N_EMBD, 640u, &mtp_gpu_bytes);
-            ml->ffn_gate_inp = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__mlp__gate__weight",
+            ml->ffn_gate_inp = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__mlp__gate__weight",
                 P36_N_EMBD, P36_N_EXPERT, &mtp_gpu_bytes);
-            ml->ffn_gate_inp_shexp = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__mlp__shared_expert_gate__weight",
+            ml->ffn_gate_inp_shexp = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__mlp__shared_expert_gate__weight",
                 P36_N_EMBD, 1u, &mtp_gpu_bytes);
-            ml->ffn_gate_shexp = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__mlp__shared_expert__gate_proj__weight",
+            ml->ffn_gate_shexp = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__mlp__shared_expert__gate_proj__weight",
                 P36_N_EMBD, P36_N_FF_SHARED, &mtp_gpu_bytes);
-            ml->ffn_up_shexp = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__mlp__shared_expert__up_proj__weight",
+            ml->ffn_up_shexp = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__mlp__shared_expert__up_proj__weight",
                 P36_N_EMBD, P36_N_FF_SHARED, &mtp_gpu_bytes);
-            ml->ffn_down_shexp = bcq_mtp_upload_q8r(&rb, &mtp_st, "mtp__layers__0__mlp__shared_expert__down_proj__weight",
+            ml->ffn_down_shexp = bcq_mtp_upload_dense(&rb, &mtp_st, "mtp__layers__0__mlp__shared_expert__down_proj__weight",
                 P36_N_FF_SHARED, P36_N_EMBD, &mtp_gpu_bytes);
 
             /* MTP routed experts -> layer P36_N_LAYER (40) + dedicated sign buffer */

@@ -17,6 +17,7 @@ Bit-packing matches tests/bcq_bench/bcq_gemv.comp LAYOUT=1 (XCOAL) with packed f
 """
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -85,19 +86,92 @@ def align_u32(arr_u32, align_words=16):
     return arr_u32
 
 
-def pack_matrix_xcoal(codes_u8, scales_f16, codec):
-    """Pack one 2D matrix: codes_u8 [N, K or K/2], scales_f16 [N, ng].
+def _hadamard32():
+    H = np.ones((1, 1), dtype=np.float32)
+    while H.shape[0] < 32:
+        H = np.block([[H, H], [H, -H]])
+    return H / math.sqrt(32.0)
+
+
+H32 = _hadamard32()
+
+
+def make_signs(K, seed):
+    """Deterministic +/-1 sign vector and packed uint32[K/32] bitmask matching bcq_wht32.comp."""
+    rng = np.random.default_rng(seed)
+    bits = rng.integers(0, 2, size=K, dtype=np.uint32)  # 1 -> +1, 0 -> -1
+    words = np.bitwise_or.reduce(
+        bits.reshape(K // 32, 32) << np.arange(32, dtype=np.uint32)[None, :],
+        axis=1,
+    ).astype(np.uint32)
+    s = bits.astype(np.float32) * 2.0 - 1.0
+    return s, words
+
+
+def rot_wht32(W, s):
+    """W [..., K] float32 -> (W * s) @ blockdiag(H32)."""
+    K = W.shape[-1]
+    return ((W * s).reshape(*W.shape[:-1], K // 32, 32) @ H32).reshape(W.shape)
+
+
+def xcoal_groups(K, codec):
+    """Map each column 0..K-1 to its XCOAL scale group index (0..K/128-1)."""
+    W = wpl_of(codec)
+    if codec == 'q8r' or K % W:
+        return np.arange(K, dtype=np.int64) // 128
+    LPR = min(32, K // W)
+    if K % (LPR * W):
+        return np.arange(K, dtype=np.int64) // 128
+    T = K // (LPR * W)
+    XPL = W // 8
+    g = np.empty(K, dtype=np.int64)
+    for t in range(T):
+        for j in range(LPR):
+            li = t * LPR + j
+            for e in range(XPL):
+                xg = (t * XPL + e) * LPR + j
+                g[xg * 8:(xg + 1) * 8] = li * W // 128
+    return g
+
+
+def u8_scale_bytes(scales, ng):
+    """V5-2A expert-scale block: q_g[N, ng] u8 + s_row[N] f16, padded to 4-byte boundary.
+
+    scale_g = q_g * s_row, so a dead/sub-fp16 row stores s_row == 0 and decodes to 0,
+    and individual zero groups store q_g == 0 (BCQ-02 fix: [0, 255] clamp + odd-N padding)."""
+    sc = np.asarray(scales, dtype=np.float32)
+    N = sc.shape[0]
+    assert ng % 4 == 0, ng                      # keeps the u8 array 4-byte aligned (G=128 -> ng = K/128)
+    smax = sc.max(axis=1, keepdims=True) if ng else np.zeros((N, 1), np.float32)
+    srow = (smax / 255.0).astype(np.float16)    # f16[rows]; underflow -> 0 -> row decodes to 0 (guard)
+    den = np.where(srow > 0, srow.astype(np.float32), 1.0)
+    q = np.clip(np.round(sc / den), 0, 255).astype(np.uint8)
+    q_bytes = np.ascontiguousarray(q).reshape(-1)                       # [rows * ng]  u8 group scales
+    s_bytes = np.ascontiguousarray(srow).reshape(-1).view(np.uint8)     # [rows * 2]   f16 row super-scales
+    raw = np.concatenate([q_bytes, s_bytes])
+    rem = len(raw) % 4
+    if rem:
+        raw = np.concatenate([raw, np.zeros(4 - rem, dtype=np.uint8)])
+    return raw, N
+
+
+def pack_matrix_xcoal(codes_u8, scales_f16, codec, expert_scales='fp16'):
+    """Pack one 2D matrix: codes_u8 [N, K or K/2], scales [N, ng].
     Returns (blob_u32 (64B aligned), hi_off_words, sc_off_words, lpr)."""
     N = codes_u8.shape[0]
     ng = scales_f16.shape[1]
     K = codes_u8.shape[1] * (2 if codec in PV else 1)
     assert scales_f16.shape == (N, max(1, (K + 127) // 128)), (codes_u8.shape, scales_f16.shape)
 
-    # Scales: packed float16 -> uint16 -> uint32 words (padded to u32 boundary)
-    sc_u16 = np.ascontiguousarray(scales_f16, dtype=np.float16).view(np.uint16).reshape(-1)
-    if len(sc_u16) & 1:
-        sc_u16 = np.concatenate([sc_u16, np.zeros(1, dtype=np.uint16)])
-    sc_u32 = sc_u16.view(np.uint32)
+    if expert_scales == 'u8':
+        raw, _stride = u8_scale_bytes(scales_f16, ng)
+        sc_u32 = np.ascontiguousarray(raw).view(np.uint32)
+    else:
+        # Scales: packed float16 -> uint16 -> uint32 words (padded to u32 boundary)
+        sc_u16 = np.ascontiguousarray(scales_f16, dtype=np.float16).view(np.uint16).reshape(-1)
+        if len(sc_u16) & 1:
+            sc_u16 = np.concatenate([sc_u16, np.zeros(1, dtype=np.uint16)])
+        sc_u32 = sc_u16.view(np.uint32)
 
     if codec == 'q8r':
         # Signed int8 [-127, 127] stored row-major as uint32 words
@@ -249,6 +323,12 @@ def main():
     ap.add_argument('--out', required=True, help='Output BCQ container directory')
     ap.add_argument('--pack-ple', choices=('skip', 'q4', 'q8', 'bf16'), default='skip',
                     help='Optionally pack the 38 GiB BF16 PLE n-gram table to ple_ngram.bin')
+    ap.add_argument('--ple-manifest', default=None,
+                    help='Existing bcq.json whose ple_ngram entry is copied when --pack-ple skip (a null entry '
+                         'silently disables the n-gram table)')
+    ap.add_argument('--expert-scales', choices=('fp16', 'u8'), default='fp16',
+                    help='MoE expert group scales: fp16 (existing packs) or u8 (1B/group + f16 row super-scale, '
+                         'V5-2A; experts only, trunk stays fp16)')
     ap.add_argument('--layers', type=int, default=None, help='Pack only first N layers (for quick smoke tests)')
     a = ap.parse_args()
 
@@ -396,7 +476,7 @@ def main():
             exp_rot[proj] = bool(m['rotate'])
             exp_seed[proj] = m['seed']
             codes = v['codes'].numpy()
-            scales = v['scales'].numpy().astype(np.float16)
+            scales = v['scales'].numpy()      # pack_matrix casts for fp16; u8 re-derives the grid
             lv = v.get('levels')
             if lv is not None:
                 exp_levels[f'{proj}.{codec}'] = lv.float().numpy().astype(np.float16).astype(float).tolist()
@@ -412,10 +492,11 @@ def main():
         gu_lpr = dn_lpr = 0
         for new_e in range(E):
             orig_e = int(perm[new_e])
+            u8_flag = 0x100 if a.expert_scales == 'u8' else 0
             # gate_up
             c_gu, codes_gu, sc_gu = by_exp['gate_up'][orig_e]
-            b_gu, hi_gu, sc_off_gu, lpr_g = pack_matrix_xcoal(codes_gu, sc_gu, c_gu)
-            etable[new_e, 0] = CODEC_ID[c_gu]
+            b_gu, hi_gu, sc_off_gu, lpr_g = pack_matrix_xcoal(codes_gu, sc_gu, c_gu, a.expert_scales)
+            etable[new_e, 0] = CODEC_ID[c_gu] | u8_flag
             etable[new_e, 1] = cur_words
             etable[new_e, 2] = hi_gu
             etable[new_e, 3] = sc_off_gu
@@ -425,8 +506,8 @@ def main():
             gu_lpr = lpr_g
             # down
             c_dn, codes_dn, sc_dn = by_exp['down'][orig_e]
-            b_dn, hi_dn, sc_off_dn, lpr_d = pack_matrix_xcoal(codes_dn, sc_dn, c_dn)
-            etable[new_e, 4] = CODEC_ID[c_dn]
+            b_dn, hi_dn, sc_off_dn, lpr_d = pack_matrix_xcoal(codes_dn, sc_dn, c_dn, a.expert_scales)
+            etable[new_e, 4] = CODEC_ID[c_dn] | u8_flag
             etable[new_e, 5] = cur_words
             etable[new_e, 6] = hi_dn
             etable[new_e, 7] = sc_off_dn
@@ -489,6 +570,16 @@ def main():
     if a.pack_ple != 'skip':
         ple_info = pack_ple_ngram(reader, f'{a.out}/ple_ngram.bin', a.pack_ple)
         log(f'P6 ple_ngram.bin ({a.pack_ple}): {ple_info["size_bytes"] / 2**30:.2f} GiB')
+    elif a.ple_manifest:
+        with open(a.ple_manifest) as _f:
+            ple_info = json.load(_f).get('ple_ngram')
+        if not ple_info:
+            raise SystemExit(f'--ple-manifest: {a.ple_manifest} carries no ple_ngram entry')
+        target = os.path.join(a.out, ple_info.get('file', 'ple_ngram.bin'))
+        if os.path.exists(target):
+            log(f'P6 ple_ngram: manifest entry copied ({ple_info["size_bytes"] / 2**30:.2f} GiB)')
+        else:
+            log(f'P6 WARNING: ple_ngram entry copied but {target} is missing - symlink it before install')
 
     # ---- Copy tokenizer & config files ----
     for fn in ('config.json', 'tokenizer.json', 'tokenizer_config.json', 'chat_template.jinja', 'generation_config.json'):
@@ -516,6 +607,7 @@ def main():
             'embed_tokens_host': int(emb_u16.nbytes),
         },
         'ple_ngram': ple_info,
+        'expert_scales': a.expert_scales,
         'tensors': tensor_meta,
         'layers': layers_meta,
     }

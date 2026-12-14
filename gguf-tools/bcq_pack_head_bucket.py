@@ -21,11 +21,12 @@ import argparse, json, multiprocessing as mp, os, struct, sys, time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bcq_pack import NF4, align_u32, pack_matrix_xcoal, xcoal_k_map  # noqa: E402
+from bcq_pack import H32, NF4, align_u32, make_signs, pack_matrix_xcoal, rot_wht32, xcoal_k_map  # noqa: E402
 
 G = 128
 NF4F = NF4.astype(np.float32)
 MID = (NF4F[1:] + NF4F[:-1]) / 2
+DEFAULT_CLIPS = ','.join(f'{1.0 - 0.02 * i:.2f}' for i in range(23))  # 1.00..0.56 (23 pts)
 
 
 def log(*a):
@@ -81,9 +82,11 @@ def nf4b_quant(w, clips):
 
 def quant_block(job):
     """One block of cold rows -> (nf4b code words, scales, sq err, sq norm). Columns go in scale-group order."""
-    src, key, V, K, rows, korder, clips = job
+    src, key, V, K, rows, korder, clips, rot_signs = job
     blob, _ = st_tensor(f'{src}/head.safetensors', key)
-    w = q8r_rows(blob, V, K, rows)[:, korder]
+    w_raw = q8r_rows(blob, V, K, rows)
+    w_rot = rot_wht32(w_raw, rot_signs) if rot_signs is not None else w_raw
+    w = w_rot[:, korder]
     cr, s = nf4b_quant(w, clips)
     c = np.empty_like(cr)
     c[:, korder] = cr
@@ -104,7 +107,11 @@ def main():
     ap.add_argument('--mass')
     ap.add_argument('--hot-mass', type=float, default=0.995)
     ap.add_argument('--extra-hot', help='.npy of vocab ids forced hot')
-    ap.add_argument('--clips', default='1.0,0.95,0.9,0.85,0.8,0.75,0.7')
+    ap.add_argument('--clips', default=DEFAULT_CLIPS)
+    ap.add_argument('--rotate', action='store_true',
+                    help='Apply WHT-32 rotation to cold nf4b rows (cuts cold RMSE ~3%% / MSE ~6%%; '
+                         'stores signs__<seed>__<K> in head.safetensors, supported by PreonStar >= 2026-12-14)')
+    ap.add_argument('--seed', type=int, default=77001, help='WHT-32 sign seed when --rotate is set')
     ap.add_argument('--block', type=int, default=8192)
     ap.add_argument('--jobs', type=int, default=8)
     ap.add_argument('--verify', help='pack dir to check against --src')
@@ -141,17 +148,22 @@ def main():
 
     # cold: nf4b, quantised and packed per row block (code words are row-major, so blocks concatenate).
     # An nf4b scale covers XCOAL lanes li = 4g..4g+3 (shader: group li >> 2), not 128 contiguous columns.
+    rot_signs, sign_words, signs_key = None, None, None
+    if a.rotate:
+        rot_signs, sign_words = make_signs(K, a.seed)
+        signs_key = f'signs__{a.seed}__{K}'
     k0, k1, _ = xcoal_k_map(K, 'nf4b')
     korder = np.stack([k0.reshape(K // 32, 16), k1.reshape(K // 32, 16)], axis=1).reshape(-1)
     assert sorted(korder.tolist()) == list(range(K))
-    jobs = [(a.src, ent['key'], V, K, cold[i:i + a.block], korder, clips) for i in range(0, len(cold), a.block)]
+    jobs = [(a.src, ent['key'], V, K, cold[i:i + a.block], korder, clips, rot_signs)
+            for i in range(0, len(cold), a.block)]
     with mp.get_context('fork').Pool(a.jobs) as pool:
         res = pool.map(quant_block, jobs)
     code_w = [r[0] for r in res]
     scales = [r[1] for r in res]
     se = sum(r[2] for r in res)
     sw = sum(r[3] for r in res)
-    log(f'cold nf4b rel_err {np.sqrt(se / sw):.4f}')
+    log(f'cold nf4b{" (WHT-32)" if a.rotate else ""} rel_err {np.sqrt(se / sw):.4f}')
     code_u32 = np.concatenate(code_w)
     sc_u16 = np.concatenate(scales).view(np.uint16).reshape(-1)
     if len(sc_u16) & 1:
@@ -171,6 +183,8 @@ def main():
              ('lm_head', 'U8', None, hot_blob.view(np.uint8)),
              ('lm_head_cold', 'U8', None, cold_blob.view(np.uint8)),
              ('lm_head_perm', 'U32', [V], perm.view(np.uint8))]
+    if sign_words is not None:
+        parts.append((signs_key, 'U32', [len(sign_words)], sign_words.view(np.uint8)))
     hdr, off = {}, 0
     for k, dt, shp, arr in parts:
         hdr[k] = {'dtype': dt, 'shape': shp or [arr.nbytes], 'data_offsets': [off, off + arr.nbytes]}
@@ -189,11 +203,17 @@ def main():
                                            sc_off_words=int(hot_sc), nbytes=int(hot_blob.nbytes))
     bj['tensors']['lm_head_cold.weight'] = {
         'file': 'head.safetensors', 'key': 'lm_head_cold', 'codec': 'nf4b', 'codec_id': 6,
-        'rotate': False, 'seed': None, 'shape': [len(cold), K], 'hi_off_words': int(cold_hi),
+        'rotate': bool(a.rotate), 'seed': int(a.seed) if a.rotate else None,
+        'signs_key': signs_key, 'shape': [len(cold), K], 'hi_off_words': int(cold_hi),
         'sc_off_words': int(cold_sc), 'lpr': 32, 'nbytes': int(cold_blob.nbytes)}
     bj['head_bucket'] = {'n_hot': int(len(hot)), 'n_vocab': int(V), 'cold': 'lm_head_cold.weight',
                          'perm_key': 'lm_head_perm', 'hot_mass': a.hot_mass,
                          'cold_rel_err': round(float(np.sqrt(se / sw)), 6)}
+    if isinstance(bj.get('budget_bytes'), dict):
+        lm_bytes = int(hot_blob.nbytes + cold_blob.nbytes + perm.nbytes + (sign_words.nbytes if sign_words is not None else 0))
+        bj['budget_bytes']['lm_head'] = lm_bytes
+        if 'trunk' in bj['budget_bytes'] and 'experts' in bj['budget_bytes']:
+            bj['budget_bytes']['resident_total'] = int(bj['budget_bytes']['trunk'] + bj['budget_bytes']['experts'] + lm_bytes)
     json.dump(bj, open(f'{a.out}/bcq.json', 'w'), indent=1)
     log('wrote', a.out)
     verify(a.out, blob, V, K)
@@ -227,6 +247,13 @@ def verify(pack, src_blob, V, K):
     out = np.empty((len(rows), K), np.float32)
     out[:, k0] = NF4F[c0] * sc.astype(np.float32)[:, grp][:, :, None, None]
     out[:, k1] = NF4F[c1] * sc.astype(np.float32)[:, grp][:, :, None, None]
+    if ce.get('rotate'):
+        sk = ce['signs_key']
+        sw = st_tensor(f'{pack}/head.safetensors', sk)[0].view(np.uint32)
+        bits = ((sw[:, None] >> np.arange(32, dtype=np.uint32)[None, :]) & np.uint32(1)).reshape(K)
+        s_vec = bits.astype(np.float32) * 2.0 - 1.0
+        # Invert (W * s) @ blockdiag(H32) -> (out @ blockdiag(H32)) * s
+        out = ((out.reshape(len(rows), K // 32, 32) @ H32).reshape(len(rows), K)) * s_vec
     ref = q8r_rows(src_blob, V, K, perm[n_hot:].astype(np.int64)[rows])
     rel = float(np.sqrt(((out - ref) ** 2).sum() / (ref ** 2).sum()))
     log(f'verify: perm ok, {n_hot} hot rows bit-identical, cold sample rel_err {rel:.4f}')

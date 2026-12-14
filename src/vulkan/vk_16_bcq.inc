@@ -707,7 +707,7 @@ int p36_gpu_bcq_register_head_bucket(int32_t hot_id, int32_t cold_id, const uint
     }
     p36_vk_bcq_dense_entry *h = &p36_vk_bcq.dense[hot_id];
     p36_vk_bcq_dense_entry *c = &p36_vk_bcq.dense[cold_id];
-    if (h->codec_id != 8u || c->codec_id != 6u || h->rotate || c->rotate || h->K != c->K ||
+    if (h->codec_id != 8u || c->codec_id != 6u || h->rotate || h->K != c->K ||
         h->N + c->N != V || h->perm_buf || c->perm_buf) {
         pthread_mutex_unlock(&p36_vk_mu);
         return 0;
