@@ -1,0 +1,31 @@
+=== BCQ-06 BF16 MTP Codec Bake-off: pv2 (259.6 MiB) vs pv25+q6r+u8 (292.5 MiB) vs pv3+q6r+u8 (340.5 MiB) ===
+--- pv2: 2K & 8K security (n=128) ---
+  pv2_sec: p36: BCQ MTP loaded: /home/server/bcq-models/swift-qwen4-35b-a3b-bcq-v3/mtp.safetensors (259.6 MiB GPU weights, draft=5, margin=1.00)
+  pv2_sec: p36-bench: spec frontier=2048 calls=40 avg=3.200 histogram=1:5,2:7,3:3,4:25,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+  pv2_sec: 2048,2048,935.39,128,153.97,8204
+  pv2_sec: p36-bench: spec frontier=8192 calls=58 avg=2.207 histogram=1:22,2:16,3:6,4:14,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+  pv2_sec: 8192,6144,964.42,128,114.30,32780
+--- pv2: 8K story (n=128) ---
+  pv2_story: p36: BCQ MTP loaded: /home/server/bcq-models/swift-qwen4-35b-a3b-bcq-v3/mtp.safetensors (259.6 MiB GPU weights, draft=5, margin=1.00)
+  pv2_story: p36-bench: spec frontier=8192 calls=39 avg=3.282 histogram=1:6,2:3,3:4,4:26,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+  pv2_story: 8192,8192,1110.35,128,144.75,32780
+--- pv25: 2K & 8K security (n=128) ---
+  pv25_sec: p36: BCQ MTP loaded: /home/server/.gemini/antigravity-cli/brain/d6913900-2eab-4e1f-8e6f-1701e8629b58/scratch/swift_mtp_pv25/mtp.safetensors (292.4 MiB GPU weights, draft=5, margin=1.00)
+  pv25_sec: p36-bench: spec frontier=2048 calls=47 avg=2.723 histogram=1:15,2:7,3:1,4:24,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+  pv25_sec: 2048,2048,917.08,128,140.85,8204
+  pv25_sec: p36-bench: spec frontier=8192 calls=53 avg=2.415 histogram=1:21,2:9,3:3,4:20,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+  pv25_sec: 8192,6144,953.72,128,124.99,32780
+--- pv25: 8K story (n=128) ---
+  pv25_story: p36: BCQ MTP loaded: /home/server/.gemini/antigravity-cli/brain/d6913900-2eab-4e1f-8e6f-1701e8629b58/scratch/swift_mtp_pv25/mtp.safetensors (292.4 MiB GPU weights, draft=5, margin=1.00)
+  pv25_story: p36-bench: spec frontier=8192 calls=39 avg=3.282 histogram=1:6,2:3,3:4,4:26,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+  pv25_story: 8192,8192,1069.04,128,141.63,32780
+--- pv3: 2K & 8K security (n=128) ---
+  pv3_sec: p36: BCQ MTP loaded: /home/server/.gemini/antigravity-cli/brain/d6913900-2eab-4e1f-8e6f-1701e8629b58/scratch/swift_mtp_pv3/mtp.safetensors (340.4 MiB GPU weights, draft=5, margin=1.00)
+  pv3_sec: p36-bench: spec frontier=2048 calls=40 avg=3.200 histogram=1:5,2:7,3:3,4:25,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+  pv3_sec: 2048,2048,910.14,128,151.45,8204
+  pv3_sec: p36-bench: spec frontier=8192 calls=53 avg=2.415 histogram=1:21,2:9,3:3,4:20,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+  pv3_sec: 8192,6144,950.39,128,123.14,32780
+--- pv3: 8K story (n=128) ---
+  pv3_story: p36: BCQ MTP loaded: /home/server/.gemini/antigravity-cli/brain/d6913900-2eab-4e1f-8e6f-1701e8629b58/scratch/swift_mtp_pv3/mtp.safetensors (340.4 MiB GPU weights, draft=5, margin=1.00)
+  pv3_story: p36-bench: spec frontier=8192 calls=39 avg=3.282 histogram=1:6,2:3,3:4,4:26,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+  pv3_story: 8192,8192,1062.25,128,146.21,32780
