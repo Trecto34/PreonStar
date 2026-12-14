@@ -93,17 +93,28 @@ static inline int qs_caps_batch(uint32_t caps) { return (caps & QS_CAP_BATCH) !=
 static inline uint32_t qs_caps_batch_bit(int mtp_sessions, int disabled) {
     return (mtp_sessions || disabled) ? 0u : QS_CAP_BATCH;
 }
-/* Bit 2 (4u) is reserved for a batched MTP step (QS_CAP_BATCH_MTP): not used here, never reuse it.
- * JSON mode: bit 3 = this last stage serves QS_SF_JSON on a QS_F_SAMPLE STEP (p36_qstage_sample.h). An older worker sends
+/* JSON mode: bit 3 = this last stage serves QS_SF_JSON on a QS_F_SAMPLE STEP (p36_qstage_sample.h). An older worker sends
  * 0 and refuses the flag; the coordinator then keeps refusing response_format with --qpool. Bits 4..7 stay reserved: 0. */
-#define QS_CAP_BATCH_MTP_RESERVED 4u
 #define QS_CAP_JSON 8u
 #define QS_CAP_MTP_DRAFT_MASK 0xff00u   /* bits 8..15: mtp_draft_tokens (qs_caps_make) */
+/* MTP by load (rebase/mtp_by_load/DESIGN.md, PROPOSED, needs Enki's sign-off): bit 2 QS_CAP_BATCH_MTP = this last stage
+ * holds an MTP head AND runs a QS_STEP_BATCH whose rows carry QS_BR_MTP_FILL as one forward plus a per-row MTP fill
+ * (the single-session fill call of a 1-row STEP). Such a worker also sets QS_CAP_BATCH: the bit means "batches run as
+ * one forward" again, now true for MTP workers. batch_mtp_disabled = P36_QSTAGE_BATCH_MTP=0: the old rule. */
+#define QS_CAP_BATCH_MTP 4u
+static inline int qs_caps_batch_mtp(uint32_t caps) { return qs_caps_batch(caps) && (caps & QS_CAP_BATCH_MTP) != 0u; }
+static inline uint32_t qs_caps_batch_bits(int mtp_sessions, int disabled, int batch_mtp_disabled) {
+    if (disabled) return 0u;
+    if (!mtp_sessions) return QS_CAP_BATCH;
+    return batch_mtp_disabled ? 0u : (QS_CAP_BATCH | QS_CAP_BATCH_MTP);
+}
+/* May a plain continuous row go into a QS_STEP_BATCH? fill = the row fills the MTP KV on the last stage. */
+static inline int qs_batch_row_ok(uint32_t caps, int fill) { return fill ? qs_caps_batch_mtp(caps) : qs_caps_batch(caps); }
 /* every capability bit is its own: OR == sum means no two share a bit (as the STEP flag check) */
-_Static_assert((QS_CAP_MTP | QS_CAP_BATCH | QS_CAP_BATCH_MTP_RESERVED | QS_CAP_JSON | QS_CAP_MTP_DRAFT_MASK) ==
-               (QS_CAP_MTP + QS_CAP_BATCH + QS_CAP_BATCH_MTP_RESERVED + QS_CAP_JSON + QS_CAP_MTP_DRAFT_MASK),
+_Static_assert((QS_CAP_MTP | QS_CAP_BATCH | QS_CAP_BATCH_MTP | QS_CAP_JSON | QS_CAP_MTP_DRAFT_MASK) ==
+               (QS_CAP_MTP + QS_CAP_BATCH + QS_CAP_BATCH_MTP + QS_CAP_JSON + QS_CAP_MTP_DRAFT_MASK),
                "QS_CAP_* bits are disjoint");
-_Static_assert(QS_CAP_BATCH_MTP_RESERVED == 4u && QS_CAP_JSON == 8u, "caps bit 2 = BATCH_MTP (reserved), bit 3 = JSON");
+_Static_assert(QS_CAP_BATCH_MTP == 4u && QS_CAP_JSON == 8u, "caps bit 2 = BATCH_MTP, bit 3 = JSON");
 static inline int qs_caps_json(uint32_t caps) { return (caps & QS_CAP_JSON) != 0u; }
 typedef struct { uint32_t slot, pos0, n_tok, flags; } qs_step;
 /* QS_STEP_BATCH header and row. magic tells a batch reply from a STEP reply (a STEP echo starts with its slot, which is
@@ -112,7 +123,14 @@ typedef struct { uint32_t slot, pos0, n_tok, flags; } qs_step;
 #define QS_BSTEP_MAGIC 0x31425351u   /* "QSB1" */
 #define QS_MAX_BATCH 4u              /* == P36_RPC_MAX_ROWS: rows of one decode boundary */
 typedef struct { uint32_t magic, n_rows, flags, seq; } qs_bstep;
-typedef struct { uint32_t slot, pos0, extra_len, pad; } qs_brow;
+typedef struct { uint32_t slot, pos0, extra_len, rflags; } qs_brow;
+/* qs_brow.rflags (was the reserved pad, which had to be 0): per-row flags. MTP by load (PROPOSED): bit 0
+ * QS_BR_MTP_FILL = last stage only, fill this row's MTP KV (as QS_F_MTP_FILL on a 1-row STEP); only to a worker with
+ * QS_CAP_BATCH_MTP. Every other bit is reserved and must be 0 (QS_PE_BATCH). */
+#define QS_BR_MTP_FILL 1u
+#define QS_BR_KNOWN QS_BR_MTP_FILL
+/* Does the last stage fill this row? (--mtp-fill always fills every row, as for a STEP.) */
+static inline int qs_brow_fill(uint32_t rflags, int fill_always) { return fill_always || (rflags & QS_BR_MTP_FILL) != 0u; }
 /* commit: n = commit_n; rewind: n = keep_n. start = position of the verify's first row (the session position before
  * the verify). verify_n = rows of that verify. The worker keeps the verify tokens from the STEP, none travel here. */
 typedef struct { uint32_t slot, start, verify_n, n; } qs_spec_ctl;
@@ -124,8 +142,10 @@ typedef struct { uint32_t slot, snap_id, pos, pad; } qs_snap;
 typedef struct { uint32_t slot, rows; uint64_t key; } qs_save;
 typedef struct { int32_t status; uint32_t pad; uint64_t bytes; } qs_save_res;
 typedef struct { uint32_t slot, n_tok; uint64_t key; } qs_load;
-/* logits = 1: the record held the last stage's logits for position rows (a sample-only STEP at rows is served). */
-typedef struct { int32_t status; uint32_t rows, logits, pad; } qs_load_res;
+/* logits = 1: the record held the last stage's logits for position rows (a sample-only STEP at rows is served).
+ * mtp_end (card #280, PROPOSED, was pad = 0): the last stage's MTP KV watermark after the load (version 2 record), <= rows.
+ * 0 = a hole: a version 1 record, a stage without MTP, or a worker from before card #280 (which sends 0 here). */
+typedef struct { int32_t status; uint32_t rows, logits, mtp_end; } qs_load_res;
 /* Record file name of a stage (worker side). */
 static inline int qs_ckpt_name(char *out, size_t cap, const char *dir, uint64_t key, uint32_t lo, uint32_t hi) {
     return snprintf(out, cap, "%s/q4p-%016llx-%u-%u.q4sc", dir, (unsigned long long)key, lo, hi);
@@ -345,5 +365,12 @@ static inline uint32_t qs_mtp_kv_rewind(uint32_t end, uint32_t start_pos, uint32
 }
 /* A speculative cycle may start at pos only when the MTP KV is complete up to it. */
 static inline int qs_mtp_kv_ready(uint32_t end, uint32_t pos) { return end == pos; }
+/* Card #280. WP7 ROLLBACK to a snapshot at pos taken with watermark snap_end (<= pos): the snapshot's watermark, unless
+ * the live one was cut below it since (a rollback to a lower snapshot, after which a draft may have written MTP KV rows
+ * under snap_end): then the hole stays at the live value. Coordinator mirror and worker use the same rule. */
+static inline uint32_t qs_mtp_kv_after_rollback(uint32_t live_end, uint32_t snap_end, uint32_t pos) {
+    uint32_t e = snap_end < pos ? snap_end : pos;
+    return live_end < e ? live_end : e;
+}
 
 #endif

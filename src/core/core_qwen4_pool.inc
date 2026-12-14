@@ -130,6 +130,7 @@ typedef struct {
     bool bias_known[QS_MAX_SLOTS];
     /* snap_pos[slot][k]: position of snapshot slot k on EVERY stage (S1 and each worker took it), UINT32_MAX = none */
     uint32_t snap_pos[QS_MAX_SLOTS][2];
+    uint32_t snap_mtp[QS_MAX_SLOTS][2]; /* card #280: mtp_end mirror when snapshot k was issued (= the worker's at the snapshot) */
     bool snap_on;                       /* P36_QPOOL_SNAP != 0: snapshot at the end of a prompt (rollback target) */
     bool snap_legacy;                   /* P36_QPOOL_SNAP=legacy: the old rule (every slice end, behind a full drain) */
     bool snap_ok;                       /* every worker answered a SNAPSHOT with 0 once: ordered snapshots are safe */
@@ -1149,6 +1150,9 @@ static int q4pool_snapshot(q4p_pool *Q, p36_session *s, uint32_t snap_id) {
     const bool ordered = Q->nw == 1 && Q->snap_ok && !Q->snap_legacy;
     pthread_mutex_lock(&Q->mu);
     const uint32_t ring_open = Q->tail - Q->head;
+    /* card #280: the mirror advances when a step is sent, and the worker runs the SNAPSHOT after every step sent before
+     * it, so this is the worker's watermark at its snapshot */
+    Q->snap_mtp[slot][snap_id] = Q->mtp_end[slot];
     pthread_mutex_unlock(&Q->mu);
     const double t0 = q4p_now_ms();
     if (!ordered && !q4p_quiesce(Q)) return -EIO;
@@ -1222,7 +1226,7 @@ static int q4pool_rollback(q4p_pool *Q, p36_session *s, uint32_t snap_id) {
     }
     Q->remote_len[slot] = pos;
     Q->logits_pos[slot] = UINT32_MAX;
-    Q->mtp_end[slot] = qs_mtp_kv_rewind(Q->mtp_end[slot], pos, 0u);
+    Q->mtp_end[slot] = qs_mtp_kv_after_rollback(Q->mtp_end[slot], Q->snap_mtp[slot][snap_id], pos);   /* card #280: = worker */
     s->logits_stale = false;   /* S1 holds no logits; the pool's own mirror is logits_pos */
     s->q4p_pref_valid = false;
     s->q4p_logits_deferred = false;
@@ -1305,9 +1309,10 @@ static int q4pool_save_disk(q4p_pool *Q, p36_session *s, uint64_t key, FILE *fp,
 }
 
 /* LOAD: every worker loads its record of `key`; S1 loads its own from fp (rec bytes). On success every stage stands at
- * tokens[0..rows) and *logits says whether the last stage holds the logits of position rows. */
+ * tokens[0..rows) and *logits says whether the last stage holds the logits of position rows. *mtp_end = the last
+ * stage's MTP KV watermark after the load (card #280; 0 = hole, also from a worker that predates it). */
 static int q4pool_load_disk(q4p_pool *Q, p36_session *s, uint32_t rows, uint64_t key, const int32_t *tokens, FILE *fp,
-                            uint64_t rec, bool *logits, char *err, size_t errlen) {
+                            uint64_t rec, bool *logits, uint32_t *mtp_end, char *err, size_t errlen) {
     const uint32_t slot = (uint32_t)s->q4p_slot;
     const size_t fl = sizeof(qs_load) + (size_t)rows * 4u;
     uint8_t *frame = (uint8_t *)malloc(fl);
@@ -1336,6 +1341,7 @@ static int q4pool_load_disk(q4p_pool *Q, p36_session *s, uint32_t rows, uint64_t
     if (lrc == 0) lrc = p36_qwen4_stage_load_finish(s, tokens, rows, err, errlen);
     int rc = 0;
     *logits = false;
+    *mtp_end = 0u;
     for (int k = 0; k < Q->nw; k++) {
         uint32_t t = 0;
         size_t len = 0;
@@ -1361,7 +1367,10 @@ static int q4pool_load_disk(q4p_pool *Q, p36_session *s, uint32_t rows, uint64_t
             rc = lr.status ? lr.status : -EBADMSG;
             if (err && errlen) snprintf(err, errlen, "%s could not load its stage record: %d", q4p_who(Q, k), (int)lr.status);
         }
-        if (k == Q->nw - 1 && lr.status == 0) *logits = lr.logits != 0u;
+        if (k == Q->nw - 1 && lr.status == 0) {
+            *logits = lr.logits != 0u;
+            *mtp_end = lr.mtp_end <= rows ? lr.mtp_end : 0u;   /* card #280 (PROPOSED wire: was pad = 0) */
+        }
     }
     if (lrc != 0 && rc == 0) rc = lrc;
     return rc;
@@ -1456,7 +1465,8 @@ static int q4pool_payload_load(p36_session *s, FILE *fp, uint64_t bytes, char *e
     if (q4p_is_broken(Q) && !q4p_try_reconnect(Q)) { rc = -EIO; if (err && errlen) snprintf(err, errlen, "pool broken"); goto out; }
     if (!q4p_quiesce(Q)) { rc = -EIO; if (err && errlen) snprintf(err, errlen, "pool broken"); goto out; }
     Q->snap_pos[sl][0] = Q->snap_pos[sl][1] = UINT32_MAX;   /* a load moves every stage off its snapshots */
-    rc = q4pool_load_disk(Q, s, rows, key, tok, fp, rec, &logits, err, errlen);
+    uint32_t mtp_end = 0u;
+    rc = q4pool_load_disk(Q, s, rows, key, tok, fp, rec, &logits, &mtp_end, err, errlen);
     if (rc != 0) {
         p36_session_invalidate(s);   /* S1 and the workers may disagree: the next forward restarts every stage at 0 */
         Q->logits_pos[sl] = UINT32_MAX;
@@ -1464,13 +1474,13 @@ static int q4pool_payload_load(p36_session *s, FILE *fp, uint64_t bytes, char *e
     }
     Q->remote_len[sl] = rows;
     Q->logits_pos[sl] = logits ? rows : UINT32_MAX;
-    Q->mtp_end[sl] = 0u;           /* the worker does not know where the MTP KV ends after a load */
+    Q->mtp_end[sl] = mtp_end;      /* card #280: the worker's restored watermark (0 = hole: v1 record or older worker) */
     s->logits_stale = false;       /* S1 holds no logits; the pool mirror is logits_pos */
     s->q4p_pref_valid = false;
     s->q4p_logits_deferred = false;
     if (getenv("P36_SNAP_PROF"))
-        fprintf(stderr, "p36 qpool: slot %d loaded %u rows (key %016llx), last stage logits %s\n", sl, rows,
-                (unsigned long long)key, logits ? "restored" : "absent");
+        fprintf(stderr, "p36 qpool: slot %d loaded %u rows (key %016llx), last stage logits %s, mtp_end %u\n", sl, rows,
+                (unsigned long long)key, logits ? "restored" : "absent", mtp_end);
 out:
     pthread_mutex_unlock(&Q->op_mu);
     free(tok);
@@ -1624,6 +1634,9 @@ static bool q4p_batch_ok(q4p_pool *Q) {
     return Q->batch_on && Q->nw == 1 && qs_caps_batch(__atomic_load_n(&Q->caps, __ATOMIC_ACQUIRE));
 }
 
+/* Does a plain step of s fill the MTP KV on the last stage? (as q4p_step: an MTP-on request, or --qpool-mtp-fill always) */
+static bool q4p_row_fill(const q4p_pool *Q, const p36_session *s) { return s->q4p_mtp || Q->mtp_fill == 2; }
+
 /* Push a batch ring entry, then send the QS_STEP_BATCH frame in Q->m1 to the worker (one worker: the last stage). */
 static bool q4p_push_send_batch(q4p_pool *Q, const q4p_ent *tmpl, size_t frame_len) {
     pthread_mutex_lock(&Q->mu);
@@ -1674,6 +1687,9 @@ static int q4p_submit_group(q4p_pool *Q, p36_session **ss, const int *tokens, ui
         rows[r].slot = t.bslot[r];
         rows[r].pos0 = t.bpos[r];
         rows[r].extra_len = sample ? s->q4p_extra_len : 0u;
+        /* MTP by load: an MTP-fill row keeps the MTP KV complete through plain batched steps (QS_BR_MTP_FILL, sent only
+         * when the last stage reported QS_CAP_BATCH_MTP: submit_many checked qs_batch_row_ok) */
+        rows[r].rflags = q4p_row_fill(Q, s) ? QS_BR_MTP_FILL : 0u;
         extras[r] = sample ? s->q4p_extra : NULL;
         tk[r] = (int32_t)tokens[r];
     }
@@ -1706,7 +1722,7 @@ static int q4p_submit_group(q4p_pool *Q, p36_session **ss, const int *tokens, ui
     for (uint32_t r = 0; r < n; r++) {   /* as q4p_step for each row (pos0 > 0: a decode never restarts a slot) */
         p36_session *s = ss[r];
         const uint32_t slot = t.bslot[r];
-        Q->mtp_end[slot] = qs_mtp_kv_advance(Q->mtp_end[slot], t.bpos[r], 1u, 0);
+        Q->mtp_end[slot] = qs_mtp_kv_advance(Q->mtp_end[slot], t.bpos[r], 1u, (rows[r].rflags & QS_BR_MTP_FILL) != 0u);
         if (sample) {
             qs_sample_req rq;
             memcpy(&rq, s->q4p_extra, sizeof(rq));
@@ -1750,8 +1766,10 @@ int p36_pool_decode_submit_many(p36_engine *e, p36_session **ss, const int *toke
         p36_session *s = ss[i];
         if (!s || q4p_of(s->engine) != Q) { if (Q4P_ERR(i)) snprintf(Q4P_ERR(i), errlen, "not a session of this pool"); continue; }
         if (q4p_cont_check(Q, s, Q4P_ERR(i), errlen) != 0) continue;
-        /* a JSON-mode sample (QS_SF_JSON) runs as a single STEP: QS_STEP_BATCH carries no JSON state */
-        const bool batchable = q4p_batch_ok(Q) && !s->q4p_mtp && Q->mtp_fill != 2 && !(s->q4p_armed && s->q4p_json);
+        /* MTP by load: an MTP-fill row joins a group when the last stage fills batch rows (QS_CAP_BATCH_MTP).
+         * A JSON-mode sample (QS_SF_JSON) runs as a single STEP: QS_STEP_BATCH carries no JSON state. */
+        const bool batchable = q4p_batch_ok(Q) && qs_batch_row_ok(__atomic_load_n(&Q->caps, __ATOMIC_ACQUIRE), q4p_row_fill(Q, s)) &&
+                               !(s->q4p_armed && s->q4p_json);
         if (!batchable) { single[ns++] = i; continue; }
         const int k = s->q4p_armed ? 1 : 0;
         lst[k][nl[k]++] = i;
@@ -2186,6 +2204,22 @@ fail:
 /* ---- Pooled MTP, the p36_pool_spec_* interface ---- */
 void p36_pool_session_set_mtp(p36_session *s, bool on) { if (s) s->q4p_mtp = on; }
 
+/* MTP by load: verify-row cap of the next spec steps (qs_spec_req.draft_cap; above QS_MAX_VERIFY = the worker's own). */
+void p36_pool_session_set_draft_cap(p36_session *s, uint32_t verify_rows) {
+    if (s) s->q4p_draft_cap = verify_rows > QS_MAX_VERIFY ? 0u : verify_rows;
+}
+
+int p36_pool_mtp_draft_tokens(p36_engine *e) {
+    q4p_pool *Q = q4p_of(e);
+    const uint32_t caps = Q ? __atomic_load_n(&Q->caps, __ATOMIC_ACQUIRE) : 0u;
+    return qs_caps_mtp(caps) ? qs_caps_mtp_draft(caps) : 0;
+}
+
+bool p36_pool_batch_mtp(p36_engine *e) {
+    q4p_pool *Q = q4p_of(e);
+    return Q && q4p_batch_ok(Q) && qs_caps_batch_mtp(__atomic_load_n(&Q->caps, __ATOMIC_ACQUIRE));
+}
+
 /* One worker whose CREATE reply carried QS_CAP_MTP. Two workers (3 stages) are refused: QS_SPEC_COMMIT / _REWIND replies
  * on worker A's fd would be read by the relay thread, which expects STEP results (not solved yet). */
 bool p36_pool_spec_supported(p36_engine *e) {
@@ -2211,7 +2245,8 @@ static int q4p_spec_extra(q4p_pool *Q, p36_session *s, const p36_remote_sample *
         return -1;
     }
     if (q4p_build_extra(Q, s, rq, err, errlen) != 0) return -1;
-    const qs_spec_req sq = { budget, 0u, forced >= 0 ? QS_SQ_TOKEN : 0u, forced >= 0 ? (uint32_t)forced : 0u };
+    /* draft_cap: MTP by load (k drafts = k + 1 verify rows), 0 = the worker's own cap (the fixed-mode path) */
+    const qs_spec_req sq = { budget, s->q4p_draft_cap, forced >= 0 ? QS_SQ_TOKEN : 0u, forced >= 0 ? (uint32_t)forced : 0u };
     memcpy(s->q4p_extra + s->q4p_extra_len, &sq, sizeof(sq));
     s->q4p_extra_len += (uint32_t)sizeof(sq);
     return 0;
@@ -2447,6 +2482,9 @@ int p36_pool_sample_now(p36_session *s, const p36_remote_sample *rq, p36_remote_
 }
 void p36_pool_session_set_mtp(p36_session *s, bool on) { (void)s; (void)on; }
 bool p36_pool_spec_supported(p36_engine *e) { (void)e; return false; }
+void p36_pool_session_set_draft_cap(p36_session *s, uint32_t verify_rows) { (void)s; (void)verify_rows; }
+int p36_pool_mtp_draft_tokens(p36_engine *e) { (void)e; return 0; }
+bool p36_pool_batch_mtp(p36_engine *e) { (void)e; return false; }
 int p36_pool_spec_start(p36_session *s, const p36_remote_sample *rq, uint32_t draft_cap, p36_pool_spec_result *out,
                         char *err, size_t errlen) {
     (void)s; (void)rq; (void)draft_cap; (void)out; if (err && errlen) snprintf(err, errlen, "no GPU"); return -1;
