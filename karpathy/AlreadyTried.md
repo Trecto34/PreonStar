@@ -5161,3 +5161,15 @@ Worktree `.worktrees/preonstar-opt` (branch `opt/preonstar-20261213`, base `67dd
 Two open PS items overlap entries already closed above in this file; do not start them without the `reconsider_if` in the original entry:
 * **PS-16 "MoE expert dedup for MTP verify"** == "MTP verify: read each shared expert once across verify rows (gate/up dedupe) — REJECTED, neutral (2026-10-27)": 16.7% duplicate slots, saved reads spent by the owner workgroup serialising the shared rows (+0.2% MTP, -0.76% plain). The `pv3` LDS/`xv` half of PS-16 was measured and rejected above (PS-03).
 * **PS-18 "fuse `hc_combine` + next `hc_norm`"** == "Qwen4 HC combine folded into the following norm (2026-12-04): bit-identical, kernel -17%, REJECTED on wall decode (-0.8..-1.1%)": per-dispatch cost outside the kernel dominates. The other PS-18 sub-items (`bcq_wht32` overlap, tiny `q8r` merges, GDN state coalescing, `FlashHead`) are not in the ledger.
+
+## 2026-12-13 Qwen4 BCQ `p36-server`: `--ban-text` GPU `topk64` path & `P36_DR_PLAIN_GATED` MTP KV skip (PS-11) — REJECTED, reverted
+
+* **What was tested:**
+  * **v1:** `p36_session_sample_penalized_gpu` running `logits_penalize_rows_apply` → `topk64.comp` → `logits_penalize_rows_restore` on GPU for plain decode when `--ban-text` / penalties are active, plus `if (n_tokens > 0)` guarding the two 1 MB `memset`s in `p36_sample_logits_penalized`, plus `q4_mtp_skip_prefill_kv` skipping the duplicate `p36_qwen4_mtp_prefill_kv` on `P36_DR_PLAIN_GATED`.
+  * **v2:** CPU path kept (no second GPU fence drain), keeping only the `if (n_tokens > 0)` 2 MB `memset` guard + `q4_mtp_skip_prefill_kv`.
+* **Measured (`p36-server`, `swift-qwen4-35b-a3b-bcq-v3`, `--ban-text — --ban-text – --temp 0.6 --top-p 0.95 --top-k 20 -ctk q8_0 -ctv q8_0`, 3 prompts × 2 seeds = 6 reqs/rep, ABBA `ctl/cand/cand/ctl`, `karpathy/evidence/raw/preonstar-20261213/ps11-v{1,2}-server-abba.txt`):**
+  * **Parity:** greedy identical (`banned_char_present=False`), `6/6` sampled token-identical with same seed.
+  * **v1 plain:** ctl median `99.96` (`98.29 / 101.32`) vs cand `97.71` (`97.06 / 98.50`) — **−2.2%** (adding a second synchronous GPU fence wait for `apply + topk64 + readback + restore` after `p36_forward_tokens_vulkan`'s existing `top2` drain costs more on BC-250 UMA than reading 1 MB `rt->logits` and scanning on CPU).
+  * **v1 MTP (`--mtp-draft 5 --mtp-margin 3.0`):** ctl median `134.19` vs cand `133.75` — flat (−0.3%).
+  * **v2 plain:** ctl median `98.15` (`98.49 / 97.98`) vs cand `96.42` (`97.12 / 94.60`) — inside ±2.5 t/s server-launch UMA page-placement jitter; no win.
+* `reconsider_if`: `p36_forward_tokens_vulkan` stops running `top2` + fence drain before stochastic sampling, so `apply + topk64` folds into the **single** forward command buffer with zero extra fence round-trip.

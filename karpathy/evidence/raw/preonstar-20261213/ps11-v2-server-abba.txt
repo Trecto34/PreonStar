@@ -1,0 +1,9 @@
+=== MODE: plain (ABBA: ctl, cand, cand, ctl) ===
+  rep=0 ctl  med= 98.49 t/s  all=[97.94, 98.49, 96.0, 98.15, 98.91, 99.18]
+  rep=1 cand med= 97.12 t/s  all=[97.03, 97.12, 96.48, 96.42, 97.31, 97.25]
+  rep=2 cand med= 94.60 t/s  all=[94.6, 95.2, 93.62, 94.51, 94.34, 95.76]
+  rep=3 ctl  med= 97.98 t/s  all=[97.23, 97.98, 96.92, 98.36, 97.36, 98.76]
+  greedy identical: True (banned_char_present=False)
+  sampled token-identical (same seed): 6/6
+  SUMMARY plain ctl : median=98.15 mean=97.94 n=12
+  SUMMARY plain cand: median=96.42 mean=95.80 n=12

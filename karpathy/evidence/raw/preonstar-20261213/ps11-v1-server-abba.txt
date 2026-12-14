@@ -1,0 +1,16 @@
+=== MODE: plain (ABBA: ctl, cand, cand, ctl) ===
+  rep=0 ctl  med= 98.29 t/s  all=[97.2, 98.43, 97.23, 98.44, 98.29, 97.09]
+  rep=1 cand med= 97.06 t/s  all=[97.06, 96.56, 96.06, 96.81, 97.61, 99.09]
+  rep=2 cand med= 98.50 t/s  all=[98.5, 98.37, 96.95, 98.51, 97.71, 99.13]
+  rep=3 ctl  med=101.32 t/s  all=[101.45, 101.29, 100.51, 99.96, 101.32, 101.33]
+  greedy identical: True (banned_char_present=False)
+  sampled token-identical (same seed): 6/6
+  SUMMARY plain ctl : median=99.96 mean=99.38 n=12
+  SUMMARY plain cand: median=97.71 mean=97.70 n=12
+=== MODE: mtp (ABBA: ctl, cand, cand, ctl) ===
+  rep=0 ctl  med=134.90 t/s  all=[121.65, 116.51, 134.9, 137.03, 147.88, 131.0]
+  rep=1 cand med=133.75 t/s  all=[120.9, 116.38, 133.75, 136.89, 147.63, 130.57]
+  rep=2 cand med=134.32 t/s  all=[121.21, 117.09, 134.32, 136.58, 147.78, 131.22]
+  rep=3 ctl  med=134.19 t/s  all=[121.41, 115.96, 134.19, 137.17, 148.05, 130.78]
+  SUMMARY mtp ctl : median=134.19 mean=131.38 n=12
+  SUMMARY mtp cand: median=133.75 mean=131.19 n=12
