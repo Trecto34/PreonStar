@@ -269,7 +269,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     }
 
     buf text = {0};
-    bool reply_code = false;
+    struct reply_code reply_code = {0};
     p36_tokens generated_tokens = {0};
     size_t plain_stream_pos = 0;
     size_t stop_scan_from = 0;
@@ -632,7 +632,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                     slot->session, temperature, top_k, top_p, min_p,
                     generated_tokens.v, generated_tokens.len,
                     presence_penalty, frequency_penalty, repeat_penalty, &bias, &rng);
-            if (j->req.response_language && token >= 0 && !reply_code && !in_think_now && !in_tool_call &&
+            if (j->req.response_language && token >= 0 && !in_think_now && !in_tool_call &&
                 !j->req.json_mode && !bias.n && !p36_engine_spec_enabled(s->engine)) {
                 size_t safe = utf8_stream_safe_len(text.ptr, 0, text.len, false);
                 const char *tail = text.ptr ? text.ptr + safe : "";
@@ -648,8 +648,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                     }
                     size_t len = 0;
                     char *piece = p36_token_text(s->engine, candidate, &len);
-                    bool retry = !piece || reply_candidate_mismatch(j->req.response_language,
-                                                                  tail, pending, piece, len);
+                    bool retry = !piece || reply_piece_mismatch(j->req.response_language, reply_code,
+                                                              tail, pending, piece, len);
                     bool strong = pending || !piece;
                     for (size_t k = 0; retry && !strong && k < len; k++)
                         strong = (unsigned char)piece[k] >= 0x80;
@@ -862,8 +862,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
             size_t piece_len = 0;
             char *piece = p36_token_text(s->engine, token, &piece_len);
-            if (j->req.response_language && !in_think_now && !in_tool_call && piece)
-                reply_code = reply_code_state(reply_code, piece, piece_len);
+            if (j->req.response_language && !in_think_now && !in_tool_call && piece) {
+                for (size_t k = 0; k < piece_len; k++) reply_code_byte(&reply_code, piece[k]);
+            }
             completion++;
             kept++;
             p36_tokens_push(&generated_tokens, token);

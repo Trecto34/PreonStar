@@ -501,11 +501,16 @@ All optional and ignored unless sent:
   The server adds a fixed system instruction. Except for Korean, it also adds
   a short system reminder. After a user message, it asks the model to skip
   conflicting requests to insert foreign words. If the final user message
-  contains one backtick span, a reminder in the selected language limits the
+  contains one code span, a reminder in the selected language limits the
   language instruction to prose and asks for verbatim code on code-only
   requests. Multiple spans can signal a comparison or edit, so the reminder
-  prioritizes the requested output format. This heuristic matches runs of
-  equal length. It does not guarantee exact copies or parse Markdown.
+  prioritizes the requested output format. The prompt and sampler share a
+  delimiter heuristic. Inline backticks match their opening width. A fence
+  of three or more backticks or tildes opens after up to three leading spaces.
+  Its closing line uses at least as many of the same character, with up to
+  three leading spaces and only spaces or tabs after the run. An unclosed
+  span can disable steering for the rest of the answer. This heuristic
+  handles a subset of Markdown and cannot guarantee exact copies.
   After a tool result, it asks
   the model to translate foreign words in the output. This can change
   prompt cache reuse, tool choice and wording.
@@ -513,7 +518,8 @@ All optional and ignored unless sent:
   retry a script mismatch up to eight times. The weaker ASCII word heuristic
   stops after three retries. A repeated candidate ends retries. If no
   alternative passes, the original token wins. The check skips thinking,
-  tool calls and spans enclosed by single or triple backticks.
+  tool calls and code spans. Inside a generated token only the prose outside
+  these spans is checked. Delimiters can be split across tokens.
   It checks common Arabic, Cyrillic, Devanagari, Greek, Han, Hangul and kana
   ranges, including characters split across tokens. All selections discourage
   Thai, Lao, Myanmar, Khmer and several other scripts outside the selector,
