@@ -330,8 +330,18 @@ static int p36_vk_matmul_q8_0_f32b_nx(p36_gpu_tensor *out,
     if (ok) {
         const p36_gpu_tensor *bindings[3] = { weights, x, out };
         const char *op = p36_vk.prof_ops ? p36_vk_q8_0_op_name(out_dim, blocks, n_tok) : "dense_q8_0";
-        ok = p36_vk_run_unlocked(op, &p36_vk.matmul_q8_0_f32b_nx, bindings, &push, sizeof(push),
-                                 gx, gy, 1);
+        p36_vk_kernel *kernel = &p36_vk.matmul_q8_0_f32b_nx;
+        /* A/B gate P36_VK_UPSTREAM_VERIFY: 2..4 rows per workgroup share each activation load
+         * (128 lanes, same reduction as matmul_q8_0_f32b). out_dim % 4 keeps the row tail in range. */
+        if (n_tok >= 2 && n_tok <= 8 && p36_vk_upstream_verify() && p36_vk.bc250 &&
+            p36_vk.subgroup_size == 64u && blocks >= 32u && out_dim >= 1024u && out_dim % 4u == 0u) {
+            uint32_t rows = n_tok == 2 ? 2u : 4u;
+            uint32_t tiles = ((uint32_t)out_dim + rows - 1u) / rows;
+            gx = tiles > 16384u ? 16384u : tiles;
+            gy = (tiles + 16383u) / 16384u;
+            kernel = &p36_vk.matmul_q8_0_verify[n_tok - 2u];
+        }
+        ok = p36_vk_run_unlocked(op, kernel, bindings, &push, sizeof(push), gx, gy, 1);
     }
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;
@@ -493,22 +503,27 @@ int p36_gpu_matmul_q8_0_scaled_tensor(p36_gpu_tensor *out,
     return 1;
 }
 
-int p36_gpu_shared_ffn_decode_tensor(p36_gpu_tensor *out,
-                                      p36_gpu_tensor *mid,
-                                      const p36_gpu_tensor *x,
-                                      const p36_gpu_tensor *scalar,
-                                      const void *model_map,
-                                      uint64_t model_size,
-                                      uint64_t gate_offset,
-                                      uint64_t up_offset,
-                                      uint64_t down_offset,
-                                      uint32_t in_dim,
-                                      uint32_t mid_dim,
-                                      uint32_t out_dim,
-                                      float gate_scale,
-                                      float up_scale,
-                                      float down_scale) {
+/* n_tok rows of the shared expert (n_tok 2..8 only with the A/B gate P36_VK_UPSTREAM_VERIFY).
+ * With the gate off, n_tok > 1 returns 0 before any work so the caller's per-row loop runs. */
+int p36_gpu_shared_ffn_rows_tensor(p36_gpu_tensor *out,
+                                   p36_gpu_tensor *mid,
+                                   const p36_gpu_tensor *x,
+                                   const p36_gpu_tensor *scalar,
+                                   const void *model_map,
+                                   uint64_t model_size,
+                                   uint64_t gate_offset,
+                                   uint64_t up_offset,
+                                   uint64_t down_offset,
+                                   uint32_t in_dim,
+                                   uint32_t mid_dim,
+                                   uint32_t out_dim,
+                                   float gate_scale,
+                                   float up_scale,
+                                   float down_scale,
+                                   uint32_t n_tok) {
     uint64_t in_blocks, mid_blocks, gate_bytes, down_bytes;
+    if (n_tok == 0 || n_tok > 8) return 0;
+    if (n_tok > 1 && (!p36_vk_upstream_verify() || !p36_vk.bc250 || p36_vk.subgroup_size != 64u)) return 0;
     if (p36_gpu_quality || !p36_vk_use_q8_0_f32b() || !p36_vk_use_q8_0_gpu() ||
         !out || !mid || !x || !scalar || in_dim == 0 || mid_dim == 0 || out_dim == 0 ||
         in_dim % P36_VK_QK8_0 != 0 || mid_dim % P36_VK_QK8_0 != 0) {
@@ -518,10 +533,10 @@ int p36_gpu_shared_ffn_decode_tensor(p36_gpu_tensor *out,
     mid_blocks = mid_dim / P36_VK_QK8_0;
     if (!p36_u64_mul_ok(in_blocks * sizeof(p36_vk_block_q8_0), mid_dim, &gate_bytes) ||
         !p36_u64_mul_ok(mid_blocks * sizeof(p36_vk_block_q8_0), out_dim, &down_bytes) ||
-        !p36_gpu_tensor_range_ok(x, 0, (uint64_t)in_dim * sizeof(float)) ||
-        !p36_gpu_tensor_range_ok(mid, 0, (uint64_t)mid_dim * sizeof(float)) ||
-        !p36_gpu_tensor_range_ok(scalar, 0, sizeof(float)) ||
-        !p36_gpu_tensor_range_ok(out, 0, (uint64_t)out_dim * sizeof(float))) {
+        !p36_gpu_tensor_range_ok(x, 0, (uint64_t)n_tok * in_dim * sizeof(float)) ||
+        !p36_gpu_tensor_range_ok(mid, 0, (uint64_t)n_tok * mid_dim * sizeof(float)) ||
+        !p36_gpu_tensor_range_ok(scalar, 0, n_tok * sizeof(float)) ||
+        !p36_gpu_tensor_range_ok(out, 0, (uint64_t)n_tok * out_dim * sizeof(float))) {
         return 0;
     }
     const unsigned char *gate = p36_gpu_weight_bytes(model_map, model_size, gate_offset, gate_bytes);
@@ -542,7 +557,9 @@ int p36_gpu_shared_ffn_decode_tensor(p36_gpu_tensor *out,
             float up_scale;
         } push = { mid_dim, (uint32_t)in_blocks, gate_scale, up_scale };
         const p36_gpu_tensor *bindings[4] = { gate_tensor, up_tensor, x, mid };
-        ok = p36_vk_run_unlocked("shared_gate_up_decode", &p36_vk.shared_gate_up_decode,
+        p36_vk_kernel *kernel = n_tok == 1 ? &p36_vk.shared_gate_up_decode :
+                                             &p36_vk.shared_gate_up_verify[n_tok - 2u];
+        ok = p36_vk_run_unlocked("shared_gate_up_decode", kernel,
                                  bindings, &push, sizeof(push), mid_dim, 1, 1);
     }
     if (ok) {
@@ -552,11 +569,33 @@ int p36_gpu_shared_ffn_decode_tensor(p36_gpu_tensor *out,
             float scale;
         } push = { out_dim, (uint32_t)mid_blocks, down_scale };
         const p36_gpu_tensor *bindings[4] = { down_tensor, mid, scalar, out };
-        ok = p36_vk_run_unlocked("shared_down_tail_decode", &p36_vk.shared_down_tail_decode,
+        p36_vk_kernel *kernel = n_tok == 1 ? &p36_vk.shared_down_tail_decode :
+                                             &p36_vk.shared_down_verify[n_tok - 2u];
+        ok = p36_vk_run_unlocked("shared_down_tail_decode", kernel,
                                  bindings, &push, sizeof(push), out_dim, 1, 1);
     }
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;
+}
+
+int p36_gpu_shared_ffn_decode_tensor(p36_gpu_tensor *out,
+                                      p36_gpu_tensor *mid,
+                                      const p36_gpu_tensor *x,
+                                      const p36_gpu_tensor *scalar,
+                                      const void *model_map,
+                                      uint64_t model_size,
+                                      uint64_t gate_offset,
+                                      uint64_t up_offset,
+                                      uint64_t down_offset,
+                                      uint32_t in_dim,
+                                      uint32_t mid_dim,
+                                      uint32_t out_dim,
+                                      float gate_scale,
+                                      float up_scale,
+                                      float down_scale) {
+    return p36_gpu_shared_ffn_rows_tensor(out, mid, x, scalar, model_map, model_size,
+                                          gate_offset, up_offset, down_offset, in_dim, mid_dim, out_dim,
+                                          gate_scale, up_scale, down_scale, 1u);
 }
 
 static uint64_t p36_vk_kquant_row_bytes(uint32_t type) {

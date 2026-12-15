@@ -669,6 +669,13 @@ static bool p36_vk_env_default_on(const char *name) {
     return !env || !env[0] || env[0] != '0';
 }
 
+/* TEMPORARY A/B gate (default off): MTP verify kernels for 2..8 token rows
+ * (matmul_q8_0_verify, shared_{gate_up,down}_verify). Remove or make default
+ * after the owner's bit-exact + interleaved A/B; see AlreadyTried.md. */
+static bool p36_vk_upstream_verify(void) {
+    return p36_vk_env_on("P36_VK_UPSTREAM_VERIFY");
+}
+
 static bool p36_vk_have_subgroups(bool clustered) {
     return p36_vk.subgroup_size >= 32u && p36_vk.subgroup_arithmetic &&
            (!clustered || p36_vk.subgroup_clustered);

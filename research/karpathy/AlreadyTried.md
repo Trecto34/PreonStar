@@ -5246,3 +5246,66 @@ Two open PS items overlap entries already closed above in this file; do not star
 
 Validation (no GPU): `p36_agent_test` ok, `p36_test --server` ok, `make test-quality` 30/30; the two ported
 agent tests and the ported server test each fail with the fix removed.
+## 2026-12-15 MTP verify: exact-count Q8_0 and shared-expert verify kernels, ported from upstream 5895cdc / e497fd7 — PENDING A/B (not accepted)
+
+Coverage check before porting (what this fork already serves on the n_tok 2..8 verify path):
+
+* **Router top-k subgroup selection (upstream `router_topk_fast`): ALREADY COVERED.** Accepted earlier as
+  "Expert router top-k: subgroup selection" (ledger line ~2808), then superseded by the single-wave64,
+  zero-barrier `router_topk` (ledger line ~4541, ACCEPTED). Not ported.
+* **`rms_norm_partial` n=2048 unroll (upstream): NOT APPLICABLE.** This fork has no `rms_norm_partial.comp`
+  and no split-norm dispatch. The upstream hunk is an unroll of the existing reduction order only. Not ported.
+* **Q8 activation-sum reuse (e497fd7): ALREADY COVERED for K-quant.** `q8_K` `bsums` reuse is ACCEPTED
+  (ledger line ~4448). Q8_0 f32-activation matvecs need no activation sums. Not ported.
+* **Exact-token-count specialisation: precedent exists.** Fixed-N builds are ACCEPTED for
+  `dense_iq3_xxs_decode_nx{2,3,4}` (`P36_NX_FIXED`, ledger line ~3668), `dense_q*k_rows{2,3}` (`P36_ROWS_TOK`,
+  ledger line ~3331) and `moe_down` rows. **Gap:** `matmul_q8_0_f32b_nx.comp` (n_tok 2..8, the route for
+  Q8_0 projections in MTP verify, `vk_08_q8_0_quant_wait_name.inc`) is still a generic NT=8 kernel with a
+  runtime `if (t >= n_tok) break` inside the weight loop, 64 lanes. No ledger entry covers this kernel.
+* **Shared-expert read-once (`shared_ffn_verify`): not covered by the rejections.** The REJECTED entries
+  (ledger lines ~3424 and ~3547) are routed-expert dedupe with an owner-workgroup serialisation. The dense
+  `ffn_*_shexp` path in `core_15_01_ffn_rope_hadamard.inc` instead ran a per-row loop of the n_tok=1 kernels
+  (2 dispatches per row per layer) under `session_batch`. That loop is the genuine gap; its type gate is
+  Q8_0 shexp only, so it only matters for models whose shared expert is Q8_0.
+
+Port (opt-in, default off, temporary A/B gate `P36_VK_UPSTREAM_VERIFY=1`):
+
+* `vulkan/matmul_q8_0_verify.comp`, `vulkan/shared_ffn_verify.comp` (upstream 5895cdc, `P36_GATE_UP`
+  rename). Exact-count pipelines via `constant_id 0` (`p36_vk_kernel.tokens`, set only when > 0).
+* `p36_vk_matmul_q8_0_f32b_nx`: for n_tok 2..8 with the gate on, bc250 + wave64 + blocks >= 32 +
+  out_dim >= 1024 + out_dim % 4 == 0, dispatch `matmul_q8_0_verify[n_tok-2]`.
+* `p36_gpu_shared_ffn_rows_tensor(..., n_tok)`: all session-batch rows in one gate-up + one down dispatch.
+  The old `p36_gpu_shared_ffn_decode_tensor` is now a wrapper with n_tok = 1. The core call site tries the
+  rows call before the existing per-row loop; with the gate off it returns 0 before any work.
+* Pipelines are created lazily on first dispatch; with the gate unset the kernels are never named.
+
+**Reduction-order caveat (must be checked in the A/B):** `matmul_q8_0_verify` uses 128 lanes (block stride
+32), the same as `matmul_q8_0_f32b`, the single-token decode kernel. The current `matmul_q8_0_f32b_nx` uses
+64 lanes (block stride 16). So the gated Q8 route changes partial-sum order for n_tok 2..8 relative to the
+current default verify. It should move verify closer to single-token decode, but this is unverified.
+`shared_ffn_verify` keeps the 64-lane order of `shared_gate_up_decode` and `shared_down_tail_decode`.
+
+Upstream router and `rms_norm_partial` hunks were not ported (covered above).
+
+Status: **PENDING A/B.** Not accepted; the gate stays until a decision.
+
+GPU validation, 2026-12-15 (Qwen3.6-35B-A3B APEX-I NanoPlus, greedy, prompt-lookup speculation
+`--lookup-order 3 --lookup-k 4`, 40 verify calls of 5 rows, ctx 2048, `-n 256`; p36-server stopped, one
+process at a time; baseline = production binary at HEAD `b013163`):
+
+* `p36_test --vulkan-kernels`: OK with the gate off and on.
+* **Gate off is byte-identical to the baseline binary** (generated text, and the same 147/160 draft
+  acceptance), and the same speed (163.45 vs 163.34 t/s). Default behaviour is unchanged.
+* **Gate on is byte-identical to the baseline** in 8 of 8 runs; acceptance identical. `matmul_q8_0_verify`
+  dispatched 1200 times (`P36_VK_PROF_KERNEL`). The 128-lane order change did not move a single token here.
+* Interleaved 7-rep A/B (off/on alternating): generation median 159.79 -> 164.18 t/s (+2.75%), on range
+  159.88-165.92, off range 141.92-164.22 (one 141.9 outlier). Prefill median 433.2 -> 418.1 (-3.5%) with a
+  374-479 spread in both arms: prefill does not touch these kernels, so that is noise. The +2.75% does NOT meet
+  the clean-separation gate (the off arm's best run, 164.22, is above the on arm's median), so it is a hint, not a win.
+* **`shared_ffn_verify` was NOT exercised.** This model never dispatches `shared_gate_up_decode` or
+  `shared_down_tail_decode` at all (no shared-expert op in the profile, with or without the gate), so
+  that half of the port is unvalidated. It needs a model with Q8_0 shared experts on the decode path
+  (the repo's default Qwen3.6 AntirezExperts-Q8rest build). Inkling and Qwen4 BCQ were not tried.
+
+Next: more reps on a decode-heavy MTP workload (draft 3 / 5 with an MTP head) and the Q8-shexp model,
+then either default it on (drop the gate) or delete the files. Kill it if any token drifts.

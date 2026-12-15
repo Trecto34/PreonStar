@@ -80,6 +80,8 @@ typedef struct p36_vk_kernel {
     VkDescriptorSetLayout set_layout;
     VkPipelineLayout layout;
     VkPipeline pipeline;
+    uint32_t tokens;            /* >0: exact token count, passed as specialization
+                                 * constant 0 (verify kernels); 0 = no specialization */
     bool ready;
 } p36_vk_kernel;
 
@@ -214,6 +216,9 @@ typedef struct {
     p36_vk_kernel matmul_q8_0_f32b_pair_n[3];
     p36_vk_kernel shared_gate_up_decode;
     p36_vk_kernel shared_down_tail_decode;
+    p36_vk_kernel shared_gate_up_verify[7];   /* P36_VK_UPSTREAM_VERIFY: n_tok 2..8 */
+    p36_vk_kernel shared_down_verify[7];
+    p36_vk_kernel matmul_q8_0_verify[7];
     p36_vk_kernel matmul_q8_0_mm;
     p36_vk_kernel matmul_q8_0_mm_f16;
     p36_vk_kernel matmul_q8_0_mm_f16_block;
