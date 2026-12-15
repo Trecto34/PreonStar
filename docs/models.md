@@ -79,10 +79,10 @@ For the reasoning-efficient Swift derivative, the practical tier for this
 
 ```sh
 ./download_model.sh swift-iq3
-./run_swift_iq3_xxs.sh -p "Explain why the sky is blue in two sentences." --nothink
+./scripts/run_swift_iq3_xxs.sh -p "Explain why the sky is blue in two sentences." --nothink
 ```
 
-`run_swift.sh` uses a 4096-token default context and binds the embedded MTP
+`scripts/run_swift.sh` uses a 4096-token default context and binds the embedded MTP
 draft head, but defaults to one draft position because the BC-250 benchmark
 was faster without speculative verification. Set `P36_SWIFT_MTP_DRAFT=3` to
 opt into three-position MTP. IQ4_XS had a dedicated bounded-memory
@@ -90,7 +90,7 @@ profile, but its 14.6 GiB file was removed because it was unusably slow on this
 hardware and full residency triggered the host OOM killer.
 
 ```sh
-./run_swift_iq3_xxs.sh -p "Explain why the sky is blue." --nothink
+./scripts/run_swift_iq3_xxs.sh -p "Explain why the sky is blue." --nothink
 ```
 
 ## Inkling-2-Mini (`inkling2_loop`)

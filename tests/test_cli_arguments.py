@@ -161,7 +161,7 @@ def test_script_entrypoints() -> int:
         env = os.environ.copy()
         env["P36_SWIFT_MODEL"] = model.name
         for script in ("run_swift.sh", "run_swift_iq3_xxs.sh", "run_swift_iq4_xs.sh"):
-            require_failure(script, run((f"./{script}", INVALID), env), "unknown option")
+            require_failure(script, run((f"./scripts/{script}", INVALID), env), "unknown option")
             checks += 1
 
     require_failure(
