@@ -1882,12 +1882,16 @@ tests/test_image_cap: tests/test_image_cap.c p36_image.o p36_image.h
 tests/test_bcq_ple_check: tests/test_bcq_ple_check.c src/core/p36_bcq_ple_check.h
 	$(CC) $(CPU_CFLAGS) -o $@ tests/test_bcq_ple_check.c
 
-check: all $(WEB_STATE_TEST) tests/test_bcq_ple_check tests/test_json_mode $(POWER_HINT_TEST) tests/test_vis_attn_tiled tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap
+tests/test_ple_hint: tests/test_ple_hint.c src/core/p36_ple_hint.h
+	$(CC) $(CPU_CFLAGS) -o $@ tests/test_ple_hint.c
+
+check: all $(WEB_STATE_TEST) tests/test_bcq_ple_check tests/test_ple_hint tests/test_json_mode $(POWER_HINT_TEST) tests/test_vis_attn_tiled tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap
 	./tests/test_vis_attn_tiled
 	./tests/test_q8k_stage
 	./tests/test_vk_acc vulkan
 	./tests/test_image_cap
 	./tests/test_bcq_ple_check
+	./tests/test_ple_hint
 	./$(WEB_STATE_TEST)
 	./tests/test_json_mode
 	./$(POWER_HINT_TEST)
@@ -2059,7 +2063,7 @@ install: $(INSTALL_BINS) $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS)
 	for b in $(INSTALL_BINS); do ln -sf $(P36_LIBDIR)/$$b $(DESTDIR)$(BINDIR)/$$b; done
 
 clean:
-	rm -f p36 p36-server compat/llama-server tests/test_llama_compat p36-perplexity p36-stage tests/test_rpc_boundary_codec tests/test_rpc_transport tests/test_ckpt_store tests/test_ckpt_rep tests/test_inkling2_stage_split tests/test_inkling2_stage_split.o tests/test_ckpt_stage tests/test_ckpt_stage.o tests/test_qwen4_stage_split tests/test_qwen4_stage_split.o tests/test_qs_pick tests/test_qs_sample tests/test_qs_batch tests/test_qwen4_stage_batch tests/test_qwen4_stage_batch.o tests/test_q4snap_fmt tests/test_qwen4_stage_snap tests/test_qwen4_stage_snap.o p36-bench p36-agent p36-eval p36_test p36_reference_test p36_llama_test p36_agent_test $(SAMPLING_TEST) tests/test_sampling.o tests/test_prompt_prefix tests/test_quality_api tests/test_json_mode tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_bcq_ple_check tests/test_inkling2_batch_kernels tests/test_inkling2_batch_kernels.o gguf-tools/quality-testing/score_openrouter gguf-tools/quality-testing/score_openrouter.o *.o $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS) tests/test_qs_json tests/test_mtp_load
+	rm -f p36 p36-server compat/llama-server tests/test_llama_compat p36-perplexity p36-stage tests/test_rpc_boundary_codec tests/test_rpc_transport tests/test_ckpt_store tests/test_ckpt_rep tests/test_inkling2_stage_split tests/test_inkling2_stage_split.o tests/test_ckpt_stage tests/test_ckpt_stage.o tests/test_qwen4_stage_split tests/test_qwen4_stage_split.o tests/test_qs_pick tests/test_qs_sample tests/test_qs_batch tests/test_qwen4_stage_batch tests/test_qwen4_stage_batch.o tests/test_q4snap_fmt tests/test_qwen4_stage_snap tests/test_qwen4_stage_snap.o p36-bench p36-agent p36-eval p36_test p36_reference_test p36_llama_test p36_agent_test $(SAMPLING_TEST) tests/test_sampling.o tests/test_prompt_prefix tests/test_quality_api tests/test_json_mode tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_bcq_ple_check tests/test_ple_hint tests/test_inkling2_batch_kernels tests/test_inkling2_batch_kernels.o gguf-tools/quality-testing/score_openrouter gguf-tools/quality-testing/score_openrouter.o *.o $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS) tests/test_qs_json tests/test_mtp_load
 
 p36_prompt_prefix.o: p36_prompt_prefix.c p36_prompt_prefix.h p36.h
 	$(CC) $(CPU_CFLAGS) -c -o $@ p36_prompt_prefix.c
