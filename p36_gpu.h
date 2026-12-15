@@ -760,6 +760,24 @@ int p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor(
         uint32_t              k_row_bytes,
         uint32_t              v_row_bytes);
 
+int p36_gpu_shared_ffn_rows_tensor(
+        p36_gpu_tensor       *out,
+        p36_gpu_tensor       *mid,
+        const p36_gpu_tensor *x,
+        const p36_gpu_tensor *scalar,
+        const void           *model_map,
+        uint64_t              model_size,
+        uint64_t              gate_offset,
+        uint64_t              up_offset,
+        uint64_t              down_offset,
+        uint32_t              in_dim,
+        uint32_t              mid_dim,
+        uint32_t              out_dim,
+        float                 gate_scale,
+        float                 up_scale,
+        float                 down_scale,
+        uint32_t              n_tok);
+
 int p36_gpu_shared_ffn_decode_tensor(
         p36_gpu_tensor       *out,
         p36_gpu_tensor       *mid,

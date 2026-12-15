@@ -546,6 +546,20 @@ static bool p36_forward_ffn_vulkan_model(p36_vulkan_runtime *rt,
         l->ffn_down_shexp->type == P36_TENSOR_Q8_0) {
         const char *env = getenv("P36_VK_SHARED_FFN_DECODE");
         if (!env || !env[0] || env[0] != '0') {
+            /* All session-batch rows in one dispatch pair (A/B gate P36_VK_UPSTREAM_VERIFY).
+             * Returns 0 without work when the gate is off, so the per-row loop below runs. */
+            if (session_batch && n_tok > 1 && p36_gpu_shared_ffn_rows_tensor(
+                    out, rt->ffn_shared_mid, inp, rt->ffn_scalar,
+                    m->map, m->size,
+                    l->ffn_gate_shexp->abs_offset,
+                    l->ffn_up_shexp->abs_offset,
+                    l->ffn_down_shexp->abs_offset,
+                    P36_N_EMBD, P36_N_FF_SHARED, P36_N_EMBD,
+                    p36_tensor_scalar_or(m, l->ffn_gate_shexp_scale, 1.0f),
+                    p36_tensor_scalar_or(m, l->ffn_up_shexp_scale, 1.0f),
+                    p36_tensor_scalar_or(m, l->ffn_down_shexp_scale, 1.0f), n_tok)) {
+                return true;
+            }
             if (n_tok == 1 && p36_gpu_shared_ffn_decode_tensor(
                     out, rt->ffn_shared_mid, inp, rt->ffn_scalar,
                     m->map, m->size,

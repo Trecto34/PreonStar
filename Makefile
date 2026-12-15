@@ -93,6 +93,9 @@ VULKAN_SHADERS := \
 	vulkan/matmul_q8_0_mm_f16_block.spv \
 	vulkan/matmul_q8_0_mm_f16_out32.spv \
 	vulkan/matmul_q8_0_f32b_nx.spv \
+	vulkan/matmul_q8_0_verify.spv \
+	vulkan/shared_gate_up_verify.spv \
+	vulkan/shared_down_verify.spv \
 	vulkan/matmul_q8_0_decode.spv \
 	vulkan/matmul_q8_0_decode_p36.spv \
 	vulkan/matmul_q8_0_decode_b64.spv \
@@ -905,6 +908,14 @@ vulkan/inkling2_moe_gate_up_gemm_iq3s.spv: vulkan/inkling2_moe_gate_up_gemm.comp
 vulkan/inkling2_moe_gate_up_gemm_q4k_sm.spv: vulkan/inkling2_moe_gate_up_gemm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_MOE_Q4K -DP36_GU_STEPMAJOR -o $@ $<
 
+# Temporary A/B gate P36_VK_UPSTREAM_VERIFY: exact-token-count MTP verify shared-FFN kernels (2..8 rows per
+# dispatch, same per-row math as shared_gate_up_decode / shared_down_tail_decode).
+vulkan/shared_gate_up_verify.spv: vulkan/shared_ffn_verify.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -DP36_GATE_UP=1 -o $@ $<
+
+vulkan/shared_down_verify.spv: vulkan/shared_ffn_verify.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
+
 vulkan/inkling2_moe_gate_up_gemm_q4k.spv: vulkan/inkling2_moe_gate_up_gemm.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DP36_MOE_Q4K -o $@ $<
 
@@ -975,7 +986,8 @@ SPV_VK11 := \
 	vulkan/matmul_q5k_mmq.spv \
 	vulkan/matmul_q6k_mmq.spv \
 	vulkan/rms_norm_rope_kv_qwen_quant.spv \
-	vulkan/moe_down_route_reduce.spv
+	vulkan/moe_down_route_reduce.spv \
+	vulkan/matmul_q8_0_verify.spv
 
 $(SPV_VK11): vulkan/%.spv: vulkan/%.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<

@@ -707,6 +707,17 @@ static int p36_vk_kernel_init(p36_vk_kernel *k) {
         stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
     }
 
+    /* Exact token count (verify kernels): constant_id 0 is the NT of the shader,
+     * so the driver drops inactive token slots. tokens == 0 leaves the stage as it was. */
+    VkSpecializationMapEntry tokens_entry = {
+        .constantID = 0, .offset = 0, .size = sizeof(k->tokens),
+    };
+    VkSpecializationInfo tokens_info = {
+        .mapEntryCount = 1, .pMapEntries = &tokens_entry,
+        .dataSize = sizeof(k->tokens), .pData = &k->tokens,
+    };
+    if (k->tokens) stage.pSpecializationInfo = &tokens_info;
+
     VkComputePipelineCreateInfo cpci = {
         .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .stage = stage,
