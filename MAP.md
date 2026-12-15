@@ -44,6 +44,11 @@ sed -i -e 's#\bkarpathy/#research/karpathy/#g' -e 's#\bdir-steering/#research/di
 
 ## Build notes
 
+- `core_15_forward_tokens_cpu.inc` and `core_inkling2.inc` are now umbrellas over `core_15_01..05_*.inc` and
+  `core_inkling2_01..05_*.inc`. Their `#ifndef P36_NO_GPU` guard spans the whole file, so each slice re-opens and closes it
+  (`#ifndef P36_NO_GPU` at the top, `#endif` at the bottom): keep that when adding code. `cc -E -P` output is byte-identical
+  in the GPU and CPU builds.
+
 - `p36_eval.c` (5036 lines) is split the same way: `src/eval/eval_01..07_*.inc` are textual includes in the original order
   (`cc -E -P` output byte-identical in the GPU and CPU builds). The Makefile lists them through `EVAL_INCS`.
 

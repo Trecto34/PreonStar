@@ -26,7 +26,7 @@ made in earlier ones.
 | `core_12_cpu_runtime_free.inc` | 791 | `p36_cpu_runtime_free` |
 | `core_13_apply_rope_axes.inc` | 738 | `p36_apply_rope_axes` |
 | `core_14_forward_full_attn_batch.inc` | 203 | `p36_forward_full_attn_batch` |
-| `core_15_forward_tokens_cpu.inc` | 1781 | `p36_forward_tokens_cpu` |
+| `core_15_forward_tokens_cpu.inc` | 7 | umbrella: includes `core_15_01..05_*.inc` (3.7k lines: Vulkan FFN/attention/recurrent forward, Qwen4 stage layers, batched eval, logits/spec frontier, `p36_forward_tokens_cpu`) |
 | `core_16_next_pow2.inc` | 976 | `next_pow2` |
 | `core_17_sample_top_p_min_p.inc` | 964 | `p36_sample_top_p_min_p` |
 | `core_18_session_free.inc` | 954 | `p36_session_free` |
