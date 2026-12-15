@@ -2,6 +2,7 @@
 #include "p36_quant.h"
 #include "p36_iq2_tables_vulkan.inc"
 #include "p36_ssd.h"
+#include "p36_vk_pipeline_cache.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <vulkan/vulkan.h>
@@ -145,6 +147,8 @@ typedef struct {
     VkFence fence;
     VkQueryPool query_pool;
     VkDescriptorPool descriptor_pool;
+    VkPipelineCache pipeline_cache;   /* persistent, seeded from disk (PS-13); VK_NULL_HANDLE = none */
+    size_t pipeline_cache_seed;       /* blob bytes loaded at init; teardown saves only if the size changed */
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mem_props;
     uint32_t queue_family;

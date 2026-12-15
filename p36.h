@@ -818,6 +818,10 @@ int p36_session_load_payload(p36_session *s, FILE *fp, uint64_t payload_bytes, c
  * down to 32) on, SWA rings and conv state whole.  Restore applies a base (kv_from 0) then the deltas in order, then restore_finish sets the token list. */
 #define P36_CKPT_KV   1u   /* full-attention KV rows [kv_from, rows): append-only part */
 #define P36_CKPT_TAIL 2u   /* SWA rings + conv state of the range: replaced at every checkpoint */
+/* Staging chunk for KV/session payload save and restore loops (file copy, GPU tensor <-> FILE, checkpoint CRC).
+ * Heap-allocated per call, never on the stack: these run on server worker threads.  Only the chunk count changes;
+ * the on-disk layout and every short-read/short-write check are the same as with the old 64 KiB buffers. */
+#define P36_KV_IO_CHUNK ((size_t)2 << 20)
 int p36_inkling2_stage_snapshot(p36_session *s, uint32_t il_start, uint32_t il_end, uint32_t kv_from, uint32_t parts, FILE *fp, char *err, size_t errlen);
 int p36_inkling2_stage_restore(p36_session *s, uint32_t il_start, uint32_t il_end, FILE *fp, uint64_t bytes, uint32_t *rows_out, uint32_t *parts_out, char *err, size_t errlen);
 int p36_inkling2_stage_restore_finish(p36_session *s, const int32_t *tokens, uint32_t n, char *err, size_t errlen);
