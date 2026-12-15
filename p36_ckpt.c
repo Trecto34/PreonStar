@@ -16,6 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 
+/* Same size as P36_KV_IO_CHUNK in p36.h (this file does not include it). */
+#define P36_CKPT_CRC_CHUNK ((size_t)2 << 20)
+
 struct p36_ckpt_store {
     char dir[512];
     uint32_t slot, il_start, il_end;
@@ -288,10 +291,13 @@ int p36_ckpt_load(const char *root, uint32_t slot, uint32_t il_start, uint32_t i
         if (verify_crc) {
             FILE *g = fopen(path, "rb");
             if (!g) { set_err(err, errlen, "cannot open %s", nm); p36_ckpt_info_free(out); return -1; }
-            static __thread unsigned char buf[1 << 16];
+            /* Heap, not static __thread: a 2 MiB TLS block would be paid by every thread. */
+            unsigned char *buf = malloc(P36_CKPT_CRC_CHUNK);
+            if (!buf) { fclose(g); set_err(err, errlen, "out of memory verifying %s", nm); p36_ckpt_info_free(out); return -1; }
             uint32_t c = 0;
             size_t r;
-            while ((r = fread(buf, 1, sizeof(buf), g)) > 0) c = p36_crc32(c, buf, r);
+            while ((r = fread(buf, 1, P36_CKPT_CRC_CHUNK, g)) > 0) c = p36_crc32(c, buf, r);
+            free(buf);
             fclose(g);
             if (c != want_crc) { set_err(err, errlen, "%s fails its CRC", nm); p36_ckpt_info_free(out); return -1; }
         }

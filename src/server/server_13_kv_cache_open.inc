@@ -251,10 +251,11 @@ static void kv_cache_rewrite_tool_map(server *s, const char *path, const char *t
                    hdr.created_at, now, hdr.payload_bytes);
     ok = fseeko(src, KV_CACHE_FIXED_HEADER, SEEK_SET) == 0 &&
          fwrite(h, 1, sizeof(h), dst) == sizeof(h);
-    uint8_t copy_buf[65536];
+    uint8_t *copy_buf = ok ? malloc(P36_KV_IO_CHUNK) : NULL;  /* heap: server worker threads */
+    if (ok && !copy_buf) ok = false;
     uint64_t rem = body_len;
     while (ok && rem > 0) {
-        size_t chunk = rem < sizeof(copy_buf) ? (size_t)rem : sizeof(copy_buf);
+        size_t chunk = rem < P36_KV_IO_CHUNK ? (size_t)rem : P36_KV_IO_CHUNK;
         if (fread(copy_buf, 1, chunk, src) != chunk ||
             fwrite(copy_buf, 1, chunk, dst) != chunk) {
             ok = false;
@@ -262,6 +263,7 @@ static void kv_cache_rewrite_tool_map(server *s, const char *path, const char *t
         }
         rem -= chunk;
     }
+    free(copy_buf);
     uint64_t written = 0;
     if (ok) ok = kv_tool_map_write(s, dst, text, &written) && written > 0 && fflush(dst) == 0;
     fclose(src);

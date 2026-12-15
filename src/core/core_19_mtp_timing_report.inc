@@ -1608,19 +1608,26 @@ static void p36_payload_set_err(char *err, size_t errlen, const char *msg) {
 
 static int p36_payload_copy_file_bytes(FILE *src, FILE *dst, uint64_t bytes,
                                        char *err, size_t errlen) {
-    unsigned char buf[64 * 1024];
+    unsigned char *buf = malloc(P36_KV_IO_CHUNK);
+    if (!buf) {
+        p36_payload_set_err(err, errlen, "out of memory for staged session payload");
+        return 1;
+    }
     while (bytes) {
-        size_t n = bytes < sizeof(buf) ? (size_t)bytes : sizeof(buf);
+        size_t n = bytes < P36_KV_IO_CHUNK ? (size_t)bytes : P36_KV_IO_CHUNK;
         if (fread(buf, 1, n, src) != n) {
+            free(buf);
             p36_payload_set_err(err, errlen, "failed to read staged session payload");
             return 1;
         }
         if (fwrite(buf, 1, n, dst) != n) {
+            free(buf);
             p36_payload_set_err(err, errlen, "failed to write staged session payload");
             return 1;
         }
         bytes -= n;
     }
+    free(buf);
     return 0;
 }
 
@@ -1675,20 +1682,25 @@ static int p36_payload_read_u32(FILE *fp, uint32_t *v, uint64_t *remaining,
 #ifndef P36_NO_GPU
 static int p36_payload_write_tensor(FILE *fp, const p36_gpu_tensor *tensor,
                                     uint64_t bytes, char *err, size_t errlen) {
-    unsigned char buf[64 * 1024];
+    unsigned char *buf = malloc(P36_KV_IO_CHUNK);
     uint64_t off = 0;
     static int prof = -1;
     if (prof < 0) prof = getenv("P36_PAYLOAD_PROF") ? 1 : 0;
     double t_read = 0.0, t_write = 0.0;
     struct timespec ta, tb, tc;
+    if (!buf) {
+        p36_payload_set_err(err, errlen, "out of memory for GPU session payload");
+        return 1;
+    }
     while (off < bytes) {
         uint64_t n = bytes - off;
-        if (n > sizeof(buf)) n = sizeof(buf);
+        if (n > P36_KV_IO_CHUNK) n = P36_KV_IO_CHUNK;
         if (prof) clock_gettime(CLOCK_MONOTONIC, &ta);
         const bool rd = p36_gpu_tensor_read(tensor, off, buf, n);
         if (prof) clock_gettime(CLOCK_MONOTONIC, &tb);
         if (!rd || fwrite(buf, 1, (size_t)n, fp) != n)
         {
+            free(buf);
             p36_payload_set_err(err, errlen, "failed to write GPU session payload");
             return 1;
         }
@@ -1699,6 +1711,7 @@ static int p36_payload_write_tensor(FILE *fp, const p36_gpu_tensor *tensor,
         }
         off += n;
     }
+    free(buf);
     if (prof && bytes >= (1u << 20))
         fprintf(stderr, "payload prof tensor %.2f MiB read %.1f ms write %.1f ms\n", (double)bytes / 1048576.0, t_read, t_write);
     return 0;
@@ -1707,23 +1720,29 @@ static int p36_payload_write_tensor(FILE *fp, const p36_gpu_tensor *tensor,
 static int p36_payload_read_tensor(p36_gpu_tensor *tensor, FILE *fp,
                                    uint64_t bytes, uint64_t *remaining,
                                    char *err, size_t errlen) {
-    unsigned char buf[64 * 1024];
     uint64_t off = 0;
     if (!remaining || *remaining < bytes) {
         p36_payload_set_err(err, errlen, "truncated GPU session payload");
         return 1;
     }
+    unsigned char *buf = malloc(P36_KV_IO_CHUNK);
+    if (!buf) {
+        p36_payload_set_err(err, errlen, "out of memory for GPU session payload");
+        return 1;
+    }
     while (off < bytes) {
         uint64_t n = bytes - off;
-        if (n > sizeof(buf)) n = sizeof(buf);
+        if (n > P36_KV_IO_CHUNK) n = P36_KV_IO_CHUNK;
         if (fread(buf, 1, (size_t)n, fp) != n ||
             !p36_gpu_tensor_write(tensor, off, buf, n))
         {
+            free(buf);
             p36_payload_set_err(err, errlen, "failed to read GPU session payload");
             return 1;
         }
         off += n;
     }
+    free(buf);
     *remaining -= bytes;
     return 0;
 }
@@ -2411,37 +2430,49 @@ int p36_session_load_payload(p36_session *s, FILE *fp, uint64_t payload_bytes, c
 #ifndef P36_NO_GPU
 static int p36_payload_write_tensor_at(FILE *fp, const p36_gpu_tensor *tensor, uint64_t base, uint64_t bytes,
                                        char *err, size_t errlen) {
-    unsigned char buf[64 * 1024];
+    unsigned char *buf = malloc(P36_KV_IO_CHUNK);
     uint64_t off = 0;
+    if (!buf) {
+        p36_payload_set_err(err, errlen, "out of memory for GPU session payload");
+        return 1;
+    }
     while (off < bytes) {
         uint64_t n = bytes - off;
-        if (n > sizeof(buf)) n = sizeof(buf);
+        if (n > P36_KV_IO_CHUNK) n = P36_KV_IO_CHUNK;
         if (!p36_gpu_tensor_read(tensor, base + off, buf, n) || fwrite(buf, 1, (size_t)n, fp) != n) {
+            free(buf);
             p36_payload_set_err(err, errlen, "failed to write GPU session payload");
             return 1;
         }
         off += n;
     }
+    free(buf);
     return 0;
 }
 
 static int p36_payload_read_tensor_at(p36_gpu_tensor *tensor, FILE *fp, uint64_t base, uint64_t bytes,
                                       uint64_t *remaining, char *err, size_t errlen) {
-    unsigned char buf[64 * 1024];
     uint64_t off = 0;
     if (*remaining < bytes) {
         p36_payload_set_err(err, errlen, "truncated stage checkpoint");
         return 1;
     }
+    unsigned char *buf = malloc(P36_KV_IO_CHUNK);
+    if (!buf) {
+        p36_payload_set_err(err, errlen, "out of memory for stage checkpoint");
+        return 1;
+    }
     while (off < bytes) {
         uint64_t n = bytes - off;
-        if (n > sizeof(buf)) n = sizeof(buf);
+        if (n > P36_KV_IO_CHUNK) n = P36_KV_IO_CHUNK;
         if (fread(buf, 1, (size_t)n, fp) != n || !p36_gpu_tensor_write(tensor, base + off, buf, n)) {
+            free(buf);
             p36_payload_set_err(err, errlen, "failed to restore stage checkpoint tensor");
             return 1;
         }
         off += n;
     }
+    free(buf);
     *remaining -= bytes;
     return 0;
 }
