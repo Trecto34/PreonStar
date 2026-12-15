@@ -5221,3 +5221,28 @@ Two open PS items overlap entries already closed above in this file; do not star
 * **PC v3.1 A/B results recorded in `BUG_TRACKER.md` (`#721325` + follow-up PC runs):** `BCQ-01 --cap 25` (`0.0620`, neutral), `BCQ-02 --u8-inside` (`0.0626`, noise), `BCQ-03 --pair-exact` (`0.0631`, noise), `BCQ-04a` lower damping (`0.0657`, significantly worse), `BCQ-04b --prior-layer` (`0.0629`, noise), **`BCQ-04c --actorder --refit-scales` (`0.0621`, `+0.0002 [-0.0024,+0.0028]` noise; P4 `0.1501` vs `0.1525` — WHT-32 already equalizes Hessian diagonals)**, `BCQ-05` trunk `q6r` (`0.0634`, missed gate) vs `0.0619` baseline — none adopted on PC.
 * **BCQ-06 BF16 MTP bake-off (`karpathy/evidence/raw/preonstar-20261213/bcq06-bf16-mtp-pv25-pv3.txt`, packed from PC `src-swift`):** across 2K/8K security + 8K story (`n=128`), shipped `pv2` (`259.6 MiB`) `2.896 / 137.7 t/s`, repacked `pv2+q6r+u8` (`244.4 MiB`, −15.2 MiB) `2.924 / 140.2 t/s`, BF16 `pv25+q6r+u8` (`292.4 MiB`) `2.807 / 135.8 t/s`, BF16 `pv3+q6r+u8` (`340.4 MiB`, +81 MiB) `2.966 / 140.3 t/s` (`+9.4%` at 8K security). `pv2` is not a major bottleneck; no HF re-upload needed.
 * **BCQ-07 7-language multilingual KL (`karpathy/evidence/raw/preonstar-20261213/bcq07-ml-7lang-rot.txt`, packed from PC `packed/swift-qwen4-35b-bcq-v4a-cal4a-u8`, 14,336 tokens):** cold RMSE `0.0931 -> 0.0904`, PPL `9.2596 -> 9.2512` (−0.0084), KL `0.02839 -> 0.02843` (neutral, 99.5% mass already hot), zero speed cost (`193.4 -> 193.8s`). Ready for future packs; no HF re-upload needed.
+
+## 2026-12-15 Upstream tool-call fixes (d7e6e04, 4a17557, 4360f0c, e53fe2f) — PARTLY PORTED
+
+* **d7e6e04 PORTED.** `p36-agent` no longer raises a retryable tool error for literal `<function=`,
+  `<parameter=`, `</parameter>` text in prose or thinking (removed `agent_qwen_tool_marker_detector` and its
+  byte taps). Only `<tool_call>` opens a tool block. Two agent tests fail without the fix. Trade-off: a model that
+  emits `<function=...>` WITHOUT `<tool_call>` is now shown as prose and no tool runs, where it used to get a
+  retryable error. Upstream took the same trade.
+* **4a17557 ALREADY PRESENT** (`tool_schema_param_is_string` / `force_string`). Upstream's test ported as a
+  regression guard; it fails if that logic is broken.
+* **4360f0c: nothing applied.** Rewind-to-`REBUILD_NEEDED` is already in `core_18_session_free.inc`; the
+  KV-persistence hunks are out of scope.
+  **DEFERRED, kept as a backtracking option:** upstream also skips the MTP draft path when the request carries
+  tools (`!j->req.has_tools`), which stops MTP tool-call stalls. Not applied because the agent sends tools on
+  every turn, so it would turn speculative decoding off for all agent work. `reconsider_if`: tool calls stall or
+  loop while MTP drafting is on; apply the guard (server `generate_job` MTP branch), or narrow it to the turn
+  after a tool result, and A/B generation speed on an agent transcript first.
+* **e53fe2f SKIPPED.** Server half is Inkling-specific (frame XML repeat detection, native-piece
+  enforcement). The agent-side loop breaker (`agent_tool_step_*`) overlaps the fork's watchdog
+  (`agent_12_watchdog_blocks.inc`: identical back-to-back and repeated read-only calls) and `agent_13`
+  stagnation recovery; a second breaker would add a competing stop path. `reconsider_if`: interleaved
+  non-read-only loops with identical results get through the watchdog.
+
+Validation (no GPU): `p36_agent_test` ok, `p36_test --server` ok, `make test-quality` 30/30; the two ported
+agent tests and the ported server test each fail with the fix removed.
