@@ -704,7 +704,9 @@ static bool p36_qwen4_mix_vulkan(p36_engine *e, p36_vulkan_runtime *rt,
 /* PLE n-gram rows for token t (0..n_tok-1 of this chunk at pos0): the
  * 2- and 3-gram ending at t, hashed into 8 heads each.  A predecessor that
  * is missing or EOS, and everything older, reads as EOS; t's own EOS does
- * not cut its context (llm_graph_input_qwen4exp_ple::set_input). */
+ * not cut its context (llm_graph_input_qwen4exp_ple::set_input).
+ * Image rows hash their image_pad prompt id like any text token: there is no image branch,
+ * so q->ple_image_id (qwen4exp.ple.image_token_id) is loaded but deliberately never read. */
 static void p36_qwen4_ple_rows(const p36_session *s, const int *tokens, uint32_t t,
                                uint32_t pos0, uint64_t rows[P36_Q4_PLE_HEADS]) {
     const p36_qwen4_weights *q = &g_p36_qwen4;
