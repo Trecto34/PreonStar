@@ -29,6 +29,22 @@ def _hadamard32():
 H32 = _hadamard32()
 
 
+def _import_bcq_quant():
+    """Import bcq_codecs / bcq_quant from the bcq-quant checkout (its code/ subdir).
+
+    Root: $BCQ_QUANT_DIR, else <repo root>/../bcq-quant (the sibling checkout)."""
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.environ.get('BCQ_QUANT_DIR') or os.path.normpath(os.path.join(repo, '..', 'bcq-quant'))
+    code = os.path.join(root, 'code')
+    if not os.path.isfile(os.path.join(code, 'bcq_quant.py')):
+        sys.exit(f'bcq_decode: bcq-quant checkout not found at {root} (missing {code}/bcq_quant.py). '
+                 'Clone the bcq-quant repo next to this one or set BCQ_QUANT_DIR to its root.')
+    sys.path.insert(0, code)
+    import bcq_codecs as C
+    import bcq_quant as Q
+    return C, Q
+
+
 def unrot_wht32(Wr, signs):
     """Wr [N, K] float32 -> W = (Wr @ blockdiag(H32)) * signs."""
     N, K = Wr.shape
@@ -183,9 +199,7 @@ class BCQContainer:
 
 def cmd_verify_pack(a):
     import torch
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bcq'))
-    import bcq_codecs as C
-    import bcq_quant as Q
+    C, Q = _import_bcq_quant()
     # BCQ stores NF4 codebook in f16 (matching bcq_gemv.comp cbreg); verify exact match to f16 NF4
     C.NF4 = C.NF4.half().float()
 
@@ -290,9 +304,7 @@ def cmd_verify_forward(a):
     """Load packed BCQ container weights into HF Qwen4MoeDecoderLayer AND verify standalone NumPy forward
     at pos 0 and pos 1 for Layer 0 (GDN) and Layer 3 (indexed_attention) against P4 torch forward."""
     import torch
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bcq'))
-    import bcq_codecs as C
-    import bcq_quant as Q
+    C, Q = _import_bcq_quant()
     # BCQ stores NF4 codebook in f16 (matching bcq_gemv.comp cbreg); verify exact match to f16 NF4
     C.NF4 = C.NF4.half().float()
 
