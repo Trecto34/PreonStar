@@ -582,6 +582,91 @@ static void test_truncated_stream_never_leaks_markup(void) {
     }
 }
 
+static void test_tool_arguments_preserve_schema_strings(void) {
+    request r;
+    request_init(&r, REQ_CHAT, 128);
+    r.stream = true;
+    r.think_mode = P36_THINK_NONE;
+    r.has_tools = true;
+    const char *schemas =
+        "[{\"type\":\"function\",\"function\":{\"name\":\"write\",\"parameters\":{"
+        "\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\"},"
+        "\"count\":{\"type\":\"integer\"},\"enabled\":{\"type\":\"boolean\"},"
+        "\"options\":{\"type\":\"object\"},\"items\":{\"type\":\"array\"}}}}},"
+        "{\"name\":\"typed\",\"input_schema\":{\"properties\":{"
+        "\"content\":{\"type\":\"integer\"}}}}]";
+    char *prompt_schemas = NULL;
+    TEST_ASSERT(parse_tools_value(&schemas, &prompt_schemas, &r.tool_orders));
+    free(prompt_schemas);
+    const char *values[] = {
+        "119", "119\n", "true", "false", "null", "{}", "[1, 2]",
+        "\"119\"", " 119 \n", "\n119\n", "é </parameter> &lt;\n",
+    };
+    size_t count = sizeof(values) / sizeof(*values);
+    for (size_t i = 0; i <= count; i++) {
+        buf args = {0}, raw = {0};
+        buf_puts(&args, "{\"content\":");
+        if (i < count) json_escape(&args, values[i]);
+        else buf_puts(&args, "119");
+        buf_puts(&args, ",\"count\":119,\"enabled\":true,\"options\":{\"n\":1},\"items\":[1,2]}");
+        tool_call tc = {0};
+        tc.name = xstrdup(i < count ? "write" : "typed");
+        tc.arguments = buf_take(&args);
+        tool_calls expected = {0};
+        tool_calls_push(&expected, tc);
+        append_qwen_tool_calls_text(&raw, &expected, &r.tool_orders, false);
+
+        char *content = NULL, *reasoning = NULL;
+        char err[128] = {0};
+        const char *finish = "tool_calls";
+        tool_calls calls = {0};
+        TEST_ASSERT(parse_generated_message_for_response_with_orders(raw.ptr, false, true, true,
+                    &r.tool_orders, &finish, err, sizeof(err), &content, &reasoning, &calls,
+                    NULL, NULL));
+        TEST_ASSERT(calls.len == 1);
+        TEST_ASSERT(calls.len && !strcmp(calls.v[0].arguments, expected.v[0].arguments));
+
+        int sv[2] = {-1, -1};
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        if (sv[0] >= 0 && sv[1] >= 0) {
+            openai_stream st;
+            openai_stream_start(&r, &st);
+            for (size_t n = 1; n <= raw.len; n++) {
+                TEST_ASSERT(openai_sse_stream_update(sv[0], NULL, &r, "schema_strings",
+                            &st, raw.ptr, n, false));
+            }
+            TEST_ASSERT(openai_sse_finish_live(sv[0], NULL, &r, "schema_strings", &st,
+                        raw.ptr, raw.len, &calls, finish, 10, 10));
+            shutdown(sv[0], SHUT_WR);
+            char *wire = read_socket_text(sv[1]);
+            buf streamed = {0};
+            const char *p = wire;
+            while ((p = strstr(p, "\"arguments\":")) != NULL) {
+                p += strlen("\"arguments\":");
+                char *fragment = NULL;
+                if (!json_string(&p, &fragment)) {
+                    TEST_ASSERT(false);
+                    break;
+                }
+                buf_puts(&streamed, fragment);
+                free(fragment);
+            }
+            TEST_ASSERT(streamed.ptr && !strcmp(streamed.ptr, expected.v[0].arguments));
+            buf_free(&streamed);
+            free(wire);
+            openai_stream_free(&st);
+            close(sv[0]);
+            close(sv[1]);
+        }
+        free(content);
+        free(reasoning);
+        tool_calls_free(&calls);
+        tool_calls_free(&expected);
+        buf_free(&raw);
+    }
+    request_free(&r);
+}
+
 static void test_tool_parse_failure_returns_recoverable_finish(void) {
     const char *generated =
         "trying a tool\n\n"

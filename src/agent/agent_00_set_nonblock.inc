@@ -483,11 +483,6 @@ typedef struct {
 } agent_tool_visualizer;
 
 typedef struct {
-    char tail[32];
-    size_t len;
-} agent_qwen_tool_marker_detector;
-
-typedef struct {
     agent_token_renderer *renderer;
     agent_qwen_tool_parser *parser;
     agent_tool_visualizer viz;
@@ -499,8 +494,6 @@ typedef struct {
     size_t pending_len;
     char qwen_tool_start_tail[64];
     size_t qwen_tool_start_len;
-    agent_qwen_tool_marker_detector plain_qwen_tool;
-    agent_qwen_tool_marker_detector think_qwen_tool;
     bool qwen_tool_in_think;
     bool qwen_tool_in_think_reported;
     bool post_think_gap;

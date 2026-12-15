@@ -886,6 +886,7 @@ static void p36_server_unit_tests_run(void) {
     test_streaming_holds_partial_utf8();
     test_parse_short_qwen_tool_and_canonical_suffix();
     test_qwen_tool_parser_preserves_multiline_parameters();
+    test_tool_arguments_preserve_schema_strings();
     test_tool_parse_failure_returns_recoverable_finish();
     test_thinking_tool_markers_are_not_executable();
     test_tool_checkpoint_suffix_is_future_prompt_canonical();
