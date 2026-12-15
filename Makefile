@@ -1289,6 +1289,7 @@ CPU_CORE_OBJS := p36_cpu.o p36_image.o p36_power_hint.o
 # links a stale object.
 CORE_INCS := $(wildcard src/core/*.inc src/core/*.h)
 SERVER_INCS := $(wildcard src/server/*.inc)
+EVAL_INCS := $(wildcard src/eval/*.inc)
 AGENT_INCS := $(wildcard src/agent/*.inc)
 VK_INCS := $(wildcard src/vulkan/*.inc)
 
@@ -1591,7 +1592,7 @@ p36_bench.o: p36_bench.c p36.h p36_cli_args.h
 p36_agent.o: p36_loopguard.h p36_remote.h p36_prompt_prefix.h p36_agent.c p36.h p36_cli_args.h p36_help.h p36_kvstore.h p36_ssd.h p36_web.h linenoise.h p36_tool_text.h $(AGENT_INCS)
 	$(CC) $(GPU_CFLAGS) -c -o $@ p36_agent.c
 
-p36_eval.o: p36_eval_cases.h p36_eval.c p36.h p36_cli_args.h p36_help.h p36_ssd.h
+p36_eval.o: p36_eval_cases.h p36_eval.c p36.h p36_cli_args.h p36_help.h p36_ssd.h $(EVAL_INCS)
 	$(CC) $(GPU_CFLAGS) -c -o $@ p36_eval.c
 
 p36_help.o: p36_help.c p36_help.h p36.h
@@ -1802,7 +1803,7 @@ p36_bench_cpu.o: p36_bench.c p36.h p36_cli_args.h
 p36_agent_cpu.o: p36_loopguard.h p36_remote.h p36_prompt_prefix.h p36_agent.c p36.h p36_cli_args.h p36_help.h p36_kvstore.h p36_ssd.h p36_web.h linenoise.h p36_tool_text.h $(AGENT_INCS)
 	$(CC) $(CPU_CFLAGS) -c -o $@ p36_agent.c
 
-p36_eval_cpu.o: p36_eval_cases.h p36_eval.c p36.h p36_cli_args.h p36_help.h p36_ssd.h
+p36_eval_cpu.o: p36_eval_cases.h p36_eval.c p36.h p36_cli_args.h p36_help.h p36_ssd.h $(EVAL_INCS)
 	$(CC) $(CPU_CFLAGS) -c -o $@ p36_eval.c
 
 p36_help_cpu.o: p36_help.c p36_help.h p36.h

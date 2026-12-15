@@ -13,6 +13,7 @@ only patches written by hand against old paths need rewriting.
 | `src/vulkan/` | Vulkan backend slices (`vk_*.inc`). |
 | `src/server/` | `p36-server` slices (`server_*.inc`): HTTP, chat API, option parsing (`server_18`), `main()` (`server_19_main.inc`), and the server unit tests (`server_20`..`server_24`, built by `p36_test --server`). |
 | `src/agent/` | `p36-agent` slices. |
+| `src/eval/` | `p36-eval` slices (`eval_01..07_*.inc`): options, TUI, prompt building, answer extraction, regrading, self-tests/run loop, case reports. `p36_eval.c` keeps the includes, types, globals and `main()`. |
 | `vulkan/` | GLSL compute shaders (`*.comp`); the `.spv` outputs are built by the Makefile and not tracked. |
 | `gguf-tools/` | GGUF quantize / imatrix / quality-testing tools. |
 | `tests/` | Unit and parity tests (`make check`, `make test-distributed`). |
@@ -42,6 +43,9 @@ sed -i -e 's#\bkarpathy/#research/karpathy/#g' -e 's#\bdir-steering/#research/di
 ```
 
 ## Build notes
+
+- `p36_eval.c` (5036 lines) is split the same way: `src/eval/eval_01..07_*.inc` are textual includes in the original order
+  (`cc -E -P` output byte-identical in the GPU and CPU builds). The Makefile lists them through `EVAL_INCS`.
 
 - `server_18_parse_options.inc` used to hold option parsing, `main()` and 5.7k lines of unit tests. It is now option parsing
   plus `#include`s of `server_19_main.inc` (normal build) or `server_20..24_tests_*.inc` (`P36_SERVER_TEST`). The slices are
