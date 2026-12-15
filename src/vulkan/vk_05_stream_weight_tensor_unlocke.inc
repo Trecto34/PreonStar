@@ -281,7 +281,7 @@ static int p36_vk_run_unlocked(
 /* Persistent VkPipelineCache (PS-13).  RADV compiles each pipeline on first use, so a restart
  * repays the whole shader set.  The cache is seeded from disk here and written back at teardown
  * (p36_vk_pc_save_unlocked, vk_06).  Every failure degrades to an empty cache, never to an error.
- * P36_VK_PIPELINE_CACHE=0 turns load and save off. */
+ * Opt-in: P36_VK_PIPELINE_CACHE=1 turns load and save on (default off, no measured gain yet: see BUG_TRACKER.md PS-13). */
 static bool p36_vk_pc_paths(char base[PATH_MAX], char dir[PATH_MAX], char file[PATH_MAX]) {
     const char *xdg = getenv("XDG_CACHE_HOME");
     const char *home = getenv("HOME");
@@ -301,8 +301,8 @@ static void p36_vk_pc_load_unlocked(void) {
     unsigned char *file = NULL;
     size_t file_len = 0, blob_len = 0;
     const char *state = "empty";
-    if (!p36_vk_env_default_on("P36_VK_PIPELINE_CACHE")) {
-        state = "disabled (P36_VK_PIPELINE_CACHE=0)";
+    if (!p36_vk_env_on("P36_VK_PIPELINE_CACHE")) {
+        state = "disabled (opt-in: P36_VK_PIPELINE_CACHE=1)";
     } else if (p36_vk_pc_paths(base, dir, file_path)) {
         FILE *fp = fopen(file_path, "rb");
         if (fp) {
@@ -328,8 +328,8 @@ static void p36_vk_pc_load_unlocked(void) {
     p36_vk.pipeline_cache_seed = p36_vk.pipeline_cache ? pcci.initialDataSize : 0;
     if (p36_vk.pipeline_cache && pcci.initialDataSize)
         fprintf(stderr, "p36: Vulkan pipeline cache: loaded %zu bytes\n", blob_len);
-    else
-        fprintf(stderr, "p36: Vulkan pipeline cache: %s\n", state);
+    else if (p36_vk_env_on("P36_VK_PIPELINE_CACHE") || !strncmp(state, "disabled (create", 16))
+        fprintf(stderr, "p36: Vulkan pipeline cache: %s\n", state);  /* silent when simply not opted in */
 }
 
 int p36_gpu_init(void) {

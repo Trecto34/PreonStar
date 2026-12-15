@@ -87,7 +87,7 @@ static void p36_vk_embed_join_unlocked(void);
  * stderr line: the cache is an optimisation, never a reason to fail teardown. */
 static void p36_vk_pc_save_unlocked(void) {
     char base[PATH_MAX], dir[PATH_MAX], file_path[PATH_MAX], tmp[PATH_MAX + 32];
-    if (p36_vk.pipeline_cache == VK_NULL_HANDLE || !p36_vk_env_default_on("P36_VK_PIPELINE_CACHE")) return;
+    if (p36_vk.pipeline_cache == VK_NULL_HANDLE || !p36_vk_env_on("P36_VK_PIPELINE_CACHE")) return;
     size_t n = 0;
     if (vkGetPipelineCacheData(p36_vk.device, p36_vk.pipeline_cache, &n, NULL) != VK_SUCCESS ||
         n == 0 || n == p36_vk.pipeline_cache_seed)

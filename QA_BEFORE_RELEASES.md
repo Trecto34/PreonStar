@@ -196,6 +196,17 @@ not evidence of parity.
 - Repeat one decode at reduced `--power` and verify throttling does not change
   greedy output or corrupt session state.
 
+## 11b. Opt-in Features Waiting For A Measured Win
+
+Merged default-off because the 2026-12-14 GPU gate showed identical output but no speedup. Test each before a
+release and either flip the default or leave it off (see BUG_TRACKER.md PS-13 and PS-17):
+
+- `P36_VK_PIPELINE_CACHE=1` (persistent Vulkan pipeline cache, `~/.cache/p36/pipeline_cache.bin`): time model
+  load plus first token, cold file vs warm file, with the cache on and off. Also time a KV disk-cache save and
+  restore (the 2 MiB chunks are default-on and were not timed).
+- `P36_PLE_PREFETCH_MTP=1` (PLE row `madvise` hints in the MTP draft loop): A/B with a cold page cache
+  (root: `echo 3 > /proc/sys/vm/drop_caches`) and under memory pressure; output must stay identical.
+
 ## 12. Release Sign-off
 
 Record:
