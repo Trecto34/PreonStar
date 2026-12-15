@@ -1,0 +1,55 @@
+# Repository map
+
+Where things live, and where they used to live. Use the "moved" table to rebase old work:
+git follows the renames (`git rebase`, `git cherry-pick`, `git merge` all detect them at 100% similarity), so
+only patches written by hand against old paths need rewriting.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `p36.c`, `p36.h`, `p36_*.c/.h` | Engine entry points, protocol and helper headers (unity build). |
+| `src/core/` | Engine core slices (`core_*.inc`): loaders (GGUF, BCQ), CPU/GPU forward, Qwen4 pool and stages. |
+| `src/vulkan/` | Vulkan backend slices (`vk_*.inc`). |
+| `src/server/` | `p36-server` slices (`server_*.inc`): HTTP, chat API, option parsing. |
+| `src/agent/` | `p36-agent` slices. |
+| `vulkan/` | GLSL compute shaders (`*.comp`); the `.spv` outputs are built by the Makefile and not tracked. |
+| `gguf-tools/` | GGUF quantize / imatrix / quality-testing tools. |
+| `tests/` | Unit and parity tests (`make check`, `make test-distributed`). |
+| `scripts/` | Launchers and helper scripts (`run_swift*.sh`, `p36_prof.py`, ...). |
+| `docs/`, `roadmap/`, `reports/` | Documentation, plans, dated reports (reports are historical: not edited after the fact). |
+| `research/` | Optimization-campaign records and steering experiments, not part of the build. |
+| `download_model.sh` | Stays at the repo root: it is the public entry point in the README. |
+
+## Moved (2026-12-14 cleanup)
+
+| Old path | New path |
+|---|---|
+| `run_swift.sh`, `run_swift_iq3_xxs.sh`, `run_swift_iq4_xs.sh` | `scripts/` (same names) |
+| `karpathy/` | `research/karpathy/` |
+| `evidence/` (repo root) | `research/evidence/` |
+| `dir-steering/` | `research/dir-steering/` |
+| `bcq/` | removed: it was a stale copy of the separate `bcq-quant` repo (6 files, every one byte-identical to a `bcq-quant` revision). `tests/bcq_decode.py` now imports from the `bcq-quant` checkout (`code/`): `$BCQ_QUANT_DIR`, default `<repo>/../bcq-quant`. |
+
+Not moved on purpose: `changelog.md`, `changelog.txt` and `reports/` keep the old paths (they record what the paths were
+at the time). Old path strings found there or in `gguf-tools/imatrix/dataset/` map to the table above.
+
+Rewriting an old patch or script:
+
+```sh
+sed -i -e 's#\bkarpathy/#research/karpathy/#g' -e 's#\bdir-steering/#research/dir-steering/#g' \
+       -e 's#\brun_swift#scripts/run_swift#g' my.patch   # check "research/research" did not appear
+```
+
+## Build notes
+
+- `Makefile`: the plain shader rules are two static pattern rules over `SPV_VK11` (`-O --target-env=vulkan1.1`) and
+  `SPV_VK13` (`--target-env=vulkan1.3 -O`). A new plain shader that compiles with one of those flag sets goes in the
+  matching list. Shaders with extra `-D` defines or shared sources keep their own rule.
+- Equivalence of the pattern rules was checked by comparing the sorted `make -n -B all` output before and after
+  (identical, 615 lines).
+
+## Local-only leftovers
+
+`karpathy/` and `evidence/` may still exist in an old checkout as untracked run logs (git moves only tracked files).
+New campaign evidence goes under `research/karpathy/evidence/`.

@@ -1,5 +1,9 @@
 # Agent Notes
 
+**Looking for a file?** `MAP.md` has the repo layout and an old-path to new-path table (launchers are in `scripts/`,
+campaign records in `research/`, the old `bcq/` copy is gone: use the `bcq-quant` repo). Read it before rebasing or
+moving work.
+
 **Working on performance?** Read `research/karpathy/CAMPAIGN.md` first — it is the map
 for the optimization campaign: current state, the files that track it, the rules
 that decide a verdict, the open items ranked, the exact commands, and the closed
