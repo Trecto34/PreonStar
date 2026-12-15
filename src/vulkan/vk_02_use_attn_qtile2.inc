@@ -716,7 +716,7 @@ static int p36_vk_kernel_init(p36_vk_kernel *k) {
      * RADV_DEBUG=shaderstats dump (which prints VGPR/LDS with no shader
      * name) can be attributed to a shader. */
     if (getenv("P36_VK_SHADER_TRACE")) fprintf(stderr, "p36: building pipeline %s%s\n", k->path, force_wave32 ? " [wave32]" : "");
-    rc = vkCreateComputePipelines(p36_vk.device, VK_NULL_HANDLE, 1, &cpci, NULL, &k->pipeline);
+    rc = vkCreateComputePipelines(p36_vk.device, p36_vk.pipeline_cache, 1, &cpci, NULL, &k->pipeline);
     if (rc != VK_SUCCESS) {
         fprintf(stderr, "p36: vkCreateComputePipelines failed for %s (%d)\n", k->path, rc);
         p36_vk_kernel_destroy(k);

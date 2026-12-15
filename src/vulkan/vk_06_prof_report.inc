@@ -81,6 +81,44 @@ static void p36_vk_prof_report(void) {
 }
 
 static void p36_vk_embed_join_unlocked(void);
+
+/* Writes the pipeline cache back (PS-13).  Only when its size differs from what was loaded, and via a
+ * temp file plus rename so a crash mid-write leaves the old file.  Any failure is silent apart from one
+ * stderr line: the cache is an optimisation, never a reason to fail teardown. */
+static void p36_vk_pc_save_unlocked(void) {
+    char base[PATH_MAX], dir[PATH_MAX], file_path[PATH_MAX], tmp[PATH_MAX + 32];
+    if (p36_vk.pipeline_cache == VK_NULL_HANDLE || !p36_vk_env_default_on("P36_VK_PIPELINE_CACHE")) return;
+    size_t n = 0;
+    if (vkGetPipelineCacheData(p36_vk.device, p36_vk.pipeline_cache, &n, NULL) != VK_SUCCESS ||
+        n == 0 || n == p36_vk.pipeline_cache_seed)
+        return;
+    unsigned char *blob = malloc(n);
+    if (!blob) return;
+    if (vkGetPipelineCacheData(p36_vk.device, p36_vk.pipeline_cache, &n, blob) != VK_SUCCESS || n == 0) {
+        free(blob);
+        return;
+    }
+    bool ok = false;
+    if (p36_vk_pc_paths(base, dir, file_path)) {
+        mkdir(base, 0755);  /* EEXIST is fine; a missing parent just makes fopen fail below */
+        mkdir(dir, 0755);
+        snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", file_path, (long)getpid());
+        FILE *fp = fopen(tmp, "wb");
+        if (fp) {
+            unsigned char hdr[P36_VK_PC_FILE_HDR];
+            const uint64_t sum = p36_vk_pc_fnv1a(blob, n);
+            memcpy(hdr, P36_VK_PC_MAGIC, 8);
+            memcpy(hdr + 8, &sum, sizeof(sum));
+            ok = fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr) && fwrite(blob, 1, n, fp) == n;
+            if (fclose(fp) != 0) ok = false;
+            ok = ok && rename(tmp, file_path) == 0;
+            if (!ok) unlink(tmp);
+        }
+    }
+    free(blob);
+    if (!ok) fprintf(stderr, "p36: Vulkan pipeline cache: save failed\n");
+}
+
 void p36_gpu_cleanup(void) {
     pthread_mutex_lock(&p36_vk_mu);
     /* Teardown after device loss must not wait on a queue that will never
@@ -454,6 +492,10 @@ void p36_gpu_cleanup(void) {
     p36_vk_ring_cur = 0;
     if (p36_vk.query_pool) vkDestroyQueryPool(p36_vk.device, p36_vk.query_pool, NULL);
     if (p36_vk.command_pool) vkDestroyCommandPool(p36_vk.device, p36_vk.command_pool, NULL);
+    if (p36_vk.device && p36_vk.pipeline_cache) {
+        p36_vk_pc_save_unlocked();
+        vkDestroyPipelineCache(p36_vk.device, p36_vk.pipeline_cache, NULL);
+    }
     if (p36_vk.device) vkDestroyDevice(p36_vk.device, NULL);
     if (p36_vk.instance) vkDestroyInstance(p36_vk.instance, NULL);
     memset(&p36_vk, 0, sizeof(p36_vk));

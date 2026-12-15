@@ -278,6 +278,60 @@ static int p36_vk_run_unlocked(
     return 1;
 }
 
+/* Persistent VkPipelineCache (PS-13).  RADV compiles each pipeline on first use, so a restart
+ * repays the whole shader set.  The cache is seeded from disk here and written back at teardown
+ * (p36_vk_pc_save_unlocked, vk_06).  Every failure degrades to an empty cache, never to an error.
+ * P36_VK_PIPELINE_CACHE=0 turns load and save off. */
+static bool p36_vk_pc_paths(char base[PATH_MAX], char dir[PATH_MAX], char file[PATH_MAX]) {
+    const char *xdg = getenv("XDG_CACHE_HOME");
+    const char *home = getenv("HOME");
+    int n;
+    if (xdg && xdg[0]) n = snprintf(base, PATH_MAX, "%s", xdg);
+    else if (home && home[0]) n = snprintf(base, PATH_MAX, "%s/.cache", home);
+    else return false;
+    if (n < 0 || n >= PATH_MAX) return false;
+    if (snprintf(dir, PATH_MAX, "%s/p36", base) >= PATH_MAX) return false;
+    if (snprintf(file, PATH_MAX, "%s/pipeline_cache.bin", dir) >= PATH_MAX) return false;
+    return true;
+}
+
+static void p36_vk_pc_load_unlocked(void) {
+    char base[PATH_MAX], dir[PATH_MAX], file_path[PATH_MAX];
+    VkPipelineCacheCreateInfo pcci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+    unsigned char *file = NULL;
+    size_t file_len = 0, blob_len = 0;
+    const char *state = "empty";
+    if (!p36_vk_env_default_on("P36_VK_PIPELINE_CACHE")) {
+        state = "disabled (P36_VK_PIPELINE_CACHE=0)";
+    } else if (p36_vk_pc_paths(base, dir, file_path)) {
+        FILE *fp = fopen(file_path, "rb");
+        if (fp) {
+            state = "ignored (mismatch or corrupt)";
+            long sz = 0;
+            if (fseek(fp, 0, SEEK_END) == 0 && (sz = ftell(fp)) > 0 && fseek(fp, 0, SEEK_SET) == 0) {
+                file = malloc((size_t)sz);
+                if (file && fread(file, 1, (size_t)sz, fp) == (size_t)sz) file_len = (size_t)sz;
+            }
+            fclose(fp);
+            if (file_len && p36_vk_pc_file_ok(file, file_len, p36_vk.props.vendorID, p36_vk.props.deviceID,
+                                              p36_vk.props.pipelineCacheUUID, &blob_len)) {
+                pcci.initialDataSize = blob_len;
+                pcci.pInitialData = file + P36_VK_PC_FILE_HDR;
+            }
+        }
+    }
+    if (vkCreatePipelineCache(p36_vk.device, &pcci, NULL, &p36_vk.pipeline_cache) != VK_SUCCESS) {
+        p36_vk.pipeline_cache = VK_NULL_HANDLE;
+        state = "disabled (create failed)";
+    }
+    free(file);  /* the driver copies the initial data during create */
+    p36_vk.pipeline_cache_seed = p36_vk.pipeline_cache ? pcci.initialDataSize : 0;
+    if (p36_vk.pipeline_cache && pcci.initialDataSize)
+        fprintf(stderr, "p36: Vulkan pipeline cache: loaded %zu bytes\n", blob_len);
+    else
+        fprintf(stderr, "p36: Vulkan pipeline cache: %s\n", state);
+}
+
 int p36_gpu_init(void) {
     pthread_mutex_lock(&p36_vk_mu);
     if (p36_vk.ready) {
@@ -882,6 +936,7 @@ int p36_gpu_init(void) {
     }
     if (vkCreateDevice(p36_vk.physical, &dci, NULL, &p36_vk.device) != VK_SUCCESS) goto fail;
     vkGetDeviceQueue(p36_vk.device, p36_vk.queue_family, 0, &p36_vk.queue);
+    p36_vk_pc_load_unlocked();  /* before any pipeline is created; never fails the init */
 
     VkCommandPoolCreateInfo cpci = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -937,6 +992,7 @@ fail:
     memset(p36_vk_ring, 0, sizeof(p36_vk_ring));
     p36_vk_ring_cur = 0;
     if (p36_vk.command_pool) vkDestroyCommandPool(p36_vk.device, p36_vk.command_pool, NULL);
+    if (p36_vk.pipeline_cache) vkDestroyPipelineCache(p36_vk.device, p36_vk.pipeline_cache, NULL);
     if (p36_vk.device) vkDestroyDevice(p36_vk.device, NULL);
     if (p36_vk.instance) vkDestroyInstance(p36_vk.instance, NULL);
     memset(&p36_vk, 0, sizeof(p36_vk));
