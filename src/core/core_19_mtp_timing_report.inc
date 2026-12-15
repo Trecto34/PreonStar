@@ -1184,7 +1184,10 @@ static int p36_spec_draft_rows(p36_session *s, int first_token,
     c->verify_n = 1;
     prev_token = first_token;
     rt->q4_mtp_fh_want_topk = c->use_spec_path;
+    int ple_hinted = 0;  /* verify rows already hinted (P36_PLE_PREFETCH_MTP) */
     while (c->verify_n < mtp_cap && prev_token != eos_token) {
+        /* The draft token just picked is known: hint its PLE rows before the next MTP eval runs. */
+        p36_qwen4_ple_hint_tail(s, c->verify, &ple_hinted, c->verify_n, c->start_pos);
         float margin = 0.0f;
         const p36_gpu_tensor *h = c->verify_n == 1
             ? (g_p36_qwen4.mtp_bcq_ready ? rt->q4_last_h
@@ -1250,6 +1253,8 @@ static int p36_spec_draft_rows(p36_session *s, int first_token,
             if (lookup[li] == eos_token) break;
         }
     }
+    /* Last draft token and the lookup tails: hint what the loop did not, before the verify forward. */
+    p36_qwen4_ple_hint_tail(s, c->verify, &ple_hinted, c->verify_n, c->start_pos);
     if (c->verify_n <= 1) {
         /* The gate took every draft: the caller decodes the pending token plainly. */
         p36_spec_cycle_release(s, c);

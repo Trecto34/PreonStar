@@ -730,6 +730,69 @@ static void p36_qwen4_ple_rows(const p36_session *s, const int *tokens, uint32_t
     }
 }
 
+/* PS-17, P36_PLE_PREFETCH_MTP=1 (default off): page-cache hints for the PLE rows of the MTP draft
+ * and verify tokens, issued before the gather that reads them.  The hinted rows are the rows
+ * p36_qwen4_ple_vulkan gathers for the same tokens, so only the timing of the NVMe read moves.
+ * Hints go out per draft token as the host learns it (the next MTP eval overlaps the read) and for
+ * the rest of the verify batch before the verify forward.  One stderr line at exit with the counts. */
+#include "p36_ple_hint.h"
+static uint64_t g_p36_ple_hint_calls, g_p36_ple_hint_bytes;
+
+static void p36_ple_hint_report(void) {
+    fprintf(stderr, "p36: P36_PLE_PREFETCH_MTP hints: %llu madvise calls, %llu bytes (%.1f MiB)\n",
+            (unsigned long long)__atomic_load_n(&g_p36_ple_hint_calls, __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&g_p36_ple_hint_bytes, __ATOMIC_RELAXED),
+            (double)__atomic_load_n(&g_p36_ple_hint_bytes, __ATOMIC_RELAXED) / 1048576.0);
+}
+
+static bool p36_ple_prefetch_mtp_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("P36_PLE_PREFETCH_MTP");
+        on = v && !strcmp(v, "1");
+        if (on) atexit(p36_ple_hint_report);
+    }
+    return on;
+}
+
+/* Hint the PLE rows of verify tokens [t0, t1) at pos0.  Rows of all the tokens go out as merged
+ * page runs, one madvise per run.  Errors are ignored: a missed hint only costs the old latency. */
+static void p36_qwen4_ple_hint_rows(const p36_session *s, const int *tokens,
+                                    uint32_t t0, uint32_t t1, uint32_t pos0) {
+    enum { P36_PLE_HINT_CAP = P36_MTP_MAX_DRAFT * P36_Q4_PLE_HEADS };
+    if (t1 <= t0 || t1 > P36_MTP_MAX_DRAFT) return;
+    const p36_qwen4_weights *q = &g_p36_qwen4;
+    const p36_tensor *tab = q->ple_table;
+    const uint64_t row_bytes = tab->bytes / tab->dim[1];
+    uintptr_t addr[P36_PLE_HINT_CAP], lo[P36_PLE_HINT_CAP], hi[P36_PLE_HINT_CAP];
+    uint64_t len[P36_PLE_HINT_CAP];
+    uint64_t rows[P36_Q4_PLE_HEADS];
+    size_t n = 0;
+    for (uint32_t t = t0; t < t1; t++) {
+        p36_qwen4_ple_rows(s, tokens, t, pos0, rows);
+        for (uint32_t h = 0; h < P36_Q4_PLE_HEADS; h++, n++) {
+            addr[n] = (uintptr_t)(q->ple_model.map + tab->abs_offset + rows[h] * row_bytes);
+            len[n] = row_bytes;
+        }
+    }
+    const size_t m = p36_ple_hint_merge(addr, len, n, (uintptr_t)sysconf(_SC_PAGESIZE), lo, hi);
+    for (size_t i = 0; i < m; i++) {
+        (void)madvise((void *)lo[i], (size_t)(hi[i] - lo[i]), MADV_WILLNEED);
+        __atomic_fetch_add(&g_p36_ple_hint_calls, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_p36_ple_hint_bytes, (uint64_t)(hi[i] - lo[i]), __ATOMIC_RELAXED);
+    }
+}
+
+/* MTP draft hook: hint verify tokens [*hinted, n) once and advance *hinted.  Does nothing unless
+ * P36_PLE_PREFETCH_MTP=1 and the Qwen4 PLE table is loaded, so other models never reach it. */
+static void p36_qwen4_ple_hint_tail(const p36_session *s, const int *tokens, int *hinted,
+                                    int n, uint32_t pos0) {
+    if (*hinted >= n || !s->engine || s->engine->variant != P36_VARIANT_QWEN4EXP ||
+        !g_p36_qwen4.ple_table || !p36_ple_prefetch_mtp_on()) return;
+    p36_qwen4_ple_hint_rows(s, tokens, (uint32_t)*hinted, (uint32_t)n, pos0);
+    *hinted = n;
+}
+
 /* Layer-1 PLE: gather 16 table rows per token on the CPU (the 10.7 GiB table
  * never leaves the page cache), project to key/value on the GPU, then the
  * gate + dilated conv kernel adds into every residual stream. */
