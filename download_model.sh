@@ -92,6 +92,11 @@ Environment:
 After a main-model download the script updates the legacy link:
   ./p36moe.gguf -> <download directory>/<selected model>
 
+Files with a published size and SHA-256 are checked before use, including
+existing downloads. A mismatch stops the script and keeps the file for
+inspection; move it aside before retrying. Targets without a published hash
+print a warning and are not verified. Requires sha256sum or shasum.
+
 With the default output directory, q2-imatrix matches the compiled model path:
   ./p36 -p "Hello"
   ./p36-server --ctx 32768
@@ -185,6 +190,60 @@ if [ -z "$TOKEN" ] && [ -s "$HOME/.cache/huggingface/token" ]; then
     TOKEN=$(cat "$HOME/.cache/huggingface/token")
 fi
 
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+    echo "Download verification requires sha256sum or shasum." >&2
+    exit 1
+fi
+
+# Sizes and SHA-256 hashes from the Hugging Face LFS metadata. Only files
+# whose published identity is known here are listed; the others are not
+# verified (see verify_download).
+artifact_identity() {
+    expected_bytes=
+    expected_sha=
+    case "$1" in
+        "$DENSE_FILE")
+            expected_bytes=12040883104
+            expected_sha=d847e2c1e4aa276e4b7b8e9ad7628050e61e165d49ab995407bc36677a6f3864
+            ;;
+        "$VISION_FILE")
+            expected_bytes=899283680
+            expected_sha=8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f
+            ;;
+        "$DENSE_VISION_FILE")
+            expected_bytes=927607488
+            expected_sha=cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e
+            ;;
+    esac
+}
+
+verify_download() {
+    artifact_identity "$1"
+    if [ -z "$expected_sha" ]; then
+        if [ ! -s "$2" ]; then
+            echo "Empty file: $2. Move it aside and retry." >&2
+            exit 1
+        fi
+        echo "Warning: no published SHA-256 for $1; not verified: $2" >&2
+        return
+    fi
+    if [ "$(wc -c < "$2")" -ne "$expected_bytes" ]; then
+        echo "Incorrect file size: $2. Move the file aside and retry." >&2
+        exit 1
+    fi
+    echo "Verifying SHA-256: $2"
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual_sha=$(sha256sum < "$2")
+    else
+        actual_sha=$(shasum -a 256 < "$2")
+    fi
+    actual_sha=${actual_sha%% *}
+    if [ "$actual_sha" != "$expected_sha" ]; then
+        echo "Checksum mismatch: $2. Move the file aside and retry; it was not accepted." >&2
+        exit 1
+    fi
+}
+
 download_one() {
     repo=$1
     remote=$2
@@ -204,7 +263,8 @@ download_one() {
         exit 1
     fi
 
-    if [ -s "$out" ]; then
+    if [ -e "$out" ]; then
+        verify_download "$file" "$out"
         echo "Already downloaded: $out"
         return
     fi
@@ -219,6 +279,7 @@ download_one() {
         curl -fL --progress-meter -C - -o "$part" "$url"
     fi
 
+    verify_download "$file" "$part"
     mv "$part" "$out"
 }
 

@@ -134,6 +134,8 @@ make vulkan-bc250        # same, plus a BC-250 device check
 ./download_model.sh q2-imatrix    # Qwen3.6-35B-A3B, ~10 GB
 ```
 
+Downloads with a published SHA-256 (27b, the vision projectors) are checked for exact size and hash, including existing files; a mismatch stops the script and keeps the file for inspection. Other targets print a warning and are not verified. Requires `sha256sum` or `shasum`.
+
 Run it:
 
 ```sh

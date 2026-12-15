@@ -1851,7 +1851,7 @@ test-cli: all p36_agent_test p36-quality-score $(SAMPLING_TEST) $(TOPK8_TEST) te
 	$(MAKE) -C gguf-tools qwen36-quantize
 	python3 tests/test_cli_arguments.py
 
-test: all p36_agent_test $(WEB_STATE_TEST) $(SAMPLING_TEST) $(TOPK8_TEST) test-quality test-cli
+test: all p36_agent_test $(WEB_STATE_TEST) $(SAMPLING_TEST) $(TOPK8_TEST) test-quality test-cli test-download
 	./$(WEB_STATE_TEST)
 	./p36-eval --self-test-extractors
 	./p36_agent_test
@@ -1862,6 +1862,11 @@ test: all p36_agent_test $(WEB_STATE_TEST) $(SAMPLING_TEST) $(TOPK8_TEST) test-q
 	./tests/test_sampling
 	./$(TOPK8_TEST)
 	./p36_test --quant-primitives --ssd-cache-shrink --qwen-tool-call-format --tool-repair --vector-fixtures --qwen3vl-image-preprocess --server
+
+.PHONY: test-download
+test-download:
+	sh -n download_model.sh
+	python3 tests/test_download_model.py
 
 test-quick: test
 
