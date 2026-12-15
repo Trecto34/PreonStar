@@ -213,7 +213,7 @@ pages are still loading from SSD, and on Sage it reads about 450 to 550 t/s.
 Axion-1.0-35B (Qwen3.6-35B-A3B finetune) at ctx 1024, 64 generated tokens,
 decodes at 111.78 t/s, up from about 103.9 at the start of the 2026-11-20
 decode-kernel sprint. Every step was bit-identical (ROADMAP.md; kernel ledger in
-[karpathy/AlreadyTried.md](karpathy/AlreadyTried.md)).
+[research/karpathy/AlreadyTried.md](research/karpathy/AlreadyTried.md)).
 
 ### Qwen4-35B-A3B (BCQ native format)
 
@@ -442,7 +442,7 @@ p36_cli.c  p36_web.c  p36_eval.c  p36_kvstore.c  p36_ssd.c   support
 src/*/*.inc      71 fragments, included in order into one translation unit
 tests/           unit, kernel, server and parity tests
 speed-bench/     CSV results and the plotting script
-karpathy/        measurement campaign, evidence and the rejection ledger
+research/karpathy/        measurement campaign, evidence and the rejection ledger
 ```
 
 The fragments form a single translation unit on purpose. The build has no LTO,

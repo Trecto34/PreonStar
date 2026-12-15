@@ -1,4 +1,4 @@
-/* BCQ P0 microbench harness (adapted from karpathy/evidence/raw/ink-moe-down-split-20261123/bw.c).
+/* BCQ P0 microbench harness (adapted from research/karpathy/evidence/raw/ink-moe-down-split-20261123/bw.c).
  * usage: bcq_bench SPV CODEC N K N_MAT LPR T XSHARED
  *   CODEC 0 raw, 1 q4s, 2 pv2, 3 pv25, 4 u2, 5 n2 (must match the -DCODEC the SPV was built with)
  * Fills a 1 GiB pool with random packed matrices, checks one dispatch against a CPU

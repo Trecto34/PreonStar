@@ -14,7 +14,7 @@ The prof pass timestamps each dispatch group at the compute stage, which drains
 the pipe, so it serializes kernels that normally overlap.  Its gaps between
 kernels are partly an artifact; "wall ms/token" from pass 1 is the truth and
 "GPU busy" from pass 2 is an upper bound on kernel time.  Do not plan fusions
-from gap_us alone (see karpathy/AlreadyTried.md, decode barrier audit).
+from gap_us alone (see research/karpathy/AlreadyTried.md, decode barrier audit).
 
 Usage:
   scripts/p36_prof.py -m MODEL.gguf [-m MODEL2.gguf ...] [--ctx 1024] [-n 64]

@@ -808,7 +808,7 @@ static bool p36_inkling2_init_engine(p36_engine *e) {
 #ifndef P36_NO_GPU
     /* IQ4_NL down experts re-laid out at upload so the decode kernel reads them in
      * DRAM-friendly order: bit-identical, +3.7% decode on MiniPlus-R2
-     * (karpathy/evidence/raw/ink-moe-down-split-20261123).  Default on;
+     * (research/karpathy/evidence/raw/ink-moe-down-split-20261123).  Default on;
      * P36_INK_DOWN_SPLIT=0 keeps the GGUF layout.  Runs before prewarm. */
     const char *split_env = getenv("P36_INK_DOWN_SPLIT");
     if (!split_env || split_env[0] != '0') {

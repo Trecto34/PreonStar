@@ -98,7 +98,7 @@ static bool p36_vk_use_attn_splitk(void) {
  * combine is +15% / +22% over 512.  Net: at most ~1% of the decode token on
  * Swift, ~2-3% on the guard, both single-rep, on top of the drift above.
  * 512 stays until someone pays for an interleaved A/B plus the NLL check.
- * Evidence: karpathy/evidence/raw/r5-longctx-attn/. */
+ * Evidence: research/karpathy/evidence/raw/r5-longctx-attn/. */
 /* Context length (keys) from which decode attention uses attn_decode_fa:
  * one workgroup per KV head shares the K/V dequant across its query heads,
  * where attn_decode_split redoes it per head.  Below the threshold the span
@@ -619,7 +619,7 @@ static int p36_vk_kernel_init(p36_vk_kernel *k) {
      * for a shader that does reduce across lanes the two widths are not
      * interchangeable.
      *
-     * Two traps found by audit (karpathy/evidence/wave32-eligibility.md):
+     * Two traps found by audit (research/karpathy/evidence/wave32-eligibility.md):
      * (1) a `gl_Subgroup*` READ is not a builtin *call*, but
      * `gl_SubgroupID`/`gl_SubgroupInvocationID` are just as lane-count
      * dependent -- a shader deriving an index from them is disqualified too;

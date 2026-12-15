@@ -76,7 +76,7 @@ alternating A and B so host drift hits both equally.
 
 ```sh
 tests/bench_ab.sh ./p36-old ./p36-new gguf/<MODEL>.gguf 7 \
-  > karpathy/evidence/raw/ab-<slug>.csv 2> ab-<slug>.summary
+  > research/karpathy/evidence/raw/ab-<slug>.csv 2> ab-<slug>.summary
 ```
 
 - **7 interleaved reps** minimum.
@@ -84,7 +84,7 @@ tests/bench_ab.sh ./p36-old ./p36-new gguf/<MODEL>.gguf 7 \
 - **Noise floors**: MoE prefill 3.4%, dense 27B prefill 0.7%, decode up to 9.4%.
   A result below the floor is not a result.
 
-The rejection ledger in karpathy/AlreadyTried.md records ideas already measured
+The rejection ledger in research/karpathy/AlreadyTried.md records ideas already measured
 and dropped. Read it before benchmarking an idea that sounds new.
 
 ## Result table
