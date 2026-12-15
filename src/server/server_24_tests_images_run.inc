@@ -1,0 +1,949 @@
+/* unit tests: inline images, response_language, and the p36_server_unit_tests_run() driver.
+ * Split out of server_18_parse_options.inc (textual include, order matters: see MAP.md). */
+static void test_anthropic_inline_image_content(void) {
+    buf json = {0};
+    buf_puts(&json,
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"image\","
+        "\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\","
+        "\"data\":\"");
+    buf_puts(&json, test_inline_png_base64);
+    buf_puts(&json, "\"}},{\"type\":\"text\",\"text\":\"describe\"}]}]");
+    const char *p = json.ptr;
+    chat_msgs msgs = {0};
+    TEST_ASSERT(parse_anthropic_messages(&p, &msgs));
+    TEST_ASSERT(msgs.len == 1);
+    TEST_ASSERT(msgs.v[0].images.len == 1);
+    TEST_ASSERT(strstr(msgs.v[0].content, "describe") != NULL);
+    chat_msgs_free(&msgs);
+    buf_free(&json);
+}
+
+static void test_responses_inline_image_content(void) {
+    buf json = {0};
+    buf_puts(&json, "[{\"type\":\"input_text\",\"text\":\"describe \"},"
+                   "{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,");
+    buf_puts(&json, test_inline_png_base64);
+    buf_puts(&json, "\"}]");
+    const char *p = json.ptr;
+    chat_msg msg = {0};
+    TEST_ASSERT(parse_openai_content(&p, &msg));
+    TEST_ASSERT(msg.images.len == 1);
+    TEST_ASSERT(strstr(msg.content, "describe ") == msg.content);
+    chat_msg_free(&msg);
+    buf_free(&json);
+}
+
+static void test_anthropic_tool_image_output(void) {
+    buf json = {0};
+    buf_puts(&json, "[{\"content\":[{\"type\":\"tool_result\","
+                    "\"tool_use_id\":\"tool_test\",\"content\":["
+                    "{\"type\":\"text\",\"text\":\"read image\"},"
+                    "{\"type\":\"image\",\"source\":{\"type\":\"base64\","
+                    "\"media_type\":\"image/png\",\"data\":\"");
+    buf_puts(&json, test_inline_png_base64);
+    buf_puts(&json, "\"}}]}],\"role\":\"user\"}]");
+    const char *p = json.ptr;
+    chat_msgs msgs = {0};
+    TEST_ASSERT(parse_anthropic_messages(&p, &msgs));
+    TEST_ASSERT(msgs.len == 1 && msgs.v[0].images.len == 1);
+    TEST_ASSERT(strstr(msgs.v[0].content, "<tool_response>\nread image") != NULL);
+    TEST_ASSERT(strstr(msgs.v[0].content, msgs.v[0].images.v[0].marker) != NULL);
+    chat_msgs_free(&msgs);
+    buf_free(&json);
+    const char *invalid[] = {
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":["
+        "{\"type\":\"tool_use\",\"name\":\"bash\",\"input\":{}}]}]}]",
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":["
+        "{\"type\":\"tool_result\",\"content\":\"nested\"}]}]}]",
+    };
+    for (size_t i = 0; i < 2; i++) {
+        p = invalid[i];
+        TEST_ASSERT(!parse_anthropic_messages(&p, &msgs));
+        chat_msgs_free(&msgs);
+    }
+}
+
+static void test_responses_tool_image_output(void) {
+    const char *types[] = {"function_call_output", "custom_tool_call_output", "reasoning"};
+    for (size_t i = 0; i < 3; i++) {
+        buf json = {0};
+        buf_puts(&json, "[{\"type\":\"");
+        buf_puts(&json, types[i]);
+        buf_puts(&json, "\",\"call_id\":\"call_test\",\"output\":["
+                       "{\"type\":\"input_text\",\"text\":\"read image\"},"
+                       "{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,");
+        buf_puts(&json, test_inline_png_base64);
+        buf_puts(&json, "\"}]}]");
+        const char *p = json.ptr;
+        chat_msgs msgs = {0};
+        bool ok = parse_responses_input(&p, &msgs);
+        TEST_ASSERT(ok == (i < 2));
+        if (ok) {
+            TEST_ASSERT(msgs.len == 1 && !strcmp(msgs.v[0].role, "tool"));
+            TEST_ASSERT(msgs.v[0].images.len == 1);
+            TEST_ASSERT(strstr(msgs.v[0].content, msgs.v[0].images.v[0].marker) != NULL);
+        }
+        chat_msgs_free(&msgs);
+        buf_free(&json);
+    }
+}
+
+static void test_tool_only_continuation_binding(void) {
+    const char *p = "[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call-secret\",\"content\":\"done\"}]}]";
+    chat_msgs msgs = {0};
+    TEST_ASSERT(parse_anthropic_messages(&p, &msgs));
+    request r = {.api = API_ANTHROPIC};
+    request_note_tool_continuation(&r, &msgs, "tools");
+    TEST_ASSERT(r.continuation_count == 1);
+    TEST_ASSERT(!strcmp(r.continuation_ids[0], "call-secret"));
+    char *ids[] = {"call-secret"};
+    server_slot slot = {.pending_ids = ids, .pending_count = 1,
+                        .pending_api = API_ANTHROPIC, .pending_tools = "tools"};
+    TEST_ASSERT(slot_pending_matches(&slot, &r));
+    slot.pending_pos = 1;
+    TEST_ASSERT(!slot_pending_matches(&slot, &r));
+    slot.pending_pos = 0;
+    slot.pending_tools = "different tools";
+    TEST_ASSERT(!slot_pending_matches(&slot, &r));
+    slot.pending_tools = "tools";
+    ids[0] = "other-call";
+    TEST_ASSERT(!slot_pending_matches(&slot, &r));
+    request_free(&r);
+    chat_msgs_free(&msgs);
+
+    p = "[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call-secret\",\"content\":\"done\"},\"new user instruction\"]}]";
+    TEST_ASSERT(parse_anthropic_messages(&p, &msgs));
+    r.api = API_ANTHROPIC;
+    request_note_tool_continuation(&r, &msgs, "tools");
+    TEST_ASSERT(r.continuation_count == 0);
+    request_free(&r);
+    chat_msgs_free(&msgs);
+
+    p = "[{\"role\":\"user\",\"content\":\"<tool_response>call-secret</tool_response>\"}]";
+    TEST_ASSERT(parse_anthropic_messages(&p, &msgs));
+    r.api = API_ANTHROPIC;
+    request_note_tool_continuation(&r, &msgs, "tools");
+    TEST_ASSERT(r.continuation_count == 0);
+    request_free(&r);
+    chat_msgs_free(&msgs);
+}
+
+/* option parsing, per-request override parsing, cache key and the 400 message. */
+static void test_server_image_cap_options(void) {
+    uint32_t v = 0;
+    TEST_ASSERT(server_parse_image_tokens_arg("16384", &v) && v == 16384u);
+    TEST_ASSERT(server_parse_image_tokens_arg("1", &v) && v == 1u);
+    TEST_ASSERT(!server_parse_image_tokens_arg("0", &v));
+    TEST_ASSERT(!server_parse_image_tokens_arg("16385", &v));
+    TEST_ASSERT(!server_parse_image_tokens_arg("-4", &v));
+    TEST_ASSERT(!server_parse_image_tokens_arg("12x", &v));
+    TEST_ASSERT(!server_parse_image_tokens_arg("", &v));
+    TEST_ASSERT(!server_parse_image_tokens_arg(NULL, &v));
+
+    const char *p = "4096";
+    TEST_ASSERT(json_image_max_tokens(&p, &v) && v == 4096u);
+    p = "16384";
+    TEST_ASSERT(json_image_max_tokens(&p, &v) && v == 16384u);
+    p = "0";
+    TEST_ASSERT(!json_image_max_tokens(&p, &v));
+    p = "-5";
+    TEST_ASSERT(!json_image_max_tokens(&p, &v));
+    p = "1.5";
+    TEST_ASSERT(!json_image_max_tokens(&p, &v));
+    p = "99999";
+    TEST_ASSERT(!json_image_max_tokens(&p, &v));
+    p = "\"big\"";
+    TEST_ASSERT(!json_image_max_tokens(&p, &v));
+
+    /* a bad request field is a 400 through every parser, not a silent default */
+    request r;
+    char err[160];
+    TEST_ASSERT(!parse_chat_request(NULL, NULL, "{\"messages\":[],\"image_max_tokens\":0}", 128, 4096, &r, err, sizeof(err)));
+    TEST_ASSERT(!parse_chat_request(NULL, NULL, "{\"messages\":[],\"image_max_tokens\":\"x\"}", 128, 4096, &r, err, sizeof(err)));
+    TEST_ASSERT(!parse_responses_request(NULL, NULL, "{\"input\":[],\"image_max_tokens\":-1}", 128, 4096, &r, err, sizeof(err)));
+    TEST_ASSERT(!parse_anthropic_request(NULL, NULL, "{\"messages\":[],\"image_max_tokens\":99999}", 128, 4096, &r, err, sizeof(err)));
+
+    /* the embedding cache keys on the effective cap: same bytes under another cap is a miss */
+    server_image_cache cache = {0};
+    uint8_t key = 9;
+    float data[2] = {1.0f, 2.0f};
+    server_image_input a = {.encoded = &key, .encoded_len = 1, .cap_tokens = 16384};
+    server_image_input b = {.encoded = &key, .encoded_len = 1, .cap_tokens = 4096};
+    p36_vision_embedding src = {.data = data, .token_count = 1, .width = 8};
+    p36_vision_embedding out = {0};
+    server_image_cache_put(&cache, &a, &src, 2, 4096);
+    TEST_ASSERT(!server_image_cache_get(&cache, &b, &out));
+    TEST_ASSERT(server_image_cache_get(&cache, &a, &out));
+    p36_vision_embedding_free(&out);
+    server_image_cache_clear(&cache);
+
+    /* the 400 text when the context cannot hold the image */
+    TEST_ASSERT(!p36_image_ctx_check(8580, 8192, 100, err, sizeof(err)));
+    TEST_ASSERT(!strcmp(err, "image needs 8580 tokens, context has 8092 left"));
+}
+
+static void test_server_image_embedding_cache(void) {
+    server_image_cache cache = {0};
+    uint8_t key = 1;
+    float data[2] = {1.25f, -2.5f};
+    server_image_input input = {.encoded = &key, .encoded_len = 1};
+    p36_vision_embedding src = {.data = data, .token_count = 1,
+                               .width = 42, .fingerprint = {7}};
+    p36_vision_embedding out = {0};
+    const size_t budget = 2 * (sizeof(data) + 1);
+    TEST_ASSERT(!server_image_cache_get(&cache, &input, &out));
+    server_image_cache_put(&cache, &input, &src, 2, budget);
+    TEST_ASSERT(server_image_cache_get(&cache, &input, &out));
+    TEST_ASSERT(out.data != data && !memcmp(out.data, data, sizeof(data)));
+    TEST_ASSERT(out.width == 42 && out.fingerprint[0] == 7);
+    out.data[0] = 99;
+    p36_vision_embedding_free(&out);
+    key = 2;
+    TEST_ASSERT(!server_image_cache_get(&cache, &input, &out));
+    server_image_cache_put(&cache, &input, &src, 2, budget);
+    key = 1;
+    TEST_ASSERT(server_image_cache_get(&cache, &input, &out));
+    TEST_ASSERT(out.data[0] == data[0]);
+    p36_vision_embedding_free(&out);
+    key = 3;
+    server_image_cache_put(&cache, &input, &src, 2, budget);
+    TEST_ASSERT(cache.bytes == budget);
+    key = 2;
+    TEST_ASSERT(!server_image_cache_get(&cache, &input, &out));
+    key = 1;
+    TEST_ASSERT(server_image_cache_get(&cache, &input, &out));
+    p36_vision_embedding_free(&out);
+    server_image_cache_clear(&cache);
+    TEST_ASSERT(cache.bytes == 0 && cache.clock == 0);
+    for (key = 1; key <= SERVER_IMAGE_CACHE_ENTRIES + 1; key++)
+        server_image_cache_put(&cache, &input, &src, 2, 4096);
+    TEST_ASSERT(cache.bytes == SERVER_IMAGE_CACHE_ENTRIES * (sizeof(data) + 1));
+    key = 1;
+    TEST_ASSERT(!server_image_cache_get(&cache, &input, &out));
+    server_image_cache_clear(&cache);
+    src.token_count = UINT32_MAX;
+    server_image_cache_put(&cache, &input, &src, UINT32_MAX, SIZE_MAX);
+    TEST_ASSERT(cache.bytes == 0);
+    src.token_count = 1;
+    server_image_cache_put(&cache, &input, &src, 2, sizeof(data));
+    TEST_ASSERT(cache.bytes == 0);
+}
+
+static void test_jinja_chat_template_and_json_tool_call(void) {
+    chat_msgs msgs = {0};
+    chat_msg sys = {.role = xstrdup("system"), .content = xstrdup("Be helpful.")};
+    chat_msg u1 = {.role = xstrdup("user"), .content = xstrdup("Check files")};
+    chat_msg a1 = {.role = xstrdup("assistant"), .content = xstrdup("Running ls.")};
+    tool_call tc1 = {
+        .id = xstrdup("call_1"),
+        .name = xstrdup("bash"),
+        .arguments = xstrdup("{\"command\":\"ls\"}"),
+    };
+    tool_calls_push(&a1.calls, tc1);
+    chat_msg t1 = {
+        .role = xstrdup("tool"),
+        .content = xstrdup("README.md"),
+        .tool_call_id = xstrdup("call_1"),
+    };
+    chat_msg u2 = {.role = xstrdup("user"), .content = xstrdup("What did it find?")};
+    chat_msgs_push(&msgs, sys);
+    chat_msgs_push(&msgs, u1);
+    chat_msgs_push(&msgs, a1);
+    chat_msgs_push(&msgs, t1);
+    chat_msgs_push(&msgs, u2);
+
+    const char *sample_jinja =
+        "{%- for m in messages %}\n"
+        "{{- '<|im_start|>' + m.role + '\n' + m.content }}\n"
+        "{%- if m.tool_calls is defined %}\n"
+        "{%- for tc in m.tool_calls %}\n"
+        "{{- '\n<tool_call>\n{\"name\": \"' + tc.name + '\", \"arguments\": ' + (tc.arguments | tojson) + '}\n</tool_call>' }}\n"
+        "{%- endfor %}\n"
+        "{%- endif %}\n"
+        "{{- '<|im_end|>\n' }}\n"
+        "{%- endfor %}\n"
+        "{%- if add_generation_prompt %}\n"
+        "{{- '<|im_start|>assistant\n' }}\n"
+        "{%- if enable_thinking is defined and enable_thinking is false %}\n"
+        "{{- '<think>\n\n</think>\n\n' }}\n"
+        "{%- else %}\n"
+        "{{- '<think>\n' }}\n"
+        "{%- endif %}\n"
+        "{%- endif %}";
+
+    const char *tools_json = "{\"type\":\"function\",\"function\":{\"name\":\"bash\",\"parameters\":{\"type\":\"object\"}}}";
+    char *prompt_high = render_jinja_chat_prompt_text(sample_jinja, &msgs, tools_json, P36_THINK_HIGH, true, NULL, 0, NULL, 0);
+    TEST_ASSERT(strstr(prompt_high, "<|im_start|>system\nBe helpful.<|im_end|>\n") != NULL);
+    TEST_ASSERT(strstr(prompt_high, "<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\":\"ls\"}}\n</tool_call>") != NULL);
+    const char *tail_high = "<|im_start|>assistant\n<think>\n";
+    TEST_ASSERT(strlen(prompt_high) >= strlen(tail_high) &&
+                strcmp(prompt_high + strlen(prompt_high) - strlen(tail_high), tail_high) == 0);
+    free(prompt_high);
+
+    char *prompt_none = render_jinja_chat_prompt_text(sample_jinja, &msgs, NULL, P36_THINK_NONE, true, NULL, 0, NULL, 0);
+    const char *tail_none = "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+    TEST_ASSERT(strlen(prompt_none) >= strlen(tail_none) &&
+                strcmp(prompt_none + strlen(prompt_none) - strlen(tail_none), tail_none) == 0);
+    free(prompt_none);
+
+    /* Unknown chat_template_kwargs reach the template as typed globals; a kwarg
+     * cannot replace a built-in global such as messages. */
+    request kr;
+    request_init(&kr, REQ_CHAT, 128);
+    const char *kp = "{\"verification\":true,\"mode\":\"str\\u0069ct\",\"n\":-3,"
+                     "\"x\":1.5,\"o\":{\"a\":[1]},\"z\":null,\"messages\":0,\"enable_thinking\":true}";
+    bool kthink = false, kgot = false, kpres = false;
+    p36_think_mode keff = P36_THINK_NONE;
+    TEST_ASSERT(parse_chat_template_kwargs_ex(&kp, &kthink, &kgot, &kpres, &keff, &kr));
+    TEST_ASSERT(kthink && kgot && kr.tmpl_kwarg_count == 7);
+    const char *kw_jinja =
+        "{%- if verification %}V{% endif %}|{{ mode }}|{{ n + 1 }}|{{ x }}|{{ o | tojson }}|"
+        "{{ z is none }}|{{ messages | length }}|{{ missing is defined }}";
+    char *kw_out = render_jinja_chat_prompt_text(kw_jinja, &msgs, NULL, P36_THINK_HIGH, true,
+                                                 kr.tmpl_kwargs, kr.tmpl_kwarg_count, NULL, 0);
+    TEST_ASSERT(kw_out && !strcmp(kw_out, "V|strict|-2|1.5|{\"a\":[1]}|True|5|False"));
+    free(kw_out);
+    /* With kwargs present a template error is reported, not replaced by the
+     * built-in prompt (which would silently drop the requested switch). */
+    char kerr[128] = {0};
+    TEST_ASSERT(!render_jinja_chat_prompt_text("{{ raise_exception('bad kwarg') }}", &msgs, NULL,
+                                               P36_THINK_HIGH, true, kr.tmpl_kwargs,
+                                               kr.tmpl_kwarg_count, kerr, sizeof(kerr)));
+    TEST_ASSERT(strstr(kerr, "bad kwarg") != NULL);
+    request_free(&kr);
+    chat_msgs_free(&msgs);
+
+    char *content = NULL;
+    char *reasoning = NULL;
+    tool_calls parsed_calls = {0};
+    const char *gen = "Thought step</think>\n\nLet me run bash.\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"pwd\"}}\n</tool_call>";
+    bool ok = parse_generated_message_ex(gen, true, &content, &reasoning, &parsed_calls);
+    TEST_ASSERT(ok);
+    TEST_ASSERT(reasoning && strcmp(reasoning, "Thought step") == 0);
+    TEST_ASSERT(content && strstr(content, "Let me run bash.") != NULL);
+    TEST_ASSERT(parsed_calls.len == 1);
+    TEST_ASSERT(strcmp(parsed_calls.v[0].name, "bash") == 0);
+    TEST_ASSERT(strstr(parsed_calls.v[0].arguments, "\"command\"") != NULL);
+
+    request r;
+    request_init(&r, REQ_CHAT, 128);
+    r.chat_template = sample_jinja;
+    r.think_mode = P36_THINK_HIGH;
+    char *suffix = build_tool_checkpoint_suffix(&r, content, reasoning, &parsed_calls);
+    TEST_ASSERT(strstr(suffix, "<tool_call>\n{\"name\": \"bash\", \"arguments\": ") != NULL);
+    free(suffix);
+    request_free(&r);
+    free(content);
+    free(reasoning);
+    tool_calls_free(&parsed_calls);
+}
+
+/* With --chat-template the tool checkpoint must be a byte prefix of the next
+ * request's prompt whatever tool-call syntax the template uses (here XML
+ * <function=...>, which no built-in builder emits); otherwise every tool step
+ * misses the live slot and replays from an older disk checkpoint. */
+static void test_jinja_tool_checkpoint_is_prefix_of_next_request(void) {
+    const char *xml_jinja =
+        "{%- for m in messages %}{%- if m.role == 'system' or m.role == 'user' %}"
+        "{{- '<|im_start|>' + m.role + '\n' + m.content + '<|im_end|>\n' }}"
+        "{%- elif m.role == 'assistant' %}"
+        "{{- '<|im_start|>assistant\n<think>\n' + (m.reasoning_content or '')|trim + '\n</think>\n\n' + m.content|trim }}"
+        "{%- for tc in m.tool_calls %}{{- '<tool_call>\n<function=' + tc.name + '>\n' }}"
+        "{%- for k, v in tc.arguments|items %}{{- '<parameter=' + k + '>\n' + (v if v is string else v|tojson) + '\n</parameter>\n' }}{%- endfor %}"
+        "{{- '</function>\n</tool_call>' }}{%- endfor %}{{- '<|im_end|>\n' }}"
+        "{%- elif m.role == 'tool' %}{{- '<|im_start|>user\n<tool_response>\n' + m.content + '\n</tool_response><|im_end|>\n' }}"
+        "{%- endif %}{%- endfor %}"
+        "{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n<think>\n' }}{%- endif %}";
+
+    chat_msgs msgs = {0};
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("system"), .content = xstrdup("Be helpful.")});
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("user"), .content = xstrdup("Check files")});
+    request r1;
+    request_init(&r1, REQ_CHAT, 128);
+    r1.chat_template = xml_jinja;
+    r1.think_mode = P36_THINK_HIGH;
+    r1.prompt_text = render_request_chat_prompt_text(&r1, &msgs, NULL, NULL, 0);
+    TEST_ASSERT(r1.prompt_text && r1.tmpl_conv.v);
+
+    tool_calls calls = {0};
+    tool_calls_push(&calls, (tool_call){.id = xstrdup("c1"), .name = xstrdup("bash"),
+                                        .arguments = xstrdup("{\"command\":\"ls\",\"n\":2}")});
+    char *checkpoint = render_template_tool_turn(&r1, "", "Need a listing.", &calls);
+    TEST_ASSERT(checkpoint && strstr(checkpoint, "<function=bash>\n<parameter=command>\nls\n</parameter>\n"
+                                                 "<parameter=n>\n2\n</parameter>") != NULL);
+    TEST_ASSERT(!strncmp(checkpoint, r1.prompt_text, strlen(r1.prompt_text)));
+
+    chat_msg a1 = {.role = xstrdup("assistant"), .content = xstrdup(""), .reasoning = xstrdup("Need a listing.")};
+    tool_calls_push(&a1.calls, (tool_call){.id = xstrdup("c1"), .name = xstrdup("bash"),
+                                           .arguments = xstrdup("{\"command\":\"ls\",\"n\":2}")});
+    chat_msgs_push(&msgs, a1);
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("tool"), .content = xstrdup("README.md"),
+                                     .tool_call_id = xstrdup("c1")});
+    request r2;
+    request_init(&r2, REQ_CHAT, 128);
+    r2.chat_template = xml_jinja;
+    r2.think_mode = P36_THINK_HIGH;
+    r2.prompt_text = render_request_chat_prompt_text(&r2, &msgs, NULL, NULL, 0);
+    TEST_ASSERT(r2.prompt_text && strlen(r2.prompt_text) > strlen(checkpoint) &&
+                !strncmp(r2.prompt_text, checkpoint, strlen(checkpoint)));
+
+    free(checkpoint);
+    tool_calls_free(&calls);
+    chat_msgs_free(&msgs);
+    r1.chat_template = r2.chat_template = NULL;
+    request_free(&r1);
+    request_free(&r2);
+}
+
+static void test_inkling2_prompt_and_tool_round(void) {
+    chat_msgs msgs = {0};
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("system"),
+                                     .content = xstrdup("You are a coding agent.")});
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("user"),
+                                     .content = xstrdup("List files")});
+    const char *tools_json =
+        "[{\"type\":\"function\",\"function\":{\"name\":\"bash\","
+        "\"description\":\"Run shell\",\"parameters\":{\"type\":\"object\"}}}]";
+    const char *tp = tools_json;
+    char *tool_schemas = NULL;
+    tool_schema_orders orders = {0};
+    TEST_ASSERT(parse_tools_value(&tp, &tool_schemas, &orders));
+
+    request r1;
+    request_init(&r1, REQ_CHAT, 128);
+    r1.inkling2 = true;
+    r1.think_mode = P36_THINK_HIGH;
+    r1.prompt_text = render_request_chat_prompt_text(&r1, &msgs, tool_schemas, NULL, 0);
+    const char *want_turn1 =
+        "<|message_system|>tool_declare<|content_xml|>"
+        "[{\"description\":\"Run shell\",\"name\":\"bash\","
+        "\"parameters\":{\"type\":\"object\"},\"type\":\"function\"}]"
+        "<|end_message|>"
+        "<|message_system|><|content_text|>You are a coding agent.<|end_message|>"
+        "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|>"
+        "<|message_user|><|content_text|>List files<|end_message|>";
+    TEST_ASSERT(r1.prompt_text && !strcmp(r1.prompt_text, want_turn1));
+
+    /* Parse translated Inkling-2 tool call output with "args" key */
+    char *parsed_content = NULL;
+    char *parsed_reasoning = NULL;
+    tool_calls parsed_calls = {0};
+    const char *translated =
+        "I should run ls.</think>\n\n\n<tool_call>\n"
+        "{\"name\":\"bash\",\"args\":{\"command\":\"ls -la\"}}\n</tool_call>";
+    TEST_ASSERT(parse_generated_message_ex(translated, true,
+                                           &parsed_content, &parsed_reasoning,
+                                           &parsed_calls));
+    TEST_ASSERT(parsed_reasoning && !strcmp(parsed_reasoning, "I should run ls."));
+    TEST_ASSERT(parsed_content && !strcmp(parsed_content, ""));
+    TEST_ASSERT(parsed_calls.len == 1);
+    TEST_ASSERT(parsed_calls.v[0].name && !strcmp(parsed_calls.v[0].name, "bash"));
+    TEST_ASSERT(parsed_calls.v[0].arguments && !strcmp(parsed_calls.v[0].arguments, "{\"command\":\"ls -la\"}"));
+
+    free(parsed_calls.raw_tool_text);
+    parsed_calls.raw_tool_text = NULL;
+    buf ink_raw = {0};
+    append_inkling2_tool_calls_text(&ink_raw, &parsed_calls);
+    parsed_calls.raw_tool_text = buf_take(&ink_raw);
+
+    char *suffix = build_tool_checkpoint_suffix(&r1, parsed_content, parsed_reasoning, &parsed_calls);
+    buf ckpt = {0};
+    buf_puts(&ckpt, r1.prompt_text);
+    buf_puts(&ckpt, suffix);
+
+    /* Turn 2: assistant turn + tool response must have ckpt as exact byte prefix */
+    chat_msg a1 = {.role = xstrdup("assistant"),
+                   .content = xstrdup(""),
+                   .reasoning = xstrdup("I should run ls.")};
+    tool_calls_push(&a1.calls, (tool_call){.id = xstrdup("call_1"),
+                                           .name = xstrdup("bash"),
+                                           .arguments = xstrdup("{\"command\":\"ls -la\"}")});
+    chat_msgs_push(&msgs, a1);
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("tool"),
+                                     .content = xstrdup("Makefile\np36.c"),
+                                     .tool_call_id = xstrdup("call_1")});
+    request r2;
+    request_init(&r2, REQ_CHAT, 128);
+    r2.inkling2 = true;
+    r2.think_mode = P36_THINK_HIGH;
+    r2.prompt_text = render_request_chat_prompt_text(&r2, &msgs, tool_schemas, NULL, 0);
+    TEST_ASSERT(r2.prompt_text && strlen(r2.prompt_text) > ckpt.len &&
+                !strncmp(r2.prompt_text, ckpt.ptr, ckpt.len));
+    TEST_ASSERT(strstr(r2.prompt_text + ckpt.len,
+                       "<|message_tool|>bash<|content_text|>Makefile\np36.c<|end_message|>") != NULL);
+
+    /* Stripping reasoning blocks also works on Inkling-2 format */
+    buf stripped = {0};
+    strip_assistant_reasoning_blocks(&stripped, ckpt.ptr, ckpt.len);
+    TEST_ASSERT(strstr(stripped.ptr, "<|content_thinking|>") == NULL);
+    TEST_ASSERT(strstr(stripped.ptr, "<|content_invoke_tool_json|>") != NULL);
+
+    /* A cancelled or max_tokens-cut Inkling-2 turn (no <|end_message|>) is
+     * kept, so the live text no longer matches a prompt without that turn.
+     * A closed reasoning block before it is still stripped. */
+    {
+        static const char head[] = "<|message_user|><|content_text|>hi<|end_message|>";
+        static const char done[] = "<|message_model|><|content_thinking|>ok<|end_message|>"
+                                   "<|message_model|><|content_text|>hello<|end_message|>"
+                                   "<|message_user|><|content_text|>again<|end_message|>";
+        static const char cut[] = "<|message_model|><|content_thinking|>The user asks";
+        buf in = {0};
+        buf_append(&in, head, strlen(head));
+        buf_append(&in, cut, strlen(cut));
+        buf kept = {0};
+        strip_assistant_reasoning_blocks(&kept, in.ptr, in.len);
+        TEST_ASSERT(kept.ptr && kept.len == in.len && !memcmp(kept.ptr, in.ptr, in.len));
+        buf_free(&kept);
+
+        in.len = 0;
+        buf_append(&in, head, strlen(head));
+        buf_append(&in, done, strlen(done));
+        buf_append(&in, cut, strlen(cut));
+        buf mixed = {0};
+        strip_assistant_reasoning_blocks(&mixed, in.ptr, in.len);
+        TEST_ASSERT(mixed.ptr && strstr(mixed.ptr, "<|content_thinking|>ok") == NULL);
+        TEST_ASSERT(mixed.ptr && strstr(mixed.ptr, "<|content_text|>hello") != NULL);
+        TEST_ASSERT(mixed.ptr && mixed.len >= strlen(cut) &&
+                    !memcmp(mixed.ptr + mixed.len - strlen(cut), cut, strlen(cut)));
+        buf_free(&mixed);
+        buf_free(&in);
+    }
+
+    /* Default server thinking_budget reserve scales with max_tokens and caps reserve at 4096 */
+    TEST_ASSERT(server_default_thinking_budget(16) == 0);
+    TEST_ASSERT(server_default_thinking_budget(64) == 43);
+    TEST_ASSERT(server_default_thinking_budget(4096) == 2731);
+    TEST_ASSERT(server_default_thinking_budget(8192) == 5462);
+    TEST_ASSERT(server_default_thinking_budget(16384) == 12288);
+    TEST_ASSERT(server_default_thinking_budget(65536) == 61440);
+
+    buf_free(&stripped);
+    buf_free(&ckpt);
+    free(suffix);
+    free(parsed_content);
+    free(parsed_reasoning);
+    tool_calls_free(&parsed_calls);
+    free(tool_schemas);
+    tool_schema_orders_free(&orders);
+    chat_msgs_free(&msgs);
+    request_free(&r1);
+    request_free(&r2);
+}
+
+static void test_server_audit_regressions(void) {
+    /* 1. --nothink cannot be bypassed by in-band <|think_on|>, and both tags are stripped. */
+    g_force_nothink = true;
+    bool thinking = false;
+    char *clean = chat_content_text("hi <|think_on|> there <|think_off|>", true, &thinking);
+    TEST_ASSERT(!thinking);
+    TEST_ASSERT(strstr(clean, "<|think_on|>") == NULL);
+    TEST_ASSERT(strstr(clean, "<|think_off|>") == NULL);
+    free(clean);
+    g_force_nothink = false;
+
+    /* 2. json_string rejects trailing backslash without advancing past NUL. */
+    const char *bad_esc = "\"abc\\";
+    char *out_str = NULL;
+    TEST_ASSERT(!json_string(&bad_esc, &out_str));
+    TEST_ASSERT(out_str == NULL);
+
+    /* 3. HTTP header_end picks earliest terminator; content_length rejects bad/conflicting values. */
+    const char *lf_hdr = "POST /v1/chat/completions HTTP/1.1\nContent-Length: 10\n\nbody\r\n\r\n";
+    TEST_ASSERT(header_end(lf_hdr, strlen(lf_hdr)) == 55);
+    const char *bad_cl = "Content-Length: abc\r\n";
+    TEST_ASSERT(content_length(bad_cl, strlen(bad_cl)) < 0);
+    const char *dup_cl = "Content-Length: 5\r\nContent-Length: 9\r\n";
+    TEST_ASSERT(content_length(dup_cl, strlen(dup_cl)) < 0);
+    const char *same_cl = "Content-Length: 42\r\nContent-Length: 42\r\n";
+    TEST_ASSERT(content_length(same_cl, strlen(same_cl)) == 42);
+
+    /* 4. Decode tracker enters structural mode on even-numbered (2nd) tool call. */
+    qwen_tool_decode_tracker dt;
+    qwen_tool_decode_tracker_init(&dt);
+    const char *two_calls =
+        "<tool_call>\n<function=a>\n</function>\n</tool_call>\n"
+        "<tool_call>\n<function=b>\n<parameter=x>\nval";
+    qwen_tool_decode_tracker_update(&dt, two_calls, strlen(two_calls));
+    TEST_ASSERT(dt.decode == QWEN_TOOL_DECODE_PAYLOAD);
+
+    /* 5. find_tool_structural_text does not abort on unclosed <parameter=...> before </think>. */
+    const char *unclosed_param = "discussing <parameter=foo> in thinking</think>answer";
+    const char *end_think = find_tool_structural_text(unclosed_param, "</think>", false);
+    TEST_ASSERT(end_think != NULL && !strncmp(end_think, "</think>", 8));
+
+    /* 6. Base64 decoder accepts MIME-style whitespace-wrapped payloads. */
+    uint8_t *decoded = NULL;
+    size_t decoded_len = 0;
+    TEST_ASSERT(server_decode_base64("SGVs\nbG8=\r\n", &decoded, &decoded_len));
+    TEST_ASSERT(decoded_len == 5 && memcmp(decoded, "Hello", 5) == 0);
+    free(decoded);
+
+    /* 7. json_seed preserves 64-bit seeds beyond 2^53. */
+    const char *big_seed = "9007199254740993";
+    uint64_t seed_v = 0;
+    TEST_ASSERT(json_seed(&big_seed, &seed_v));
+    TEST_ASSERT(seed_v == 9007199254740993ULL);
+
+    /* 8. Schema-aware XML tool parameter coercion preserves "type":"string" values. */
+    tool_schema_orders orders = {0};
+    tool_schema_orders_add_json(&orders,
+        "{\"name\":\"write_file\",\"parameters\":{\"type\":\"object\",\"properties\":{"
+        "\"content\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"}}}}");
+    TEST_ASSERT(tool_schema_param_is_string(&orders, "write_file", "content"));
+    TEST_ASSERT(!tool_schema_param_is_string(&orders, "write_file", "count"));
+    const char *xml_call =
+        "<tool_call>\n<function=write_file>\n"
+        "<parameter=content>\n{\"a\":1}\n</parameter>\n"
+        "<parameter=count>\n42\n</parameter>\n"
+        "</function>\n</tool_call>";
+    char *pc = NULL, *pr = NULL;
+    tool_calls tcs = {0};
+    TEST_ASSERT(parse_generated_message_with_orders(xml_call, false, &orders, &pc, &pr, &tcs));
+    TEST_ASSERT(tcs.len == 1);
+    TEST_ASSERT(strcmp(tcs.v[0].arguments, "{\"content\":\"{\\\"a\\\":1}\",\"count\":42}") == 0);
+    free(pc);
+    free(pr);
+    tool_calls_free(&tcs);
+    tool_schema_orders_free(&orders);
+
+    /* 9. Inkling-2 Anthropic tool_result: unescaped content, image marker split, and mixed user text. */
+    const char *anth_msgs_json =
+        "[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\","
+        "\"name\":\"snap\",\"input\":{}}]},"
+        "{\"role\":\"user\",\"content\":["
+        "{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":["
+        "{\"type\":\"text\",\"text\":\"a < b & c\"},"
+        "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0K\"}}]},"
+        "{\"type\":\"text\",\"text\":\"follow up\"}]}]";
+    chat_msgs amsgs = {0};
+    TEST_ASSERT(parse_anthropic_messages(&anth_msgs_json, &amsgs));
+    TEST_ASSERT(amsgs.len == 2);
+    TEST_ASSERT(amsgs.v[1].result_count == 1);
+    TEST_ASSERT(amsgs.v[1].images.len == 1);
+    char *ink_prompt = render_inkling2_chat_prompt_text(&amsgs, NULL, P36_THINK_NONE, true);
+    TEST_ASSERT(ink_prompt != NULL);
+    TEST_ASSERT(strstr(ink_prompt, "<|message_tool|>snap<|content_text|>a < b & c<|end_message|>") != NULL);
+    TEST_ASSERT(strstr(ink_prompt, "&lt;") == NULL);
+    TEST_ASSERT(strstr(ink_prompt, "<|message_tool|>snap\036P36_IMAGE_") != NULL);
+    TEST_ASSERT(strstr(ink_prompt, "<|message_user|><|content_text|>follow up<|end_message|>") != NULL);
+    free(ink_prompt);
+    chat_msgs_free(&amsgs);
+}
+
+/* Qwen4 renders the official encoder's prompt (encoding_qwen4.py). */
+static void test_qwen4_official_prompt(void) {
+    chat_msgs msgs = {0};
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("system"), .content = xstrdup("Be precise.")});
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("user"), .content = xstrdup("Hello")});
+    request r = {.qwen4 = true, .think_mode = P36_THINK_HIGH, .preserve_thinking = true};
+    char *on = render_request_chat_prompt_text(&r, &msgs, NULL, NULL, 0);
+    TEST_ASSERT(on && !strcmp(on,
+        "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n"
+        "<|im_start|>system\nBe precise.<|im_end|>\n"
+        "<|im_start|>user\nHello<|im_end|>\n"
+        "<|im_start|>assistant\n<think>"));
+    r.think_mode = P36_THINK_MEDIUM;
+    char *medium = render_request_chat_prompt_text(&r, &msgs, NULL, NULL, 0);
+    TEST_ASSERT(medium && !strcmp(medium, on));
+    r.think_mode = P36_THINK_NONE;
+    char *off = render_request_chat_prompt_text(&r, &msgs, NULL, NULL, 0);
+    TEST_ASSERT(off && strstr(off, "Reasoning effort is set to off.<|im_end|>") &&
+                strstr(off, "<|im_start|>assistant\n<think></think>") &&
+                off[strlen(off) - 1] == '>');
+    r.qwen4 = false;   /* other archs keep the built-in Qwen prompt */
+    r.think_mode = P36_THINK_HIGH;
+    char *qwen = render_request_chat_prompt_text(&r, &msgs, NULL, NULL, 0);
+    TEST_ASSERT(qwen && !strstr(qwen, "Reasoning effort") && strstr(qwen, "<think>\n"));
+    free(on);
+    free(medium);
+    free(off);
+    free(qwen);
+    chat_msgs_free(&msgs);
+}
+
+static void test_response_language(void) {
+    const char *codes[] = {"ar", "de", "el", "en", "es", "fr", "hi", "it", "ja",
+                           "ko", "pt", "ru", "uk", "vi", "zh", NULL};
+    const char *native[] = {"سلام", "Straße", "φως", "Hello", "año", "été", "भारत", "città", "東京です",
+                            "한글", "ação", "дом", "Київ", "đó", "汉字"};
+    const char *other[] = {"ส", "ປ", "ក", "က", "ש", "ক", "த", "Ա", "ა", "�", NULL};
+    for (int i = 0; codes[i]; i++) {
+        char name[8];
+        snprintf(name, sizeof(name), "\"%s\"", codes[i]);
+        const char *value = name;
+        request selected = {0};
+        TEST_ASSERT(parse_response_language(&value, &selected) && selected.response_language);
+        const struct reply_language *lang = selected.response_language;
+        TEST_ASSERT(!lang->reminder || (lang->code_hint && *lang->code_hint));
+        TEST_ASSERT(!reply_script_mismatch(lang, native[i], strlen(native[i])));
+        TEST_ASSERT(!reply_script_mismatch(lang, "฿120 € ١٢ 30°C API 🙂", strlen("฿120 € ١٢ 30°C API 🙂")));
+        for (int j = 0; other[j]; j++) {
+            const char *str = other[j];
+            size_t len = strlen(str);
+            for (size_t k = 0; k < len; k++)
+                TEST_ASSERT(reply_candidate_mismatch(lang, str, k, str + k, len - k));
+        }
+    }
+    int ids[3];
+    TEST_ASSERT(reply_reject_once(ids, 0, 3, 11));
+    TEST_ASSERT(!reply_reject_once(ids, 1, 3, 11));
+    TEST_ASSERT(reply_reject_once(ids, 1, 3, 23));
+    TEST_ASSERT(!reply_reject_once(ids, 2, 3, 11));
+    TEST_ASSERT(reply_reject_once(ids, 2, 3, 37));
+    TEST_ASSERT(!reply_reject_once(ids, 3, 3, 47));
+    TEST_ASSERT(ids[0] == 11 && ids[1] == 23 && ids[2] == 37);
+    request r = {0};
+    const char *p = "\"JA\"";
+    TEST_ASSERT(parse_response_language(&p, &r) && r.response_language);
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "東京です", strlen("東京です")));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "A한", strlen("A한")));
+    p = "\"ko\"";
+    TEST_ASSERT(parse_response_language(&p, &r));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "加速화", strlen("加速화")));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "かな", strlen("かな")));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "한글 API 2× 🙂", strlen("한글 API 2× 🙂")));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "漢", 2));
+    const char *mixed[] = {"ส", "ປ", "ក", "က", "đ", "ệ", "�", NULL};
+    const char *keep[] = {"한", "฿", "€", "🙂", NULL};
+    for (int group = 0; group < 2; group++) {
+        const char **cases = group ? keep : mixed;
+        for (int j = 0; cases[j]; j++) {
+            const char *str = cases[j];
+            size_t len = strlen(str);
+            for (size_t k = 0; k < len; k++) {
+                TEST_ASSERT(reply_candidate_mismatch(r.response_language, str, k, str + k, len - k) == !group);
+            }
+        }
+    }
+    TEST_ASSERT(!reply_candidate_mismatch(r.response_language, "ส", 1, "ส" + 1, 1));
+    TEST_ASSERT(reply_candidate_mismatch(r.response_language, "ส", 2, "X", 1));
+    TEST_ASSERT(!reply_candidate_mismatch(r.response_language, "฿", 2, "฿" + 2, 1));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, " blue", 5));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "Good", 4));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " https", 6));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "http", 4));
+    TEST_ASSERT(reply_code_state(false, "```python", 9));
+    TEST_ASSERT(!reply_code_state(true, "```", 3));
+    TEST_ASSERT(!reply_code_state(false, "`name`", 6));
+    TEST_ASSERT(!reply_code_spans(NULL) && !reply_code_spans("a ` b"));
+    TEST_ASSERT(!reply_code_spans("```python\nprint(1)"));
+    TEST_ASSERT(reply_code_spans("```python\nprint('`')\n```"));
+    TEST_ASSERT(reply_code_spans("copy `สวัสดี`") == 1);
+    TEST_ASSERT(reply_code_spans("compare `one` and `two`") == 2);
+    TEST_ASSERT(reply_code_spans("```a ` b``` and `open") == 1);
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " API", 4));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " GitHub", 7));
+    chat_msgs msgs = {0};
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("user"), .content = xstrdup("Hello")});
+    r.json_mode = true;
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(msgs.len == 1);
+    r.json_mode = false;
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(msgs.len == 2 && role_is_system(msgs.v[0].role));
+    TEST_ASSERT(strstr(msgs.v[0].content, "자연스러운 한국어") && !strcmp(msgs.v[1].content, "Hello"));
+    chat_msgs_free(&msgs);
+    msgs = (chat_msgs){0};
+    chat_msgs_push(&msgs, (chat_msg){.role = xstrdup("system"), .content = xstrdup("Be brief.")});
+    p = "\"fr\"";
+    TEST_ASSERT(parse_response_language(&p, &r));
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(msgs.len == 1 && !strncmp(msgs.v[0].content, "Be brief.\n\n", 11));
+    TEST_ASSERT(strstr(msgs.v[0].content, "français naturel"));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, "été", strlen("été")));
+    TEST_ASSERT(reply_script_mismatch(r.response_language, "Ж", strlen("Ж")));
+    TEST_ASSERT(!reply_script_mismatch(r.response_language, " bleu", 5));
+    for (int i = 0; i < 3; i++) {
+        const char *roles[] = {"user", "tool", "assistant"};
+        chat_msgs history = {0};
+        chat_msgs_push(&history, (chat_msg){.role = xstrdup(roles[i]), .content = xstrdup("source")});
+        r.json_mode = true;
+        apply_response_language(&history, &r);
+        TEST_ASSERT(history.len == 1);
+        r.json_mode = false;
+        apply_response_language(&history, &r);
+        TEST_ASSERT(history.len == (i == 2 ? 2 : 3));
+        TEST_ASSERT(!strcmp(history.v[1].content, "source"));
+        if (i != 2) {
+            TEST_ASSERT(role_is_system(history.v[2].role));
+            TEST_ASSERT(strstr(history.v[2].content, "français"));
+            TEST_ASSERT((strstr(history.v[2].content, "Traduis") != NULL) == (i == 1));
+            TEST_ASSERT((strstr(history.v[2].content, "Omit") != NULL) == (i == 0));
+        }
+        chat_msgs_free(&history);
+    }
+    chat_msgs comparison = {0};
+    chat_msgs_push(&comparison, (chat_msg){.role = xstrdup("user"), .content = xstrdup("`x` or `y`")});
+    apply_response_language(&comparison, &r);
+    TEST_ASSERT(comparison.len == 3 && strstr(comparison.v[2].content, "output format"));
+    TEST_ASSERT(strstr(comparison.v[2].content, "français") && !strstr(comparison.v[2].content, "Conserve"));
+    chat_msgs_free(&comparison);
+    for (int tool = 0; tool < 2; tool++) {
+        chat_msgs sample = {0};
+        chat_msgs_push(&sample, (chat_msg){.role = xstrdup(tool ? "tool" : "user"),
+                                          .content = xstrdup("copy `สวัสดี`")});
+        apply_response_language(&sample, &r);
+        TEST_ASSERT(sample.len == 3 && !strcmp(sample.v[1].content, "copy `สวัสดี`"));
+        const char *hint = sample.v[2].content;
+        TEST_ASSERT((strstr(hint, "Conserve le code") != NULL) == !tool);
+        TEST_ASSERT((strstr(hint, "Traduis") != NULL) == tool);
+        TEST_ASSERT(!strstr(hint, "Omit") && !strstr(hint, "สวัสดี"));
+        chat_msgs_free(&sample);
+    }
+    p = "\"auto\"";
+    TEST_ASSERT(parse_response_language(&p, &r) && !r.response_language);
+    size_t before = strlen(msgs.v[0].content);
+    apply_response_language(&msgs, &r);
+    TEST_ASSERT(strlen(msgs.v[0].content) == before);
+    chat_msgs_free(&msgs);
+    p = "null";
+    TEST_ASSERT(parse_response_language(&p, &r) && !r.response_language);
+    p = "\"unknown\"";
+    TEST_ASSERT(!parse_response_language(&p, &r));
+    p = "123";
+    TEST_ASSERT(!parse_response_language(&p, &r));
+}
+
+static void p36_server_unit_tests_run(void) {
+    test_response_language();
+    test_response_format_parse();
+    test_qwen4_official_prompt();
+    test_inkling2_prompt_and_tool_round();
+    test_anthropic_live_stream_normal_golden();
+    test_anthropic_live_stream_incomplete_tool_in_thinking_terminates();
+    test_jinja_chat_template_and_json_tool_call();
+    test_jinja_tool_checkpoint_is_prefix_of_next_request();
+    test_openai_inline_image_content();
+    test_http_image_paths_and_urls_are_rejected();
+    test_anthropic_inline_image_content();
+    test_responses_inline_image_content();
+    test_anthropic_tool_image_output();
+    test_responses_tool_image_output();
+    test_server_image_embedding_cache();
+    test_server_image_cap_options();
+    test_tool_only_continuation_binding();
+    test_batched_prefill_round_robin();
+    test_qpool_options();
+    test_qpool_slicing_and_globals();
+    test_qpool_slots_mtp_json();
+    test_batched_slot_scoring();
+    test_batched_wait_for_finishing_slot();
+    test_batched_decode_cancellation();
+    test_batched_eval_stop_withdraws_pending_decode();
+    test_read_http_request_rejects_chunked_body();
+    test_http_query_parsing();
+    test_kv_cache_open_sweeps_dead_writer_tmp_files();
+    test_request_defaults_match_qwen_api();
+    test_explicit_sampling_wins_in_thinking_mode();
+    test_request_peek_model();
+    test_reasoning_effort_mapping();
+    test_qwen38_effort_prompt();
+    test_api_thinking_controls_parse();
+    test_chat_agent_budget_fields_parse();
+    test_truncated_generation_semantics();
+    test_truncated_stream_never_leaks_markup();
+    test_render_think_max_prompt_prefix();
+    test_render_non_thinking_prompt_closes_think();
+    test_render_drops_old_reasoning_without_tools();
+    test_render_preserves_reasoning_with_tools();
+    test_tool_schema_order_from_anthropic_schema();
+    test_tool_schema_order_from_openai_tools();
+    test_tool_schemas_minified_and_sorted();
+    test_responses_input_parses_qwen_tool_continuation();
+    test_responses_output_is_protocol_native();
+    test_responses_stream_uses_responses_events();
+    test_responses_stream_item_lifecycle();
+    test_context_length_error_uses_protocol_standard_shape();
+    test_cors_headers_are_opt_in();
+    test_http_response_ex_extra_headers();
+    test_api_key_auth();
+    test_llama_flag_spellings();
+    test_llama_timings_json();
+    test_http_error_not_supported_shape();
+    test_telemetry_progress_values();
+    test_telemetry_metrics_golden();
+    test_telemetry_slots_json();
+    test_telemetry_routes();
+    test_telemetry_record_and_begin();
+    test_telemetry_spec_stats();
+    test_telemetry_flags_parse();
+    test_server_streaming_options();
+    test_tool_prompt_args_preserve_call_order();
+    test_openai_tool_args_preserve_call_order();
+    test_anthropic_thinking_and_tool_args_preserve_call_order();
+    test_anthropic_live_stream_sends_incremental_blocks();
+    test_anthropic_qwen_tool_stream_sends_answer_before_finish();
+    test_openai_tool_stream_sends_incremental_text();
+    test_openai_stream_bare_function_block();
+    test_openai_chat_stream_splits_reasoning_without_tools();
+    test_openai_qwen_tool_stream_sends_answer_before_finish();
+    test_openai_tool_stream_sends_partial_arguments();
+    test_openai_tool_stream_waits_for_incomplete_tool_tags();
+    test_openai_tool_stream_sends_partial_raw_arguments();
+    test_openai_tool_stream_preserves_ampersands();
+    test_openai_tool_stream_holds_partial_utf8_arguments();
+    test_openai_tool_stream_handles_multiple_calls();
+    test_streaming_holds_partial_utf8();
+    test_parse_short_qwen_tool_and_canonical_suffix();
+    test_qwen_tool_parser_preserves_multiline_parameters();
+    test_tool_parse_failure_returns_recoverable_finish();
+    test_thinking_tool_markers_are_not_executable();
+    test_tool_checkpoint_suffix_is_future_prompt_canonical();
+    test_tool_checkpoint_minifies_json_parameters();
+    test_tool_memory_replays_sampled_qwen_tool();
+    test_tool_memory_preserves_empty_think_per_id();
+    test_exact_tool_replay_can_be_disabled();
+    test_qwen_tool_decode_state_separates_structure_and_payload();
+    test_tool_memory_max_ids_prunes_oldest();
+    test_kv_quant_bits();
+    test_kv_tool_map_filters_by_qwen_tool_text();
+    test_kv_tool_map_restores_before_prompt_render();
+    test_thinking_checkpoint_canonical_matches_future_prompt();
+    test_thinking_canonical_empty_content();
+    test_thinking_canonical_multi_turn();
+    test_thinking_canonical_with_tools_preserves_reasoning();
+    test_thinking_canonical_non_thinking_mode_noop();
+    test_kat_template_thinking_controls();
+    test_kat_template_preserve_thinking();
+    test_kat_template_tool_round();
+    test_fixed_template_inline_controls();
+    test_fixed_template_chronological_system_messages();
+    test_fixed_template_tool_error_recovery();
+    test_fixed_template_reasoning_extraction();
+    test_reasoning_message_aliases();
+    test_chat_template_kwargs_parse();
+    test_qwen_tool_call_rendering();
+    test_tool_separator_whitespace_is_not_content();
+    test_qwen_tool_prompt_preserves_tool_supplied_text();
+    test_stop_list_parses_all_sequences();
+    test_stop_list_streaming_holds_and_trims_stop_text();
+    test_json_skip_has_nesting_limit();
+    test_json_string_handles_surrogates();
+    test_json_owned_replacement_is_atomic();
+    test_api_parsers_reject_nonfinite_numbers();
+    test_api_parsers_reject_malformed_duplicate_strings();
+    test_model_metadata_clamps_completion_to_context();
+    test_gguf_counts_are_rejected_before_allocation();
+    test_client_socket_nonblocking_flag();
+    test_thinking_state_tracks_prompt_and_generated_tags();
+    test_strip_assistant_reasoning_blocks();
+    test_thinking_checkpoint_canonicalization_gate();
+    test_tool_marker_state_ignores_orphan_end();
+    test_tool_tracker_follows_think_gate();
+    test_canonical_rewrite_rebuilds_when_live_tail_changes();
+    test_kv_cache_store_len_uses_configured_boundary();
+    test_kv_cache_continued_uses_aligned_frontiers();
+    test_sha1_bytes_hex_matches_known_vector();
+    test_kv_key_includes_identity();
+    test_kv_model_fingerprint_detects_changes();
+    test_system_boundary_tokens();
+    test_tool_id_set_handles_large_history();
+    test_kv_cache_lookup_uses_longest_text_prefix();
+    test_kv_cache_lookup_matches_stripped_reasoning();
+    test_kv_cache_stripped_lookup_rejects_open_generation_prompt();
+    test_kv_cache_entry_can_be_touched_twice();
+    test_kv_cache_eviction_values_fresh_snapshots();
+    test_kv_cache_eviction_keeps_aligned_continued_frontiers();
+    test_kv_cache_eviction_keeps_newest_continued_frontier();
+    test_server_audit_regressions();
+}

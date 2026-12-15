@@ -11,7 +11,7 @@ only patches written by hand against old paths need rewriting.
 | `p36.c`, `p36.h`, `p36_*.c/.h` | Engine entry points, protocol and helper headers (unity build). |
 | `src/core/` | Engine core slices (`core_*.inc`): loaders (GGUF, BCQ), CPU/GPU forward, Qwen4 pool and stages. |
 | `src/vulkan/` | Vulkan backend slices (`vk_*.inc`). |
-| `src/server/` | `p36-server` slices (`server_*.inc`): HTTP, chat API, option parsing. |
+| `src/server/` | `p36-server` slices (`server_*.inc`): HTTP, chat API, option parsing (`server_18`), `main()` (`server_19_main.inc`), and the server unit tests (`server_20`..`server_24`, built by `p36_test --server`). |
 | `src/agent/` | `p36-agent` slices. |
 | `vulkan/` | GLSL compute shaders (`*.comp`); the `.spv` outputs are built by the Makefile and not tracked. |
 | `gguf-tools/` | GGUF quantize / imatrix / quality-testing tools. |
@@ -42,6 +42,12 @@ sed -i -e 's#\bkarpathy/#research/karpathy/#g' -e 's#\bdir-steering/#research/di
 ```
 
 ## Build notes
+
+- `server_18_parse_options.inc` used to hold option parsing, `main()` and 5.7k lines of unit tests. It is now option parsing
+  plus `#include`s of `server_19_main.inc` (normal build) or `server_20..24_tests_*.inc` (`P36_SERVER_TEST`). The slices are
+  textual includes in the same order as before: the preprocessed output is identical (checked with `cc -E -P` in all three
+  configurations; only `__FILE__`/`__LINE__` inside test assertions differ). Add new server tests to the matching
+  `server_2x_tests_*.inc`, keeping declaration-before-use order.
 
 - `Makefile`: the plain shader rules are two static pattern rules over `SPV_VK11` (`-O --target-env=vulkan1.1`) and
   `SPV_VK13` (`--target-env=vulkan1.3 -O`). A new plain shader that compiles with one of those flag sets goes in the

@@ -1,0 +1,1279 @@
+/* unit tests: chat templates, HTTP errors, --qpool options.
+ * Split out of server_18_parse_options.inc (textual include, order matters: see MAP.md). */
+static void test_fixed_template_chronological_system_messages(void) {
+    chat_msgs msgs = {0};
+    chat_msg user1 = {.role = xstrdup("user"), .content = xstrdup("first")};
+    chat_msg developer = {.role = xstrdup("developer"), .content = xstrdup("middle")};
+    chat_msg user2 = {.role = xstrdup("user"), .content = xstrdup("last")};
+    chat_msgs_push(&msgs, user1);
+    chat_msgs_push(&msgs, developer);
+    chat_msgs_push(&msgs, user2);
+
+    char *prompt = render_chat_prompt_text(&msgs, NULL, NULL, P36_THINK_HIGH);
+    const char *first = strstr(prompt, "<|im_start|>user\nfirst");
+    const char *middle = strstr(prompt, "<|im_start|>system\nmiddle");
+    const char *last = strstr(prompt, "<|im_start|>user\nlast");
+    TEST_ASSERT(first && middle && last && first < middle && middle < last);
+    TEST_ASSERT(!strncmp(prompt, "<|im_start|>user\n", strlen("<|im_start|>user\n")));
+    free(prompt);
+
+    chat_msg_free(&msgs.v[1]);
+    msgs.v[1].role = xstrdup("system");
+    msgs.v[1].content = xstrdup("CLIENT_SYSTEM");
+    prompt = render_chat_prompt_text(&msgs, "TOOL_SCHEMA", NULL, P36_THINK_HIGH);
+    const char *tools = strstr(prompt, "TOOL_SCHEMA");
+    const char *client = strstr(prompt, "CLIENT_SYSTEM");
+    first = strstr(prompt, "<|im_start|>user\nfirst");
+    TEST_ASSERT(tools && client && first && tools < first && first < client);
+    free(prompt);
+    chat_msgs_free(&msgs);
+
+    msgs = (chat_msgs){0};
+    chat_msg system = {.role = xstrdup("system"), .content = xstrdup("first system")};
+    developer = (chat_msg){
+        .role = xstrdup("developer"),
+        .content = xstrdup("second system"),
+    };
+    user1 = (chat_msg){.role = xstrdup("user"), .content = xstrdup("question")};
+    chat_msgs_push(&msgs, system);
+    chat_msgs_push(&msgs, developer);
+    chat_msgs_push(&msgs, user1);
+    prompt = render_chat_prompt_text(&msgs, "TOOL_SCHEMA", NULL, P36_THINK_HIGH);
+    TEST_ASSERT(strstr(prompt,
+        "</IMPORTANT>\n\nfirst system\n\nsecond system<|im_end|>") != NULL);
+    TEST_ASSERT(strstr(prompt, "<|im_start|>system\nsecond system") == NULL);
+    free(prompt);
+    chat_msgs_free(&msgs);
+}
+
+static void test_fixed_template_tool_error_recovery(void) {
+    for (int kat = 0; kat < 2; kat++) {
+        chat_msgs msgs = {0};
+        chat_msg user = {.role = xstrdup("user"), .content = xstrdup("run")};
+        chat_msg tool1 = {.role = xstrdup("tool"), .content = xstrdup("Error: bad argument")};
+        chat_msg tool2 = {.role = xstrdup("tool"), .content = xstrdup("failed to open")};
+        chat_msgs_push(&msgs, user);
+        chat_msgs_push(&msgs, tool1);
+        chat_msgs_push(&msgs, tool2);
+
+        char *prompt = render_chat_prompt_text_profile(
+            &msgs, NULL, NULL, P36_THINK_HIGH, kat, true);
+        TEST_ASSERT(strstr(prompt,
+            "⚠️ SYSTEM WARNING: The previous tool call returned an error. "
+            "Diagnose the failure and retry with completely corrected arguments.") != NULL);
+        TEST_ASSERT(strstr(prompt,
+            "⚠️ SYSTEM WARNING: 2 consecutive tool errors detected. "
+            "Your previous approach is incorrect. You MUST use a fundamentally "
+            "different approach or corrected arguments.") != NULL);
+        TEST_ASSERT(strstr(prompt,
+            "<|im_start|>assistant\n<think>\n") != NULL);
+        TEST_ASSERT(strstr(prompt,
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n") == NULL);
+        TEST_ASSERT(strstr(prompt,
+            "</tool_response>\n<tool_response>") != NULL);
+        free(prompt);
+        chat_msgs_free(&msgs);
+    }
+
+    TEST_ASSERT(!tool_response_is_error("{\"error_count\": 0, \"result\": \"ok\"}"));
+    TEST_ASSERT(!tool_response_is_error("{\"error\": null, \"result\": \"ok\"}"));
+    TEST_ASSERT(!tool_response_is_error("Process exited with code 0"));
+    TEST_ASSERT(!tool_response_is_error("throw new Error('example')"));
+    TEST_ASSERT(!tool_response_is_error("$ printf 'error: example'"));
+    TEST_ASSERT(!tool_response_is_error("error: appears in output; command took 1.2s"));
+    char traceback[900];
+    memset(traceback, 'x', sizeof(traceback));
+    memcpy(traceback, "Traceback (most recent call last):", 34);
+    traceback[sizeof(traceback) - 1] = '\0';
+    TEST_ASSERT(tool_response_is_error(traceback));
+}
+
+static void test_fixed_template_reasoning_extraction(void) {
+    chat_msgs msgs = {0};
+    chat_msg user = {.role = xstrdup("user"), .content = xstrdup("question")};
+    chat_msg assistant = {
+        .role = xstrdup("assistant"),
+        .content = xstrdup("<think>\nold thought\n</ think>\nanswer"),
+    };
+    chat_msg user2 = {.role = xstrdup("user"), .content = xstrdup("next")};
+    chat_msgs_push(&msgs, user);
+    chat_msgs_push(&msgs, assistant);
+    chat_msgs_push(&msgs, user2);
+
+    char *prompt = render_chat_prompt_text(&msgs, NULL, NULL, P36_THINK_HIGH);
+    TEST_ASSERT(strstr(prompt, "<think>\nold thought\n</think>\n\nanswer") != NULL);
+    free(prompt);
+
+    free(msgs.v[1].content);
+    msgs.v[1].content = xstrdup("The literal string </think> is documentation.");
+    prompt = render_chat_prompt_text(&msgs, NULL, NULL, P36_THINK_HIGH);
+    TEST_ASSERT(strstr(prompt, "The literal string </think> is documentation.") != NULL);
+    free(prompt);
+
+    free(msgs.v[1].content);
+    msgs.v[1].content = xstrdup("<think>single line thought</think>answer");
+    prompt = render_chat_prompt_text(&msgs, NULL, NULL, P36_THINK_HIGH);
+    TEST_ASSERT(strstr(prompt,
+        "<think>\nsingle line thought\n</think>\n\nanswer") != NULL);
+    free(prompt);
+
+    msgs.v[1].reasoning = xstrdup("explicit thought");
+    prompt = render_chat_prompt_text(&msgs, NULL, NULL, P36_THINK_HIGH);
+    TEST_ASSERT(strstr(prompt,
+        "<think>\nexplicit thought\n</think>\n\nanswer") != NULL);
+    TEST_ASSERT(strstr(prompt, "single line thought") == NULL);
+    free(prompt);
+    chat_msgs_free(&msgs);
+}
+
+static void test_reasoning_message_aliases(void) {
+    const char *p =
+        "[{\"role\":\"assistant\",\"reasoning_content\":\"openai\","
+        "\"thinking\":\"anthropic\",\"reasoning\":\"responses\","
+        "\"content\":\"answer\"}]";
+    chat_msgs msgs = {0};
+    TEST_ASSERT(parse_messages(&p, &msgs));
+    TEST_ASSERT(msgs.len == 1);
+    TEST_ASSERT(msgs.v[0].reasoning && !strcmp(msgs.v[0].reasoning, "openai"));
+    chat_msgs_free(&msgs);
+
+    p = "[{\"role\":\"assistant\",\"reasoning\":\"vllm\",\"content\":\"answer\"}]";
+    TEST_ASSERT(parse_messages(&p, &msgs));
+    TEST_ASSERT(msgs.len == 1);
+    TEST_ASSERT(msgs.v[0].reasoning && !strcmp(msgs.v[0].reasoning, "vllm"));
+    chat_msgs_free(&msgs);
+}
+
+static void test_chat_template_kwargs_parse(void) {
+    const char *p = "{\"enable_thinking\":false,\"preserve_thinking\":true,\"future\":1}";
+    bool thinking = true;
+    bool got_thinking = false;
+    bool preserve = false;
+    TEST_ASSERT(parse_chat_template_kwargs(&p, &thinking, &got_thinking, &preserve));
+    TEST_ASSERT(!thinking);
+    TEST_ASSERT(got_thinking);
+    TEST_ASSERT(preserve);
+}
+
+static void test_responses_input_parses_qwen_tool_continuation(void) {
+    const char *json =
+        "[{\"type\":\"message\",\"role\":\"user\","
+        "\"content\":[{\"type\":\"input_text\",\"text\":\"inspect\"}]},"
+        "{\"type\":\"function_call\",\"call_id\":\"call_1\","
+        "\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.c\\\"}\"},"
+        "{\"type\":\"function_call_output\",\"call_id\":\"call_1\","
+        "\"output\":\"contents\"}]";
+    const char *p = json;
+    chat_msgs msgs = {0};
+    TEST_ASSERT(parse_responses_input(&p, &msgs));
+    TEST_ASSERT(msgs.len == 3);
+    TEST_ASSERT(msgs.len > 0 && !strcmp(msgs.v[0].role, "user"));
+    TEST_ASSERT(msgs.len > 0 && !strcmp(msgs.v[0].content, "inspect"));
+    TEST_ASSERT(msgs.len > 1 && msgs.v[1].calls.len == 1);
+    TEST_ASSERT(msgs.len > 1 && !strcmp(msgs.v[1].calls.v[0].name, "read"));
+    TEST_ASSERT(msgs.len > 2 && !strcmp(msgs.v[2].role, "tool"));
+    TEST_ASSERT(msgs.len > 2 && !strcmp(msgs.v[2].tool_call_id, "call_1"));
+    TEST_ASSERT(msgs.len > 2 && !strcmp(msgs.v[2].content, "contents"));
+    chat_msgs_free(&msgs);
+
+    p = "[{\"role\":\"assistant\",\"content\":\"Reading both files.\"},"
+        "{\"type\":\"function_call\",\"call_id\":\"call_a\",\"name\":\"read\",\"arguments\":\"{}\"},"
+        "{\"type\":\"function_call\",\"call_id\":\"call_b\",\"name\":\"read\",\"arguments\":\"{}\"},"
+        "{\"type\":\"function_call_output\",\"call_id\":\"call_a\",\"output\":\"a\"},"
+        "{\"type\":\"function_call_output\",\"call_id\":\"call_b\",\"output\":\"b\"}]";
+    TEST_ASSERT(parse_responses_input(&p, &msgs));
+    TEST_ASSERT(msgs.len == 3);
+    TEST_ASSERT(msgs.v[0].calls.len == 2);
+    TEST_ASSERT(!strcmp(msgs.v[0].content, "Reading both files."));
+    TEST_ASSERT(!strcmp(msgs.v[0].calls.v[0].id, "call_a"));
+    TEST_ASSERT(!strcmp(msgs.v[0].calls.v[1].id, "call_b"));
+    chat_msgs_free(&msgs);
+}
+
+static void test_responses_output_is_protocol_native(void) {
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    request r;
+    request_init(&r, REQ_CHAT, 128);
+    r.api = API_RESPONSES;
+    tool_calls calls = {0};
+    tool_call tc = {
+        .id = xstrdup("call_native"),
+        .name = xstrdup("read"),
+        .arguments = xstrdup("{\"path\":\"a.c\"}"),
+    };
+    tool_calls_push(&calls, tc);
+    TEST_ASSERT(responses_final_response(sv[0], &r, "resp_test", "done", "why",
+                                         &calls, "tool_calls", 12, 3));
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "\"object\":\"response\"") != NULL);
+    TEST_ASSERT(strstr(out, "\"type\":\"reasoning\"") != NULL);
+    TEST_ASSERT(strstr(out, "\"type\":\"message\"") != NULL);
+    TEST_ASSERT(strstr(out, "\"type\":\"function_call\"") != NULL);
+    TEST_ASSERT(strstr(out, "\"call_id\":\"call_native\"") != NULL);
+    TEST_ASSERT(strstr(out, "chat.completion") == NULL);
+    free(out);
+    tool_calls_free(&calls);
+    request_free(&r);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_responses_stream_uses_responses_events(void) {
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    request r;
+    request_init(&r, REQ_CHAT, 128);
+    r.api = API_RESPONSES;
+    r.stream = true;
+    TEST_ASSERT(request_uses_structured_stream(&r));
+    TEST_ASSERT(responses_sse_finish(sv[0], &r, "resp_stream", "hello", NULL,
+                                     NULL, "stop", 4, 1));
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "event: response.created") != NULL);
+    TEST_ASSERT(strstr(out, "event: response.output_text.delta") != NULL);
+    TEST_ASSERT(strstr(out, "event: response.completed") != NULL);
+    TEST_ASSERT(strstr(out, "chat.completion") == NULL);
+    free(out);
+    request_free(&r);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_responses_stream_item_lifecycle(void) {
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    request r;
+    request_init(&r, REQ_CHAT, 128);
+    tool_calls calls = {0};
+    for (int i = 0; i < 2; i++) {
+        tool_call call = {.id = xstrdup(i ? "call_second" : "call_first"),
+                          .name = xstrdup("read"),
+                          .arguments = xstrdup("{\"path\":\"text.png\"}")};
+        tool_calls_push(&calls, call);
+    }
+    TEST_ASSERT(responses_sse_finish(sv[0], &r, "resp_items", "hello", "why",
+                                     &calls, "tool_calls", 4, 1));
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    const char *cursor = out;
+    for (int i = 0; i < 4; i++) {
+        const char *added = strstr(cursor, "event: response.output_item.added\n");
+        TEST_ASSERT(added != NULL);
+        if (!added) break;
+        const char *done = strstr(added, "event: response.output_item.done\n");
+        TEST_ASSERT(done != NULL);
+        if (!done) break;
+        const char *payload = strstr(added, i < 2 ? "text.delta\"" : "arguments.done\"");
+        TEST_ASSERT(payload && payload < done);
+        char index[40];
+        snprintf(index, sizeof(index), "\"output_index\":%d,", i);
+        const char *position = strstr(added, index);
+        TEST_ASSERT(position && position < done);
+        cursor = done + 1;
+    }
+    TEST_ASSERT(strstr(cursor, "event: response.completed\n") != NULL);
+    TEST_ASSERT(strstr(out, "\"call_id\":\"call_first\"") != NULL);
+    TEST_ASSERT(strstr(out, "\"call_id\":\"call_second\"") != NULL);
+    for (const char *p = out; (p = strstr(p, "\ndata: ")); ) {
+        p += 7;
+        TEST_ASSERT(json_skip_value(&p));
+    }
+    free(out);
+    tool_calls_free(&calls);
+    request_free(&r);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_cors_headers_are_opt_in(void) {
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    bool old = g_enable_cors;
+    g_enable_cors = true;
+    TEST_ASSERT(http_response(sv[0], 200, "text/plain", ""));
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin: *") != NULL);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Methods: GET, POST, OPTIONS") != NULL);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Headers: *") != NULL);
+    g_enable_cors = old;
+    free(out);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_api_key_auth(void) {
+    char k[256];
+    const char h1[] = "GET /v1/models HTTP/1.1\r\nHost: x\r\nauthorization: Bearer  sek,ret \r\n\r\n";
+    header_api_key(h1, sizeof(h1) - 1, k, sizeof(k));
+    TEST_ASSERT(!strcmp(k, "sek,ret"));
+    const char h2[] = "GET / HTTP/1.1\r\nX-Api-Key: abc\r\n\r\n";
+    header_api_key(h2, sizeof(h2) - 1, k, sizeof(k));
+    TEST_ASSERT(!strcmp(k, "abc"));
+    const char h3[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+    header_api_key(h3, sizeof(h3) - 1, k, sizeof(k));
+    TEST_ASSERT(k[0] == '\0');
+
+    int old_n = g_n_api_keys;
+    TEST_ASSERT(old_n == 0);
+    TEST_ASSERT(api_key_ok(""));          /* no keys configured: open */
+    g_api_keys[0] = "abc"; g_api_keys[1] = "xyz"; g_n_api_keys = 2;
+    TEST_ASSERT(api_key_ok("abc") && api_key_ok("xyz"));
+    TEST_ASSERT(!api_key_ok("") && !api_key_ok("ab") && !api_key_ok("abcd") && !api_key_ok("abd"));
+    g_n_api_keys = old_n;
+}
+
+static void test_http_response_ex_extra_headers(void) {
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    bool old = g_enable_cors;
+    g_enable_cors = false;
+    TEST_ASSERT(http_response_ex(sv[0], 200, "text/plain; version=0.0.4",
+                                 "x", "Process-Start-Time-Unix: 12345\r\n"));
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+    TEST_ASSERT(strstr(out, "Content-Type: text/plain; version=0.0.4") != NULL);
+    TEST_ASSERT(strstr(out, "Process-Start-Time-Unix: 12345\r\n") != NULL);
+    g_enable_cors = old;
+    free(out);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_http_error_not_supported_shape(void) {
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    bool old = g_enable_cors;
+    g_enable_cors = false;
+    TEST_ASSERT(http_error_not_supported(sv[0], "This server does not support metrics endpoint."));
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "HTTP/1.1 501 Not Implemented") != NULL);
+    TEST_ASSERT(strstr(out, "\"code\":501") != NULL);
+    TEST_ASSERT(strstr(out, "\"type\":\"not_supported_error\"") != NULL);
+    g_enable_cors = old;
+    free(out);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_telemetry_progress_values(void) {
+    int processed = -1, generated = -1;
+
+    telemetry_progress_values(100, 400, 0, &processed, &generated);
+    TEST_ASSERT(processed == 100 && generated == 0);
+
+    telemetry_progress_values(100, 400, 200, &processed, &generated);
+    TEST_ASSERT(processed == 0 && generated == 0);
+
+    telemetry_progress_values(350, 400, 200, &processed, &generated);
+    TEST_ASSERT(processed == 150 && generated == 0);
+
+    telemetry_progress_values(450, 400, 100, &processed, &generated);
+    TEST_ASSERT(processed == 300 && generated == 50);
+
+    TEST_ASSERT(telemetry_positive_delta(50, 100) == 0);
+    TEST_ASSERT(telemetry_positive_delta(100, 100) == 0);
+    TEST_ASSERT(telemetry_positive_delta(200, 0) == 200);
+    TEST_ASSERT(telemetry_positive_delta(0, 300) == 0);
+}
+
+static void test_telemetry_metrics_golden(void) {
+    telemetry_snapshot snap = {
+        .prompt_tokens_seconds = 50.0,
+        .predicted_tokens_seconds = 25.0,
+        .requests_processing = 3,
+        .requests_deferred = 4,
+        .prompt_tokens_total = 12,
+        .prompt_tokens_cached_total = 3,
+        .prompt_seconds_total = 0.5,
+        .tokens_predicted_total = 7,
+        .tokens_predicted_seconds_total = 0.25,
+        .n_decode_total = 9,
+        .n_tokens_max = 100,
+        .n_busy_slots_per_decode = 1.5,
+    };
+    static const char expected[] =
+        "# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed, excluding cached tokens\n"
+        "# TYPE llamacpp:prompt_tokens_total counter\n"
+        "llamacpp:prompt_tokens_total 12\n"
+        "# HELP llamacpp:prompt_tokens_cached_total Number of prompt tokens reused from the cache\n"
+        "# TYPE llamacpp:prompt_tokens_cached_total counter\n"
+        "llamacpp:prompt_tokens_cached_total 3\n"
+        "# HELP llamacpp:prompt_seconds_total Total time spent processing prompts\n"
+        "# TYPE llamacpp:prompt_seconds_total counter\n"
+        "llamacpp:prompt_seconds_total 0.5\n"
+        "# HELP llamacpp:tokens_predicted_total Number of generation tokens processed\n"
+        "# TYPE llamacpp:tokens_predicted_total counter\n"
+        "llamacpp:tokens_predicted_total 7\n"
+        "# HELP llamacpp:tokens_predicted_seconds_total Total time spent generating tokens\n"
+        "# TYPE llamacpp:tokens_predicted_seconds_total counter\n"
+        "llamacpp:tokens_predicted_seconds_total 0.25\n"
+        "# HELP llamacpp:n_decode_total Total number of llama_decode() calls, excluding speculative decoding and multimodal decoding\n"
+        "# TYPE llamacpp:n_decode_total counter\n"
+        "llamacpp:n_decode_total 9\n"
+        "# HELP llamacpp:n_tokens_max Largest observed sequence length (prompt + generation)\n"
+        "# TYPE llamacpp:n_tokens_max counter\n"
+        "llamacpp:n_tokens_max 100\n"
+        "# HELP llamacpp:spec_decode_num_draft_tokens_total Speculative: Total draft tokens generated\n"
+        "# TYPE llamacpp:spec_decode_num_draft_tokens_total counter\n"
+        "llamacpp:spec_decode_num_draft_tokens_total 0\n"
+        "# HELP llamacpp:spec_decode_num_accepted_tokens_total Speculative: Total draft tokens accepted by the target model\n"
+        "# TYPE llamacpp:spec_decode_num_accepted_tokens_total counter\n"
+        "llamacpp:spec_decode_num_accepted_tokens_total 0\n"
+        "# HELP llamacpp:spec_decode_num_drafts_total Total speculative decoding verification steps\n"
+        "# TYPE llamacpp:spec_decode_num_drafts_total counter\n"
+        "llamacpp:spec_decode_num_drafts_total 0\n"
+        "# HELP llamacpp:prompt_tokens_seconds Average prompt throughput in tokens/s\n"
+        "# TYPE llamacpp:prompt_tokens_seconds gauge\n"
+        "llamacpp:prompt_tokens_seconds 50\n"
+        "# HELP llamacpp:predicted_tokens_seconds Average generation throughput in tokens/s\n"
+        "# TYPE llamacpp:predicted_tokens_seconds gauge\n"
+        "llamacpp:predicted_tokens_seconds 25\n"
+        "# HELP llamacpp:requests_processing Number of requests processing\n"
+        "# TYPE llamacpp:requests_processing gauge\n"
+        "llamacpp:requests_processing 3\n"
+        "# HELP llamacpp:requests_deferred Number of requests deferred\n"
+        "# TYPE llamacpp:requests_deferred gauge\n"
+        "llamacpp:requests_deferred 4\n"
+        "# HELP llamacpp:n_busy_slots_per_decode Average number of busy slots per llama_decode() call\n"
+        "# TYPE llamacpp:n_busy_slots_per_decode gauge\n"
+        "llamacpp:n_busy_slots_per_decode 1.5\n";
+    buf b = {0};
+    telemetry_append_metrics(&b, &snap);
+    TEST_ASSERT(!strcmp(b.ptr ? b.ptr : "", expected));
+    buf_free(&b);
+}
+
+static void test_telemetry_slots_json(void) {
+    telemetry_slot slots[2] = {0};
+    slots[0].has_snapshot = true;
+    slots[0].is_processing = true;
+    slots[0].has_next_token = true;
+    slots[0].id = 0;
+    slots[0].id_task = 5;
+    slots[0].n_ctx = 4096;
+    slots[0].n_prompt_tokens = 100;
+    slots[0].n_prompt_tokens_processed = 40;
+    slots[0].n_prompt_tokens_cache = 10;
+    slots[0].n_decoded = 3;
+    slots[0].n_remain = 97;
+    slots[0].max_tokens = 100;
+    slots[0].seed = 42;
+    slots[0].top_k = 40;
+    slots[0].temperature = 0.7f;
+    slots[0].top_p = 0.9f;
+    slots[0].min_p = 0.05f;
+    slots[0].repeat_penalty = 1.1f;
+    slots[0].stream = true;
+    slots[1].id = 1;
+    slots[1].n_ctx = 4096;
+    telemetry_snapshot snap = {.slot_count = 2, .slots = slots, .idle_slots = 1};
+
+    buf b = {0};
+    telemetry_append_slots(&b, &snap);
+    const char *out = b.ptr ? b.ptr : "";
+    TEST_ASSERT(strstr(out, "\"id\":0") != NULL);
+    TEST_ASSERT(strstr(out, "\"id_task\":5") != NULL);
+    TEST_ASSERT(strstr(out, "\"n_ctx\":4096") != NULL);
+    TEST_ASSERT(strstr(out, "\"is_processing\":true") != NULL);
+    TEST_ASSERT(strstr(out, "\"n_prompt_tokens\":100") != NULL);
+    TEST_ASSERT(strstr(out, "\"n_prompt_tokens_processed\":40") != NULL);
+    TEST_ASSERT(strstr(out, "\"n_prompt_tokens_cache\":10") != NULL);
+    TEST_ASSERT(strstr(out, "\"seed\":42") != NULL);
+    TEST_ASSERT(strstr(out, "\"next_token\":[{") != NULL);
+    TEST_ASSERT(strstr(out, "\"n_decoded\":3") != NULL);
+    TEST_ASSERT(strstr(out, "{\"id\":1,\"n_ctx\":4096,\"speculative\":false,\"is_processing\":false}") != NULL);
+    TEST_ASSERT(strstr(out, "\"prompt\"") == NULL);
+    TEST_ASSERT(strstr(out, "\"generated\"") == NULL);
+
+    static const char *keys[] = {
+        "seed", "temperature", "dynatemp_range", "dynatemp_exponent",
+        "top_k", "top_p", "min_p", "top_n_sigma", "xtc_probability",
+        "xtc_threshold", "typical_p", "repeat_last_n", "repeat_penalty",
+        "presence_penalty", "frequency_penalty", "dry_multiplier", "dry_base",
+        "dry_allowed_length", "dry_penalty_last_n", "mirostat", "mirostat_tau",
+        "mirostat_eta", "adaptive_target", "adaptive_decay", "max_tokens",
+        "n_predict", "n_keep", "n_discard", "ignore_eos", "stream", "n_probs",
+        "min_keep", "chat_format", "reasoning_format", "reasoning_in_content",
+        "generation_prompt", "samplers", "speculative.types",
+        "timings_per_token", "post_sampling_probs", "backend_sampling", "lora",
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        char needle[64];
+        snprintf(needle, sizeof(needle), "\"%s\":", keys[i]);
+        TEST_ASSERT(strstr(out, needle) != NULL);
+    }
+    buf_free(&b);
+}
+
+static char *telemetry_socket_response(int sv[2], bool ok) {
+    char *out = NULL;
+    if (ok) {
+        shutdown(sv[0], SHUT_WR);
+        out = read_socket_text(sv[1]);
+    }
+    close(sv[0]);
+    close(sv[1]);
+    return out;
+}
+
+static void test_telemetry_routes(void) {
+    server s;
+    memset(&s, 0, sizeof(s));
+    pthread_mutex_init(&s.mu, NULL);
+    pthread_mutex_init(&s.inference_mu, NULL);
+    s.slot_count = 1;
+    s.slots = xmalloc(sizeof(*s.slots));
+    memset(s.slots, 0, sizeof(*s.slots));
+    s.telemetry = telemetry_create(1);
+
+    int sv[2];
+    char *out = NULL;
+
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    s.telemetry_enabled = false;
+    out = telemetry_socket_response(sv, send_metrics(&s, sv[0]));
+    TEST_ASSERT(strstr(out, "HTTP/1.1 501") != NULL);
+    TEST_ASSERT(strstr(out, "\"type\":\"not_supported_error\"") != NULL);
+    TEST_ASSERT(strstr(out, "\"code\":501") != NULL);
+    free(out);
+
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    s.telemetry_enabled = true;
+    s.engine = NULL;
+    out = telemetry_socket_response(sv, send_metrics(&s, sv[0]));
+    TEST_ASSERT(strstr(out, "HTTP/1.1 503") != NULL);
+    free(out);
+
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    s.engine = (p36_engine *)0x1;
+    out = telemetry_socket_response(sv, send_metrics(&s, sv[0]));
+    TEST_ASSERT(strstr(out, "HTTP/1.1 200") != NULL);
+    TEST_ASSERT(strstr(out, "Content-Type: text/plain; version=0.0.4") != NULL);
+    TEST_ASSERT(strstr(out, "Process-Start-Time-Unix: ") != NULL);
+    TEST_ASSERT(strstr(out, "llamacpp:prompt_tokens_total 0") != NULL);
+    free(out);
+
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    s.slots_enabled = true;
+    out = telemetry_socket_response(sv, send_slots(&s, sv[0], false));
+    TEST_ASSERT(strstr(out, "HTTP/1.1 200") != NULL);
+    TEST_ASSERT(strstr(out, "Content-Type: application/json") != NULL);
+    TEST_ASSERT(out[0] != '\0' && strstr(out, "[{\"id\":0") != NULL);
+    free(out);
+
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    s.slots_enabled = false;
+    out = telemetry_socket_response(sv, send_slots(&s, sv[0], false));
+    TEST_ASSERT(strstr(out, "HTTP/1.1 501") != NULL);
+    TEST_ASSERT(strstr(out, "\"type\":\"not_supported_error\"") != NULL);
+    free(out);
+
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    s.slots_enabled = true;
+    out = telemetry_socket_response(sv, send_slots(&s, sv[0], true));
+    TEST_ASSERT(strstr(out, "HTTP/1.1 200") != NULL);
+    free(out);
+
+    s.telemetry->slots[0].has_snapshot = true;
+    s.telemetry->slots[0].is_processing = true;
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    out = telemetry_socket_response(sv, send_slots(&s, sv[0], true));
+    TEST_ASSERT(strstr(out, "HTTP/1.1 503") != NULL);
+    free(out);
+
+    telemetry_free(s.telemetry);
+    free(s.slots);
+    pthread_mutex_destroy(&s.inference_mu);
+    pthread_mutex_destroy(&s.mu);
+}
+
+static void test_telemetry_record_and_begin(void) {
+    server s;
+    memset(&s, 0, sizeof(s));
+    s.telemetry = telemetry_create(1);
+    s.telemetry_enabled = true;
+    server_slot slot;
+    memset(&slot, 0, sizeof(slot));
+    slot.id = 0;
+
+    request r;
+    memset(&r, 0, sizeof(r));
+    r.cached_tokens = 10;
+    r.prefill_s = 1.5;
+    r.decode_s = 0.5;
+    r.max_tokens = 50;
+    r.seed = 7;
+    r.top_k = 40;
+    r.temperature = 0.7f;
+    r.top_p = 0.9f;
+    r.min_p = 0.05f;
+    r.repeat_penalty = 1.1f;
+    r.stream = true;
+
+    telemetry_begin_request(&s, &slot, &r, 100, 10);
+    TEST_ASSERT(s.telemetry->slots[0].has_snapshot);
+    TEST_ASSERT(s.telemetry->slots[0].is_processing);
+    TEST_ASSERT(s.telemetry->slots[0].n_prompt_tokens == 100);
+    TEST_ASSERT(s.telemetry->slots[0].n_prompt_tokens_cache == 10);
+    TEST_ASSERT(s.telemetry->slots[0].n_prompt_tokens_processed == 0);
+    TEST_ASSERT(s.telemetry->slots[0].id_task == 1);
+    TEST_ASSERT(s.telemetry->slots[0].seed == 7);
+    TEST_ASSERT(s.telemetry->slots[0].top_k == 40);
+
+    telemetry_record_request(&s, &slot, &r, 100, 20);
+    TEST_ASSERT(s.telemetry->prompt_tokens_total == 90);
+    TEST_ASSERT(s.telemetry->prompt_tokens_cached_total == 10);
+    TEST_ASSERT(s.telemetry->prompt_time_us_total == 1500000);
+    TEST_ASSERT(s.telemetry->predict_tokens_total == 20);
+    TEST_ASSERT(s.telemetry->predict_time_us_total == 500000);
+    TEST_ASSERT(s.telemetry->n_tokens_max == 120);
+    TEST_ASSERT(!s.telemetry->slots[0].is_processing);
+    TEST_ASSERT(s.telemetry->slots[0].n_prompt_tokens_processed == 90);
+    TEST_ASSERT(s.telemetry->slots[0].n_decoded == 20);
+    TEST_ASSERT(s.telemetry->slots[0].n_remain == 30);
+
+    telemetry_begin_request(&s, &slot, &r, 100, 10);
+    TEST_ASSERT(s.telemetry->slots[0].id_task == 2);
+    TEST_ASSERT(s.telemetry->slots[0].n_prompt_tokens_processed == 0);
+    TEST_ASSERT(s.telemetry->slots[0].n_decoded == 0);
+
+    telemetry_free(s.telemetry);
+}
+
+static void test_telemetry_spec_stats(void) {
+    uint64_t d0 = 0, a0 = 0, v0 = 0;
+    uint64_t d1 = 0, a1 = 0, v1 = 0;
+    p36_spec_stats_get(&d0, &a0, &v0);
+
+    p36_spec_stats_set_enabled(true);
+    p36_spec_stats_note(3, 2);
+    p36_spec_stats_note(1, 0);
+
+    p36_spec_stats_get(&d1, &a1, &v1);
+    TEST_ASSERT(d1 - d0 == 4);
+    TEST_ASSERT(a1 - a0 == 2);
+    TEST_ASSERT(v1 - v0 == 2);
+
+    /* The snapshot the /metrics handler renders must surface the live core
+     * counters, not stale per-telemetry copies. */
+    server s;
+    memset(&s, 0, sizeof(s));
+    pthread_mutex_init(&s.mu, NULL);
+    pthread_mutex_init(&s.inference_mu, NULL);
+    s.slot_count = 1;
+    s.slots = xmalloc(sizeof(*s.slots));
+    memset(s.slots, 0, sizeof(*s.slots));
+    s.telemetry = telemetry_create(1);
+    telemetry_snapshot snap;
+    TEST_ASSERT(telemetry_snapshot_build(&s, &snap, false));
+    TEST_ASSERT(snap.spec_draft_tokens_total == d1);
+    TEST_ASSERT(snap.spec_draft_accepted_total == a1);
+    TEST_ASSERT(snap.spec_draft_verif_steps_total == v1);
+    telemetry_snapshot_free(&snap);
+    telemetry_free(s.telemetry);
+    free(s.slots);
+    pthread_mutex_destroy(&s.inference_mu);
+    pthread_mutex_destroy(&s.mu);
+    p36_spec_stats_set_enabled(false);
+}
+
+static void test_telemetry_flags_parse(void) {
+    char *default_argv[] = {"p36-server"};
+    server_config c = parse_options(1, default_argv);
+    TEST_ASSERT(!c.enable_metrics);
+    TEST_ASSERT(c.enable_slots);
+
+    char *metrics_argv[] = {"p36-server", "--metrics"};
+    c = parse_options(2, metrics_argv);
+    TEST_ASSERT(c.enable_metrics);
+    TEST_ASSERT(c.enable_slots);
+
+    char *slots_argv[] = {"p36-server", "--slots"};
+    c = parse_options(2, slots_argv);
+    TEST_ASSERT(!c.enable_metrics);
+    TEST_ASSERT(c.enable_slots);
+
+    char *no_slots_argv[] = {"p36-server", "--no-slots"};
+    c = parse_options(2, no_slots_argv);
+    TEST_ASSERT(!c.enable_slots);
+}
+
+static void test_llama_flag_spellings(void) {
+    char *argv[] = {"p36-server", "-m", "x.gguf", "--ctx-size", "8192", "--mmproj", "mm.gguf",
+                    "--chat-template-file", "t.jinja", "--n-predict", "-1", "-ngl", "99",
+                    "-fa", "on", "--jinja", "-fa", "--alias", "foo,bar", "--no-mmap", "-np", "4",
+                    "--seed", "1234", "--reasoning-budget", "0",
+                    "--chat-template-kwargs", "{\"enable_thinking\":true,\"custom\":\"x\"}"};
+    server_config c = parse_options((int)(sizeof(argv) / sizeof(argv[0])), argv);
+    TEST_ASSERT(c.engine.use_model_template);
+    TEST_ASSERT(c.default_seed == 1234);
+    TEST_ASSERT(c.batched_sessions == 4);
+    TEST_ASSERT(g_model_alias && !strcmp(g_model_alias, "foo"));
+    TEST_ASSERT(g_default_thinking_off);
+    TEST_ASSERT(g_default_tmpl_kwargs != NULL);
+    {
+        /* defaults apply first; the kwargs re-enable thinking and add "custom" */
+        request r = {0};
+        bool te = true, gt = false;
+        p36_think_mode eff = P36_THINK_HIGH;
+        apply_server_template_defaults(&r, &te, &gt, &eff);
+        TEST_ASSERT(te && gt);
+        TEST_ASSERT(r.tmpl_kwarg_count == 1 && !strcmp(r.tmpl_kwargs[0].name, "custom"));
+        request_free(&r);
+    }
+    g_model_alias = NULL;
+    g_default_thinking_off = false;
+    g_default_tmpl_kwargs = NULL;
+    char *seed_argv[] = {"p36-server", "--seed", "-1", "--reasoning-budget", "256", "-np", "1"};
+    server_config sd = parse_options(7, seed_argv);
+    TEST_ASSERT(sd.default_seed == 0 && sd.batched_sessions == 0);
+    TEST_ASSERT(g_default_thinking_budget == 256);
+    g_default_thinking_budget = 0;
+    TEST_ASSERT(c.ctx_size == 2048);   /* 8192 split across -np 4, as llama.cpp does */
+    TEST_ASSERT(c.engine.vision_path && !strcmp(c.engine.vision_path, "mm.gguf"));
+    TEST_ASSERT(c.engine.chat_template && !strcmp(c.engine.chat_template, "t.jinja"));
+    char *def_argv[] = {"p36-server"};
+    server_config d = parse_options(1, def_argv);
+    TEST_ASSERT(c.default_tokens == d.default_tokens);   /* -1 keeps the default */
+    char *zero_argv[] = {"p36-server", "-c", "0"};
+    server_config z = parse_options(3, zero_argv);
+    TEST_ASSERT(z.ctx_size == d.ctx_size);               /* 0 keeps the default */
+}
+
+static void test_llama_timings_json(void) {
+    request r = {0};
+    r.api = API_OPENAI;
+    r.cached_tokens = 100;
+    r.timing_prompt_tokens = 300;
+    r.timing_completion_tokens = 50;
+    r.prefill_s = 0.5;
+    r.decode_s = 1.0;
+    buf b = {0};
+    append_llama_timings(&b, &r);
+    TEST_ASSERT(b.ptr && strstr(b.ptr, "\"cache_n\":100,\"prompt_n\":200,\"prompt_ms\":500.000"));
+    TEST_ASSERT(strstr(b.ptr, "\"prompt_per_second\":400.000"));
+    TEST_ASSERT(strstr(b.ptr, "\"predicted_n\":50,\"predicted_ms\":1000.000"));
+    TEST_ASSERT(strstr(b.ptr, "\"predicted_per_second\":50.000"));
+    buf_free(&b);
+    r.api = API_ANTHROPIC;                               /* OpenAI shapes only */
+    append_llama_timings(&b, &r);
+    TEST_ASSERT(b.len == 0);
+    buf_free(&b);
+}
+
+static void test_server_streaming_options(void) {
+    char *argv[] = {
+        "p36-server",
+        "--ssd-streaming-full-layers", "0",
+        "--ssd-streaming-cache-experts", "512",
+        "--ssd-streaming-cold",
+    };
+    server_config c = parse_options((int)(sizeof(argv) / sizeof(argv[0])), argv);
+    TEST_ASSERT(c.engine.ssd_streaming);
+    TEST_ASSERT(c.engine.ssd_streaming_cold);
+    TEST_ASSERT(c.engine.ssd_streaming_full_layers == 0);
+    TEST_ASSERT(c.engine.ssd_streaming_full_layers_set);
+    TEST_ASSERT(c.engine.ssd_streaming_cache_experts == 512);
+    TEST_ASSERT(c.engine.cache_type_k == P36_KV_CACHE_F16);
+    TEST_ASSERT(c.engine.cache_type_v == P36_KV_CACHE_F16);
+
+    char *resident_argv[] = {"p36-server", "--vulkan"};
+    c = parse_options(2, resident_argv);
+    TEST_ASSERT(c.engine.cache_type_k == P36_KV_CACHE_Q8_0);
+    TEST_ASSERT(c.engine.cache_type_v == P36_KV_CACHE_Q4_0);
+
+    char *cpu_argv[] = {"p36-server", "--cpu"};
+    c = parse_options(2, cpu_argv);
+    TEST_ASSERT(c.engine.cache_type_k == P36_KV_CACHE_F16);
+    TEST_ASSERT(c.engine.cache_type_v == P36_KV_CACHE_F16);
+
+    char *explicit_argv[] = {
+        "p36-server", "--ssd-streaming", "-ctk", "q8_0", "-ctv", "q4_0",
+    };
+    c = parse_options(6, explicit_argv);
+    TEST_ASSERT(c.engine.cache_type_k == P36_KV_CACHE_Q8_0);
+    TEST_ASSERT(c.engine.cache_type_v == P36_KV_CACHE_Q4_0);
+
+    char *nothink_argv[] = {"p36-server", "--nothink"};
+    c = parse_options(2, nothink_argv);
+    TEST_ASSERT(g_force_nothink);
+    g_force_nothink = false;
+
+    char *nothink_dash_argv[] = {"p36-server", "--no-think"};
+    c = parse_options(2, nothink_dash_argv);
+    TEST_ASSERT(g_force_nothink);
+    g_force_nothink = false;
+
+    char *batched_argv[] = {
+        "p36-server", "--batched-session", "4",
+        "--mixed-prefill-quantum", "64",
+    };
+    c = parse_options(5, batched_argv);
+    TEST_ASSERT(c.batched_sessions == 4);
+    TEST_ASSERT(c.mixed_prefill_quantum == 64);
+    server s = {.mixed_prefill_quantum = c.mixed_prefill_quantum};
+    TEST_ASSERT(server_prefill_quantum_for(&s, true) == 64);
+}
+
+static void test_batched_prefill_round_robin(void) {
+    server s = {0};
+    server_slot slots[4] = {0};
+    s.slots = slots;
+    s.slot_count = 4;
+    s.last_prefill_slot = 0;
+    slots[0].prefill_waiting = true;
+    slots[2].prefill_waiting = true;
+    slots[3].prefill_waiting = true;
+    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 2);
+    s.last_prefill_slot = 2;
+    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 3);
+    slots[3].prefill_waiting = false;
+    TEST_ASSERT(server_next_prefill_slot_locked(&s) == 0);
+    slots[0].prefill_waiting = false;
+    slots[2].prefill_waiting = false;
+    TEST_ASSERT(server_next_prefill_slot_locked(&s) == -1);
+}
+
+/* --qpool, --qpool-cuts, --qpool-mtp, --qpool-mtp-fill, --parity and their refusals. */
+static void test_qpool_options(void) {
+    /* a server without the flags is unchanged */
+    char *plain_argv[] = {"p36-server", "--vulkan"};
+    server_config c = parse_options(2, plain_argv);
+    TEST_ASSERT(!c.engine.qpool_addr && !c.engine.qpool_cuts);
+    TEST_ASSERT(c.engine.qpool_mtp == 0 && c.engine.qpool_mtp_fill == 0 && !c.engine.qpool_parity);
+
+    /* all flags, two workers */
+    char *full_argv[] = {"p36-server", "--vulkan", "--qpool", "192.0.2.2:9000,192.0.2.3:9001", "--qpool-cuts", "14,28",
+                         "--qpool-mtp", "on", "--qpool-mtp-fill", "always", "--parity", "--batched-session", "4"};
+    c = parse_options((int)(sizeof(full_argv) / sizeof(full_argv[0])), full_argv);
+    TEST_ASSERT(c.engine.qpool_addr && !strcmp(c.engine.qpool_addr, "192.0.2.2:9000,192.0.2.3:9001"));
+    TEST_ASSERT(c.engine.qpool_cuts && !strcmp(c.engine.qpool_cuts, "14,28"));
+    TEST_ASSERT(c.engine.qpool_mtp == 2 && c.engine.qpool_mtp_fill == 2 && c.engine.qpool_parity);
+    TEST_ASSERT(c.batched_sessions == 4);
+
+    /* one worker, the other spellings of the values */
+    char *one_argv[] = {"p36-server", "--vulkan", "--qpool", "192.0.2.2:9000", "--qpool-cuts", "21", "--qpool-mtp", "off",
+                        "--qpool-mtp-fill", "request"};
+    c = parse_options((int)(sizeof(one_argv) / sizeof(one_argv[0])), one_argv);
+    TEST_ASSERT(c.engine.qpool_addr && !strcmp(c.engine.qpool_addr, "192.0.2.2:9000"));
+    TEST_ASSERT(c.engine.qpool_mtp == 1 && c.engine.qpool_mtp_fill == 1);
+
+    /* syntax helpers */
+    uint32_t cuts[2] = {0, 0};
+    TEST_ASSERT(server_qpool_count_workers("h:1") == 1);
+    TEST_ASSERT(server_qpool_count_workers("h:1,g:65535") == 2);
+    TEST_ASSERT(server_qpool_count_workers("h:1,g:2,k:3") == 0);
+    TEST_ASSERT(server_qpool_count_workers("h") == 0);
+    TEST_ASSERT(server_qpool_count_workers("h:") == 0);
+    TEST_ASSERT(server_qpool_count_workers(":9") == 0);
+    TEST_ASSERT(server_qpool_count_workers("h:0") == 0);
+    TEST_ASSERT(server_qpool_count_workers("h:65536") == 0);
+    TEST_ASSERT(server_qpool_count_workers("h:1,") == 0);
+    TEST_ASSERT(server_qpool_count_workers(NULL) == 0 && server_qpool_count_workers("") == 0);
+    TEST_ASSERT(server_qpool_parse_cuts("21", cuts) == 1 && cuts[0] == 21);
+    TEST_ASSERT(server_qpool_parse_cuts("14,28", cuts) == 2 && cuts[0] == 14 && cuts[1] == 28);
+    TEST_ASSERT(server_qpool_parse_cuts("28,14", cuts) == 0);
+    TEST_ASSERT(server_qpool_parse_cuts("14,14", cuts) == 0);
+    TEST_ASSERT(server_qpool_parse_cuts("0", cuts) == 0);
+    TEST_ASSERT(server_qpool_parse_cuts("1,2,3", cuts) == 0);
+    TEST_ASSERT(server_qpool_parse_cuts("a", cuts) == 0 && server_qpool_parse_cuts("1,", cuts) == 0);
+
+    /* refusals */
+    char err[256];
+    server_config ok = {0};
+    ok.engine.backend = P36_BACKEND_VULKAN;
+    ok.engine.qpool_addr = "h:1";
+    TEST_ASSERT(server_qpool_check(&ok, NULL, NULL, err, sizeof(err)));
+    server_config r = ok;
+    r.engine.qpool_addr = "h";
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--qpool takes"));
+    r = ok; r.kv_disk_dir = "/tmp/x";
+    TEST_ASSERT(server_qpool_check(&r, NULL, NULL, err, sizeof(err)));   /* --kv-disk-dir is allowed with --qpool */
+    r = ok; r.n_models_dirs = 1;
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--models-dir"));
+    r = ok; r.engine.vision_path = "/tmp/v.gguf";
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--vision"));
+    r = ok; r.n_vision_dirs = 1;
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--vision"));
+    r = ok; r.engine.backend = P36_BACKEND_CPU;
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "Vulkan"));
+    r = ok; r.engine.pool_connect = "h:2";
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--pool-connect"));
+    r = ok; r.batched_sessions = 9;
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "at most 8"));
+    r = ok; r.batched_sessions = 8;
+    TEST_ASSERT(server_qpool_check(&r, NULL, NULL, err, sizeof(err)));
+    TEST_ASSERT(!server_qpool_check(&r, "0", NULL, err, sizeof(err)) && strstr(err, "P36_SERVER_CONTINUOUS"));
+    r = ok;   /* one slot does not use the batched worker: the switch is harmless there */
+    TEST_ASSERT(server_qpool_check(&r, "0", NULL, err, sizeof(err)));
+    r = ok; r.engine.qpool_cuts = "14,28";
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "one cut per worker"));
+    r = ok; r.engine.qpool_cuts = "x";
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--qpool-cuts takes"));
+    r = ok; r.engine.qpool_cuts = "21";
+    TEST_ASSERT(server_qpool_check(&r, NULL, NULL, err, sizeof(err)));
+    r = ok; r.engine.qpool_parity = true;
+    TEST_ASSERT(server_qpool_check(&r, NULL, "0", err, sizeof(err)));
+    TEST_ASSERT(!server_qpool_check(&r, NULL, "1", err, sizeof(err)) && strstr(err, "P36_QPOOL_HOP_F16"));
+    r = ok; r.engine.qpool_addr = NULL;   /* the dependent flags without --qpool */
+    r.engine.qpool_cuts = "21";
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--qpool-cuts needs --qpool"));
+    r.engine.qpool_cuts = NULL; r.engine.qpool_mtp = 2;
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--qpool-mtp needs --qpool"));
+    r.engine.qpool_mtp = 0; r.engine.qpool_mtp_fill = 1;
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--qpool-mtp-fill needs --qpool"));
+    r.engine.qpool_mtp_fill = 0; r.engine.qpool_parity = true;
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--parity needs --qpool"));
+    r.engine.qpool_parity = false; r.qpool_mtp_load = "default";
+    TEST_ASSERT(!server_qpool_check(&r, NULL, NULL, err, sizeof(err)) && strstr(err, "--qpool-mtp-load needs --qpool"));
+    r.qpool_mtp_load = NULL;
+    TEST_ASSERT(server_qpool_check(&r, NULL, NULL, err, sizeof(err)));   /* no flags at all: nothing to refuse */
+    {   /* MTP by load: the table is parsed and checked with --qpool */
+        char *ml_argv[] = {"p36-server", "--vulkan", "--qpool", "10.2.0.2:9000", "--qpool-mtp-load", "1:d,2:0"};
+        server_config m = parse_options((int)(sizeof(ml_argv) / sizeof(ml_argv[0])), ml_argv);
+        TEST_ASSERT(m.qpool_mtp_load && !strcmp(m.qpool_mtp_load, "1:d,2:0"));
+        TEST_ASSERT(server_qpool_check(&m, NULL, NULL, err, sizeof(err)));
+        m.qpool_mtp_load = "2:0";
+        TEST_ASSERT(!server_qpool_check(&m, NULL, NULL, err, sizeof(err)) && strstr(err, "--qpool-mtp-load"));
+        m.qpool_mtp_load = "default";
+        TEST_ASSERT(server_qpool_check(&m, NULL, NULL, err, sizeof(err)));
+        char *pl_argv[] = {"p36-server", "--vulkan"};
+        server_config p = parse_options(2, pl_argv);
+        TEST_ASSERT(p.qpool_mtp_load == NULL);   /* fixed mode unless asked */
+    }
+    r.kv_disk_dir = "/tmp/x"; r.n_models_dirs = 1; r.engine.backend = P36_BACKEND_CPU;
+    TEST_ASSERT(server_qpool_check(&r, "0", "1", err, sizeof(err)));     /* every refusal is gated on --qpool */
+}
+
+/* The interleave slicing rule, the final-slice switch (0 = no split) and the globals of a server with and
+ * without --qpool. */
+static void test_qpool_slicing_and_globals(void) {
+    /* chunk 1024, final 64, fold 16 (the O rule) */
+    TEST_ASSERT(server_il_next_target(0, 5000, 1024, 64, 16) == 1024);
+    TEST_ASSERT(server_il_next_target(1024, 5000, 1024, 64, 16) == 2048);
+    TEST_ASSERT(server_il_next_target(4096, 5000, 1024, 64, 16) == 4936);   /* 904 left: the last 64 split off */
+    TEST_ASSERT(server_il_next_target(4936, 5000, 1024, 64, 16) == 5000);
+    TEST_ASSERT(server_il_next_target(4096, 4150, 1024, 64, 16) == 4150);   /* 54 left: nothing to split */
+    TEST_ASSERT(server_il_next_target(4096, 4170, 1024, 64, 16) == 4170);   /* 74 left, 10 before the final: folded */
+    TEST_ASSERT(server_il_next_target(4096, 4200, 1024, 64, 16) == 4136);   /* 104 left, 40 before the final: split */
+    /* fin = 0: the final slice is the whole remainder */
+    TEST_ASSERT(server_il_next_target(4096, 5000, 1024, 0, 16) == 5000);
+    TEST_ASSERT(server_il_next_target(4096, 4200, 1024, 0, 16) == 4200);
+    TEST_ASSERT(server_il_next_target(0, 5000, 1024, 0, 16) == 1024);       /* full chunks still stand */
+    TEST_ASSERT(server_il_next_target(7, 7, 1024, 64, 16) == 7);
+
+    const char *old_env = getenv("P36_SERVER_CONT_FINAL");
+    char *saved = old_env ? xstrdup(old_env) : NULL;
+    unsetenv("P36_SERVER_CONT_FINAL");
+    TEST_ASSERT(server_cont_final_tokens() == 64);
+    setenv("P36_SERVER_CONT_FINAL", "", 1);
+    TEST_ASSERT(server_cont_final_tokens() == 64);
+    setenv("P36_SERVER_CONT_FINAL", "0", 1);
+    TEST_ASSERT(server_cont_final_tokens() == 0);
+    setenv("P36_SERVER_CONT_FINAL", "128", 1);
+    TEST_ASSERT(server_cont_final_tokens() == 128);
+    setenv("P36_SERVER_CONT_FINAL", "-3", 1);
+    TEST_ASSERT(server_cont_final_tokens() == 64);
+    setenv("P36_SERVER_CONT_FINAL", "x", 1);
+    TEST_ASSERT(server_cont_final_tokens() == 64);
+    if (saved) setenv("P36_SERVER_CONT_FINAL", saved, 1); else unsetenv("P36_SERVER_CONT_FINAL");
+    free(saved);
+
+    /* Without --qpool the interleave switches never act, even if a global were set: the server keeps its own quantum. */
+    server plain = {0};
+    plain.mixed_prefill_quantum = 128;
+    g_cont_interleave = true;
+    g_cont_chunk = 1024;
+    TEST_ASSERT(!server_il_active(&plain));
+    TEST_ASSERT(server_prefill_quantum_for(&plain, true) == 128);
+    server pool = {0};
+    pool.qpool = true;
+    pool.mixed_prefill_quantum = 128;
+    TEST_ASSERT(server_il_active(&pool));
+    TEST_ASSERT(server_prefill_quantum_for(&pool, true) == 1024);
+    TEST_ASSERT(server_prefill_quantum_for(&pool, false) == 1024);
+    g_cont_interleave = false;
+    TEST_ASSERT(server_prefill_quantum_for(&pool, true) == 128);
+    TEST_ASSERT(!server_il_active(NULL));
+
+    /* init_globals: default on, the env switches turn parts off */
+    const char *old_il = getenv("P36_SERVER_CONT_INTERLEAVE");
+    char *saved_il = old_il ? xstrdup(old_il) : NULL;
+    unsetenv("P36_SERVER_CONT_INTERLEAVE");
+    server_qpool_init_globals();
+    TEST_ASSERT(g_server_continuous && g_cont_interleave && g_cont_chunk == 1024);
+    setenv("P36_SERVER_CONT_INTERLEAVE", "0", 1);
+    server_qpool_init_globals();
+    TEST_ASSERT(g_server_continuous && !g_cont_interleave);
+    if (saved_il) setenv("P36_SERVER_CONT_INTERLEAVE", saved_il, 1); else unsetenv("P36_SERVER_CONT_INTERLEAVE");
+    free(saved_il);
+    g_server_continuous = false;
+    g_cont_interleave = false;
+    g_cont_turn = 0;
+    g_cont_chunk = 1024;
+}
+
+/* /slots shows the MTP state of a --qpool server and nothing on any other server. */
+static void test_qpool_slots_mtp_json(void) {
+    telemetry_slot slots[3] = {0};
+    for (int i = 0; i < 3; i++) { slots[i].id = i; slots[i].n_ctx = 4096; }
+    slots[0].mtp_state = MTP_STATE_ON;
+    slots[1].mtp_state = MTP_STATE_OFF_HOLE;
+    slots[2].mtp_state = MTP_STATE_OFF;
+    telemetry_snapshot snap = {.slot_count = 3, .slots = slots, .qpool = true};
+    buf b = {0};
+    telemetry_append_slots(&b, &snap);
+    TEST_ASSERT(strstr(b.ptr ? b.ptr : "", "\"mtp\":\"on\"") != NULL);
+    TEST_ASSERT(strstr(b.ptr ? b.ptr : "", "\"mtp\":\"off (prefix filled without MTP)\"") != NULL);
+    TEST_ASSERT(strstr(b.ptr ? b.ptr : "", "\"mtp\":\"off\"") != NULL);
+    buf_free(&b);
+    snap.qpool = false;
+    telemetry_append_slots(&b, &snap);
+    TEST_ASSERT(strstr(b.ptr ? b.ptr : "", "\"mtp\"") == NULL);
+    buf_free(&b);
+}
+
+static void test_batched_slot_scoring(void) {
+    TEST_ASSERT(job_slot_score_values(false, false, 80, 80) >
+                job_slot_score_values(false, false, 79, 80));
+    TEST_ASSERT(job_slot_score_values(false, false, 80, 80) >
+                job_slot_score_values(false, false, 40, 40));
+    TEST_ASSERT(job_slot_score_values(false, false, 40, 80) >
+                job_slot_score_values(false, false, 10, 80));
+    TEST_ASSERT(job_slot_score_values(true, false, 80, 80) == INT_MIN);
+    TEST_ASSERT(job_slot_score_values(false, true, 80, 80) == INT_MIN);
+    TEST_ASSERT(job_slot_score_values(false, false, 0, 0) == 0);
+    /* An empty slot is taken before a live slot is evicted ... */
+    TEST_ASSERT(job_slot_score_values(false, false, 0, 0) >
+                job_slot_score_values(false, false, 0, 80));
+    /* ... also when the live slot shares only a template header */
+    TEST_ASSERT(job_slot_score_values(false, false, 0, 0) >
+                job_slot_score_values(false, false, 15, 80));
+    /* A real shared prefix still beats an empty slot */
+    TEST_ASSERT(job_slot_score_values(false, false, 16, 80) >
+                job_slot_score_values(false, false, 0, 0));
+    /* A short live slot that the prompt fully extends still wins */
+    TEST_ASSERT(job_slot_score_values(false, false, 8, 8) >
+                job_slot_score_values(false, false, 0, 0));
+    /* With no empty slot, the live slot with the least state is evicted */
+    TEST_ASSERT(job_slot_score_values(false, false, 0, 50) >
+                job_slot_score_values(false, false, 0, 800));
+    TEST_ASSERT(job_slot_score_values(false, false, 4, 50) >
+                job_slot_score_values(false, false, 4, 800));
+}
+
+static void test_batched_wait_for_finishing_slot(void) {
+    int prev_v[40], next_v[60], other_v[60];
+    for (int i = 0; i < 40; i++) prev_v[i] = 1000 + i;
+    for (int i = 0; i < 60; i++) {
+        next_v[i] = 1000 + i;                  /* extends prev_v */
+        other_v[i] = i < 4 ? 1000 + i : 7;     /* shares a 4-token header */
+    }
+    p36_tokens prev = {.v = prev_v, .len = 40, .cap = 40};
+    p36_tokens next = {.v = next_v, .len = 60, .cap = 60};
+    p36_tokens other = {.v = other_v, .len = 60, .cap = 60};
+    TEST_ASSERT(tokens_common_prefix(&prev, &next) == 40);
+    TEST_ASSERT(tokens_common_prefix(&prev, &other) == 4);
+    TEST_ASSERT(tokens_common_prefix(NULL, &next) == 0);
+
+    TEST_ASSERT(job_wait_for_finishing_slot(40, 0));
+    TEST_ASSERT(!job_wait_for_finishing_slot(40, 30));
+    TEST_ASSERT(!job_wait_for_finishing_slot(4, 0));
+    TEST_ASSERT(!job_wait_for_finishing_slot(40, INT_MAX));
+    /* A free slot that the prompt fully extends is never passed over */
+    TEST_ASSERT(!job_wait_for_finishing_slot(1 << 20, INT_MAX / 2 + 40));
+    TEST_ASSERT(job_wait_for_finishing_slot(40, INT_MIN));
+
+    server s = {0};
+    server_slot slots[2] = {0};
+    s.slots = slots;
+    s.slot_count = 2;
+    job j = {0};
+    j.req.prompt = next;
+    slots[0].busy = true;
+    slots[0].active_prompt = &prev;
+    /* Still generating: do not wait, it may run for a long time */
+    TEST_ASSERT(!job_finishing_slot_holds_locked(&s, &j, 0));
+    /* Answer sent, canonicalizing: wait instead of taking the empty slot */
+    slots[0].finishing = true;
+    TEST_ASSERT(job_finishing_slot_holds_locked(&s, &j, 0));
+    /* A free slot that already shares as much: no wait */
+    TEST_ASSERT(!job_finishing_slot_holds_locked(&s, &j, 40));
+    /* An unrelated conversation does not wait */
+    j.req.prompt = other;
+    TEST_ASSERT(!job_finishing_slot_holds_locked(&s, &j, 0));
+    slots[0].active_prompt = NULL;
+    j.req.prompt = next;
+    TEST_ASSERT(!job_finishing_slot_holds_locked(&s, &j, 0));
+}
+
+static void test_batched_decode_cancellation(void) {
+    server s = {0};
+    server_slot slots[2] = {0};
+    s.slots = slots;
+    s.slot_count = 2;
+    s.decode_pending = 2;
+    slots[0].decode_pending = true;
+    slots[1].decode_pending = true;
+    pthread_cond_init(&s.model_cv, NULL);
+    server_cancel_decode_waiters_locked(&s);
+    TEST_ASSERT(s.decode_pending == 0);
+    TEST_ASSERT(!slots[0].decode_pending && slots[0].decode_done);
+    TEST_ASSERT(!slots[1].decode_pending && slots[1].decode_done);
+    TEST_ASSERT(slots[0].decode_rc != 0 && slots[1].decode_rc != 0);
+    pthread_cond_destroy(&s.model_cv);
+}
+
+/* SRV-11: an eval woken by shutdown must withdraw its pending decode, or the
+ * slot stays "pending" and the server counter stays incremented. */
+static void test_batched_eval_stop_withdraws_pending_decode(void) {
+    server s = {0};
+    server_slot slot = {0};
+    s.slots = &slot;
+    s.slot_count = 1;
+    s.batched_mode = true;
+    pthread_mutex_init(&s.model_mu, NULL);
+    pthread_cond_init(&s.model_cv, NULL);
+    char err[64];
+    g_stop_requested = 1;
+    TEST_ASSERT(server_eval_token(&s, &slot, 1, err, sizeof(err)) != 0);
+    g_stop_requested = 0;
+    TEST_ASSERT(!slot.decode_pending);
+    TEST_ASSERT(s.decode_pending == 0);
+    pthread_cond_destroy(&s.model_cv);
+    pthread_mutex_destroy(&s.model_mu);
+}
+
+/* SRV-13: a chunked POST has no Content-Length; it must be refused, not read
+ * as an empty body.  A plain Content-Length POST must still parse. */
+static void test_read_http_request_rejects_chunked_body(void) {
+    static const char chunked[] =
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+    static const char plain[] =
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Content-Length: 5\r\n\r\nhello";
+    int sv[2];
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    TEST_ASSERT(send_all(sv[0], chunked, sizeof(chunked) - 1));
+    http_request hr = {0};
+    TEST_ASSERT(!read_http_request(sv[1], &hr));
+    TEST_ASSERT(hr.chunked);
+    http_request_free(&hr);
+    TEST_ASSERT(send_all(sv[0], plain, sizeof(plain) - 1));
+    TEST_ASSERT(read_http_request(sv[1], &hr));
+    TEST_ASSERT(!hr.chunked && hr.body_len == 5 && !strcmp(hr.body, "hello"));
+    http_request_free(&hr);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static void test_http_query_parsing(void) {
+    static const char with_query[] =
+        "GET /slots?fail_on_no_slot=1&model=x HTTP/1.1\r\nHost: x\r\n\r\n";
+    static const char plain[] =
+        "GET /props HTTP/1.1\r\nHost: x\r\n\r\n";
+    int sv[2];
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    TEST_ASSERT(send_all(sv[0], with_query, sizeof(with_query) - 1));
+    http_request hr = {0};
+    TEST_ASSERT(read_http_request(sv[1], &hr));
+    TEST_ASSERT(!strcmp(hr.path, "/slots"));
+    TEST_ASSERT(!strcmp(hr.query, "fail_on_no_slot=1&model=x"));
+    TEST_ASSERT(http_query_equals(&hr, "fail_on_no_slot", "1"));
+    TEST_ASSERT(http_query_equals(&hr, "model", "x"));
+    TEST_ASSERT(!http_query_equals(&hr, "fail_on_no_slot", "0"));
+    http_request_free(&hr);
+
+    TEST_ASSERT(send_all(sv[0], plain, sizeof(plain) - 1));
+    TEST_ASSERT(read_http_request(sv[1], &hr));
+    TEST_ASSERT(!strcmp(hr.path, "/props"));
+    TEST_ASSERT(hr.query[0] == '\0');
+    http_request_free(&hr);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+/* SRV-9: opening the disk cache sweeps <sha>.kv.tmp.<pid> orphans of dead
+ * writers, but keeps a live writer's temp file and real checkpoints. */
+static void test_kv_cache_open_sweeps_dead_writer_tmp_files(void) {
+    char dir[] = "/tmp/p36-kvsweep-XXXXXX";
+    if (!mkdtemp(dir)) { TEST_ASSERT(false); return; }
+    pid_t child = fork();
+    if (child == 0) _exit(0);
+    int wst = 0;
+    TEST_ASSERT(waitpid(child, &wst, 0) == child);
+
+    const char *sha = "0123456789abcdef0123456789abcdef01234567";
+    char dead[256], live[256], keep[256];
+    snprintf(dead, sizeof(dead), "%s/%s.kv.tmp.%ld", dir, sha, (long)child);
+    snprintf(live, sizeof(live), "%s/%s.kv.tmp.%ld", dir, sha, (long)getpid());
+    snprintf(keep, sizeof(keep), "%s/%s.kv", dir, sha);
+    const char *paths[3] = {dead, live, keep};
+    for (int i = 0; i < 3; i++) {
+        FILE *fp = fopen(paths[i], "wb");
+        TEST_ASSERT(fp != NULL);
+        if (fp) { fputs("x", fp); fclose(fp); }
+    }
+    kv_disk_cache kc;
+    TEST_ASSERT(kv_cache_open(&kc, dir, 64, false, kv_cache_default_options()));
+    TEST_ASSERT(access(dead, F_OK) != 0);
+    TEST_ASSERT(access(live, F_OK) == 0);
+    TEST_ASSERT(access(keep, F_OK) == 0);
+    kv_cache_close(&kc);
+    for (int i = 0; i < 3; i++) unlink(paths[i]);
+    rmdir(dir);
+}
+
+static const char test_inline_png_base64[] =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP8z8DQwMDAwMAEIkAYABglAYOd/VRoAAAAAElFTkSuQmCC";
+
+static void test_openai_inline_image_content(void) {
+    buf json = {0};
+    buf_puts(&json,
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\","
+        "\"text\":\"describe \"},{\"type\":\"image_url\","
+        "\"image_url\":{\"url\":\"data:image/png;base64,");
+    buf_puts(&json, test_inline_png_base64);
+    buf_puts(&json, "\"}},{\"type\":\"text\",\"text\":\" please\"}]}]");
+    const char *p = json.ptr;
+    chat_msgs msgs = {0};
+    TEST_ASSERT(parse_messages(&p, &msgs));
+    TEST_ASSERT(msgs.len == 1);
+    TEST_ASSERT(msgs.v[0].images.len == 1);
+    TEST_ASSERT(strstr(msgs.v[0].content, "describe ") == msgs.v[0].content);
+    TEST_ASSERT(strstr(msgs.v[0].content, " please") != NULL);
+    TEST_ASSERT(msgs.v[0].images.v[0].encoded_len >= 8);
+    TEST_ASSERT(!memcmp(msgs.v[0].images.v[0].encoded, "\x89PNG\r\n\x1a\n", 8));
+    chat_msgs_free(&msgs);
+    buf_free(&json);
+}
+
+static void test_http_image_paths_and_urls_are_rejected(void) {
+    const char *cases[] = {
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\","
+        "\"image_url\":{\"url\":\"https://example.com/a.png\"}}]}]",
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\","
+        "\"image_url\":{\"url\":\"/tmp/a.png\"}}]}]",
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *p = cases[i];
+        chat_msgs msgs = {0};
+        TEST_ASSERT(!parse_messages(&p, &msgs));
+        chat_msgs_free(&msgs);
+    }
+}
