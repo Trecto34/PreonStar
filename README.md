@@ -16,6 +16,38 @@ PreonStar is an inference engine in plain C99 that runs a 35B-parameter
 mixture-of-experts model on a $150 AMD BC-250 mini-PC (16 GB unified memory,
 Vulkan/RADV). When a model does not fit in memory, it streams experts from disk.
 
+## Why
+
+A 35B-parameter mixture-of-experts model normally wants a datacenter GPU or a
+24 GB consumer card. PreonStar runs one on a $150 AMD BC-250 with 16 GB of
+shared memory, and streams experts from disk when the weights do not fit. It is
+for people who want to run a 35B model on one cheap board and would rather read
+C than install a framework.
+
+- **$150 board, 16 GB unified memory** instead of a 24 GB GPU
+- **35B parameters, about 3B active** per token
+- **Plain C99 on Vulkan/RADV**, with no Python or framework in the hot path
+
+<details>
+<summary>Contents</summary>
+
+- [Why](#why)
+- [Speed on one BC-250](#speed-on-one-bc-250)
+- [What you get](#what-you-get)
+- [Supported runtimes](#supported-runtimes)
+- [Requirements](#requirements)
+- [Quickstart](#quickstart)
+- [Configuration](#configuration)
+- [Performance](#performance)
+- [Fitting in 16 GB](#fitting-in-16-gb)
+- [Project layout](#project-layout)
+- [Documentation](#documentation)
+- [Status](#status)
+- [Lineage and acknowledgements](#lineage-and-acknowledgements)
+- [License](#license)
+
+</details>
+
 It runs these model families:
 
 | Model | What it is |
@@ -113,26 +145,18 @@ perplexity and KL tool.
 
 ## Quickstart
 
-Debian/Ubuntu:
+On Debian/Ubuntu, install the toolchain, build and fetch a model:
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y build-essential glslang-tools libvulkan-dev
+sudo apt-get update && sudo apt-get install -y build-essential glslang-tools libvulkan-dev
+git clone https://github.com/Trecto34/PreonStar.git && cd PreonStar
+make -j"$(nproc)" && ./download_model.sh q2-imatrix
 ```
 
-Arch and Fedora equivalents are in [docs/hardware/bc250.md](docs/hardware/bc250.md#1-install-linux-and-radv).
-
-Build and fetch a model:
-
-```sh
-git clone https://github.com/Trecto34/PreonStar.git
-cd PreonStar
-
-make -j"$(nproc)"        # Vulkan, with runtime capability detection
-make vulkan-bc250        # same, plus a BC-250 device check
-
-./download_model.sh q2-imatrix    # Qwen3.6-35B-A3B, ~10 GB
-```
+`make` builds for Vulkan with runtime capability detection; `make vulkan-bc250`
+builds the same code with a BC-250 device check. Arch and Fedora equivalents are
+in [docs/hardware/bc250.md](docs/hardware/bc250.md#1-install-linux-and-radv). The
+default model is Qwen3.6-35B-A3B, about 10 GB.
 
 Downloads with a published SHA-256 (27b, the vision projectors) are checked for exact size and hash, including existing files; a mismatch stops the script and keeps the file for inspection. Other targets print a warning and are not verified. Requires `sha256sum` or `shasum`.
 
