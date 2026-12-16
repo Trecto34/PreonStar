@@ -1,24 +1,24 @@
 # Distributed inference (optional, Inkling-2-Mini only)
 
-Run one Inkling-2-Mini model over two machines: the server node keeps the first
-layers, the LM head and the sampler, a worker node runs the rest of the layers.
-Only the residual state crosses the network.
+You can run one Inkling-2-Mini model over two machines. The server node keeps
+the first layers, the LM head, and the sampler. A worker node runs the rest of
+the layers. Only the residual state crosses the network.
 
-**Status: an optional addition outside P36's release scope.** Nothing here is
-part of the single-node release gates in `QA_BEFORE_RELEASES.md`, and a build
-without `--pool-connect` runs exactly the single-node code path: the pool is
+**Status: an optional addition outside p36's release scope.** Nothing here is
+part of the single-node release gates in `QA_BEFORE_RELEASES.md`. A build
+without `--pool-connect` runs exactly the single-node code path. The pool is
 never opened, no thread or socket is created, and every hook returns at once
 when the engine has no pool. `make check` runs the CPU tests of the transport
-and the checkpoint store (`make test-distributed`). The model-backed gates below
-need two machines and are run by hand.
+and the checkpoint store (`make test-distributed`). You must run the
+model-backed gates below by hand, because they need two machines.
 
 ## Topology
 
 Inkling-2-Mini has 48 logical layers: prelude 0..5, the loop core 6..41 (12
-physical layers run three times) and postlude 42..47. The state that crosses a
+physical layers run three times), and postlude 42..47. The state that crosses a
 cut is `cur` plus up to 4 block vectors and the block count. The loop state is
-rebuilt inside the core, so a cut inside the core is refused. Legal cuts are 6
-and 42.
+rebuilt inside the core, so the pool refuses a cut inside the core. Legal cuts
+are 6 and 42.
 
 | layout | server node (`p36-server --pool-connect`) | worker node (`p36-stage --role worker`) |
 |---|---|---|
@@ -26,23 +26,23 @@ and 42.
 | single cut at 42 | layers [0,42), head | layers [42,48) |
 | ring | layers [0,6) and [42,48), head | loop core [6,42) |
 
-The ring splits the weights about evenly; the single cut at 6 puts most of the
+The ring splits the weights about evenly. The single cut at 6 puts most of the
 weights on the worker. The HTTP API, the chat templates, batching, the GPU
-sampler and vision are unchanged: the hook sits in the Inkling-2 forward, so the
-logits arrive in the same GPU tensor as on one node. Up to 8 sessions
-(`--batched-session 8`).
+sampler, and vision are unchanged. The hook sits in the Inkling-2 forward, so
+the logits arrive in the same GPU tensor as on one node. Up to 8 sessions are
+supported (`--batched-session 8`).
 
-Not combined with the pool, refused at startup: `--mtp`, `--mtp-draft`,
-`--lookup-k`, `--kv-disk-dir`, `--models-dir` (they roll sessions back or save
-engine state that also lives on the worker). Vision sessions are not replayed
-after a recovery and are dropped.
+The pool refuses these options at startup: `--mtp`, `--mtp-draft`, `--lookup-k`,
+`--kv-disk-dir`, `--models-dir`. They roll sessions back or save engine state
+that also lives on the worker. The pool does not replay vision sessions after a
+recovery, and it drops them.
 
 ## Launch
 
-Both nodes need the same GGUF file (the handshake compares a file fingerprint,
-the dimensions and the layer ranges, and refuses a mismatch). The fingerprint
-covers the file size, the whole GGUF header and tensor-info block and the last
-1 MiB of tensor data.
+Both nodes need the same GGUF file. The handshake compares a file fingerprint,
+the dimensions, and the layer ranges, and it refuses a mismatch. The
+fingerprint covers the file size, the whole GGUF header and tensor-info block,
+and the last 1 MiB of tensor data.
 
 Single cut (`WORKER_IP` is the worker's address on the link between the nodes):
 
@@ -62,12 +62,12 @@ Ring:
     ./p36-server -m MODEL.gguf ... --pool-connect WORKER_IP:12050 \
         --pool-cut 6 --pool-cut-end 42
 
-`--stage-weights` uploads only the worker's layers; `--head-local` means the
-head runs on the server node. Start the worker first. A worker serves one
-server and exits when that server goes away or the worker fails, so run it
-under a supervisor loop or a systemd unit with `Restart=always` (the
-measurements below did). A connection that fails the handshake is dropped and
-the worker keeps listening.
+`--stage-weights` uploads only the worker's layers. `--head-local` means the
+head runs on the server node. Launch the worker first. A worker serves one
+server and exits when that server goes away or the worker fails. Run it under a
+supervisor loop or a systemd unit with `Restart=always` (the measurements below
+did). A connection that fails the handshake is dropped, and the worker keeps
+listening.
 
 ### Server options
 
@@ -76,16 +76,16 @@ the worker keeps listening.
 | `--pool-connect HOST:PORT` | turn the pool on, address of the worker |
 | `--pool-cut N` | 6 (default) or 42 |
 | `--pool-cut-end N` | 42 = ring (needs `--pool-cut 6`), 48 or unset = single cut |
-| `--pool-budget-s N` | recovery budget, default 120 s; requests wait this long for a lost worker |
+| `--pool-budget-s N` | recovery budget, default 120 s. Requests wait this long for a lost worker |
 | `--pool-spare HOST:PORT` | second worker, tried after `--pool-grace-s` (default 10 s) |
 | `--pool-auth-secret-file F` | shared secret, see Security |
 | `--pool-ckpt-dir DIR` | per-stage checkpoints of the local layers, see Checkpoints |
 | `--pool-ckpt-interval N` | tokens between checkpoints of a session, default 4096 |
 | `--pool-ckpt-max-gb G` | disk budget of the checkpoint directory, default no cap |
 
-Environment: `P36_POOL_ALERT_CMD` runs on DEGRADED, RECOVERED and exit events;
-`P36_POOL_SPARE_START_CMD` runs once when the spare is first tried (an
-on-demand spare); `P36_POOL_PROF=1` and `P36_STAGE_PROF=1` print phase timers.
+Environment: `P36_POOL_ALERT_CMD` runs on DEGRADED, RECOVERED, and exit events.
+`P36_POOL_SPARE_START_CMD` runs once when the pool first tries the spare (an
+on-demand spare). `P36_POOL_PROF=1` and `P36_STAGE_PROF=1` print phase timers.
 
 ### Worker options (`p36-stage --role worker`)
 
@@ -93,66 +93,68 @@ on-demand spare); `P36_POOL_PROF=1` and `P36_STAGE_PROF=1` print phase timers.
 `--stage-weights`, `--auth-secret-file F`, `--ckpt-dir DIR`, `--ckpt-max-gb G`,
 `--ckpt-replicate-to HOST:PORT` (copy checkpoints to a warm spare),
 `--ckpt-replica-listen IP:PORT` (the spare side). `p36-stage --role
-coordinator` is a test driver that runs a split without the server and can
+coordinator` is a test driver. It runs a split without the server and can
 compare every step with the unsplit forward (`--logits`).
 
 ## Network
 
 - One TCP connection per server. Each decode step sends one boundary message
-  per direction and per cut; prefill sends one message per chunk of up to 1024
+  per direction and per cut. Prefill sends one message per chunk of up to 1024
   tokens, with two chunks in flight.
-- A boundary row is up to 5 vectors of `n_embd` FP32 values (cur plus 4 blocks).
-  The frame cap is 64 MiB; a 1024-token prefill chunk at the last layer is about
-  45 MiB. These sizes come from the code, not from a measurement.
+- A boundary row is up to 5 vectors of `n_embd` FP32 values (cur plus 4
+  blocks). The frame cap is 64 MiB. A 1024-token prefill chunk at the last
+  layer is about 45 MiB. These sizes come from the code, not from a
+  measurement.
 - The measurements below used the nodes' 2.5 GbE ports through one switch.
-  Measured on that link on 2026-12-02: 0.31-0.34 ms round trip for 8 KB,
-  0.41-0.45 ms for 18 KB (one decode row), 1.27-1.78 Gbit/s sustained with
-  several TCP streams. Decode pays the round trip on every token, so latency
+  On that link on 2026-12-02, the round trip was 0.31-0.34 ms for 8 KB and
+  0.41-0.45 ms for 18 KB (one decode row). Sustained throughput was 1.27-1.78
+  Gbit/s with several TCP streams. Decode pays the round trip on every token, so latency
   matters more than bandwidth. Slower links were not measured.
 - No encryption. Put the worker on a private network or a VPN.
 
 ## Failure and recovery
 
-When a call to the worker fails (process killed, connection lost, step deadline
-passed, worker error), the server logs `DEGRADED`, reconnects (the primary
-first, the spare after the grace period), re-syncs every live session and
-retries the call; then it logs `RECOVERED`. Clients see a pause, not an error,
-as long as the budget is not exhausted. Configuration errors (version,
-fingerprint, dimensions, ranges, secret) are not retried.
+When a call to the worker fails (process killed, connection lost, step
+deadline passed, worker error), the server logs `DEGRADED`. It reconnects (the
+primary first, the spare after the grace period), re-syncs every live session,
+and retries the call. It then logs `RECOVERED`. Clients see a pause, not an
+error, as long as the budget is not exhausted. The server does not retry
+configuration errors (version, fingerprint, dimensions, ranges, secret).
 
-Without checkpoints a re-sync is a full re-prefill of every session's history,
+Without checkpoints, a re-sync is a full re-prefill of every session's history,
 so the pause grows with the context. With `--pool-ckpt-dir` on the server and
-`--ckpt-dir` on the worker, each side writes a checkpoint of its own layer range
-every `--pool-ckpt-interval` tokens (a base, then deltas of the full-attention
-KV plus the SWA and conv state), on a background writer thread, CRC-checked,
-with an atomically replaced manifest. After a loss both sides restore the same
-position and only the tokens after it are replayed. A failed disk write is
-reported and no new checkpoint is queued while the disk refuses writes; when no
-usable checkpoint exists, recovery falls back to the full re-prefill.
+`--ckpt-dir` on the worker, each side writes a checkpoint of its own layer
+range every `--pool-ckpt-interval` tokens. A checkpoint is a base, then deltas
+of the full-attention KV plus the SWA and conv state. It is written on a
+background writer thread, CRC-checked, with an atomically replaced manifest.
+After a loss both sides restore the same position, and only the tokens after it
+are replayed. A failed disk write is reported, and no new checkpoint is queued
+while the disk refuses writes. When no usable checkpoint exists, recovery
+falls back to the full re-prefill.
 
 ## Security
 
 `--auth-secret-file` on both sides enables a mutual HMAC-SHA256
 challenge-response after the handshake. The file must be mode 600, non-empty,
-at most 256 bytes on its first line. A side with a secret never talks to a side
-without one (no downgrade). A worker that listens on 0.0.0.0 without a secret
-prints a warning.
+and at most 256 bytes on its first line. A side with a secret never talks to a
+side without one (no downgrade). A worker that listens on 0.0.0.0 without a
+secret prints a warning.
 
 ## Measured
 
 Two AMD BC-250 nodes on the link above, Inkling-2-Mini-APEX-I-NanoPlus-V2.1
 (sha256 `2090ecd1b45a44d4deb98f40fd566a20bdbddb3160606335cbe64255291823e4`),
-`P36_INK_KV_Q8=1`, greedy requests, one run per arm, 2026-12-03. The reference is
-the normal single-node `p36-server` on one of the same nodes.
+`P36_INK_KV_Q8=1`, greedy requests, one run per arm, 2026-12-03. The reference
+is the normal single-node `p36-server` on one of the same nodes.
 
 | what | result |
 |---|---|
 | text vs single node: short chat, 1,400-token prompt, follow-up turn, 700 and 2,000-token generations | identical, 7 of 7 requests |
-| text vs single node: 15,225-token prompt; two concurrent 2,000-token generations | identical, 5 of 5 |
+| text vs single node: 15,225-token prompt, two concurrent 2,000-token generations | identical, 5 of 5 |
 | 30-minute soak, worker killed 3 times | 259 of 259 answers identical, 0 errors, 51 concurrent pairs without error |
-| recovery pause, worker killed (no checkpoints) | 14.0 s (one session); 16.7 s during a 15k prefill; 26.1 s with two sessions; 25.9 / 38.8 / 29.1 s in the soak |
+| recovery pause, worker killed (no checkpoints) | 14.0 s (one session). 16.7 s during a 15k prefill. 26.1 s with two sessions. 25.9 / 38.8 / 29.1 s in the soak |
 | spare takes over (primary not restarted) | 16.6 s, text identical |
-| wrong shared secret | server refuses to start |
+| wrong shared secret | server refuses to launch |
 | decode, single cut (one 2,000-token request) | 73.3 t/s vs 83.9 t/s on one node |
 | 15k-token cold prefill, single cut / ring | 777-806 t/s / 900-911 t/s (3 offsets each) |
 | GTT, 2 sessions at 32k context | server node 4.09 GB + worker 8.66 GB, vs 12.01 GB on one node |
@@ -166,29 +168,32 @@ open item, see Known limits.
 
 ## Known limits
 
-- Inkling-2-Mini only. Other models are refused by the pool client.
+- Inkling-2-Mini only. The pool client refuses other models.
 - Two nodes. The code has a ring layout but no chain of more than two machines.
 - Measured with `P36_INK_KV_Q8=1` only. The default `Q4_1` KV uses the same
   row-size helper as the single-node payload, but the pool and the checkpoints
   were not run with it.
-- After a recovery at long context the continuation was not identical to the
+- After a recovery at long context, the continuation was not identical to the
   uninterrupted run (checkpoint drill above). Short-context recoveries were
   identical.
 - Sampling with temperature, `/v1/responses` and `/v1/messages` through the
-  pool, context above 32768, a real power loss and two failures in a row were
+  pool, context above 32768, a real power loss, and two failures in a row were
   not measured.
 
 ## Tests
 
-- `make test-distributed` (part of `make check`, no model, no GPU): boundary
-  codec round trips and every validation failure, loopback TCP transport with
-  deadlines, cancel, partial reads, peer close, oversize frames, HELLO checks,
-  SHA-256 / HMAC-SHA256 against NIST and RFC 4231 vectors, the secret file
-  rules; the checkpoint store with fault injection, `kill -9` during a write,
-  damaged files and the disk budget; replication to a spare over loopback.
-- `tests/test_inkling2_stage_split` (`P36_TEST_MODEL`, `P36_TEST_CORPUS`, a GPU):
-  split decode and chunked prefill bitwise equal to the unsplit forward at the
-  legal cuts, refusal of a cut inside the loop core.
-- `tests/test_ckpt_stage` (same variables): snapshot then restore of a layer
-  range gives bitwise identical next-token logits, base plus deltas, ring parts,
-  through the store; refusals for a wrong range and a truncated file.
+- `make test-distributed` (part of `make check`, no model, no GPU). It covers
+  boundary codec round trips and every validation failure, loopback TCP
+  transport with deadlines, cancel, partial reads, peer close, oversize frames,
+  and HELLO checks. It checks SHA-256 / HMAC-SHA256 against NIST and RFC 4231 vectors,
+  and it checks the secret file rules. It also covers the checkpoint store with
+  fault injection, `kill -9` during a write, damaged files, and the disk
+  budget. It covers replication to a spare over loopback too.
+- `tests/test_inkling2_stage_split` (`P36_TEST_MODEL`, `P36_TEST_CORPUS`, a
+  GPU). It checks split decode and chunked prefill bitwise equal to the unsplit
+  forward at the legal cuts. It also checks refusal of a cut inside the loop
+  core.
+- `tests/test_ckpt_stage` (same variables). A snapshot then restore of a layer
+  range gives bitwise identical next-token logits. This covers base plus
+  deltas and ring parts through the store. It also covers refusals for a wrong range and a
+  truncated file.

@@ -1,14 +1,17 @@
 # Models and weights
 
-This implementation works with the Qwen3.6/3.8 35B-A3B MoE family (e.g.
-Axion-1.0-35B and Sage, both finetunes of Qwen3.6-35B-A3B), dense Qwen3.8-27B (Swift-1.5 IQ3_S), and Inkling-2-Mini
-(`inkling2_loop`: NanoPlus-V2.1, MiniPlus-V2.1, MiniPlus-R2, GSQ-RCO-IQ3_S, with mmproj vision sidecars) GGUFs,
-plus native BCQ model directories for Qwen4-35B-A3B and Inkling-2-Mini ([BCQ quants](#bcq-quants)).
-See [COMPAT.md](../COMPAT.md) for the supported quantization matrix.
-It is not a general GGUF loader: arbitrary GGUF files will not have the
-tensor layout, quantization mix, metadata, or optional MTP state the engine
-expects. The 2-bit quants provided here are verified high quality — they
-behave well and call tools reliably under coding agents.
+This implementation works with the Qwen3.6/3.8 35B-A3B MoE family, for example
+Axion-1.0-35B and Sage (both finetunes of Qwen3.6-35B-A3B). It also works with
+dense Qwen3.8-27B (Swift-1.5 IQ3_S) and Inkling-2-Mini (`inkling2_loop`:
+NanoPlus-V2.1, MiniPlus-V2.1, MiniPlus-R2, GSQ-RCO-IQ3_S, with mmproj vision
+sidecars) GGUFs. Native BCQ model directories work for Qwen4-35B-A3B and
+Inkling-2-Mini ([BCQ quants](#bcq-quants)). See [COMPAT.md](../COMPAT.md) for the
+supported quantization matrix.
+
+It is not a general GGUF loader. Arbitrary GGUF files will not have the tensor
+layout, quantization mix, metadata, or optional MTP state that the engine
+expects. The 2-bit quants provided here are verified high quality. They behave
+well and call tools reliably under coding agents.
 
 Start dense Qwen3.8-27B explicitly:
 
@@ -20,10 +23,10 @@ Start dense Qwen3.8-27B explicitly:
 
 ## Vision
 
-P36 accepts the matching Qwen3-VL projector as a disk-backed sidecar. It maps
+p36 accepts the matching Qwen3-VL projector as a disk-backed sidecar. It maps
 the file without copying the model and streams one weight tensor at a time
 through a reusable Vulkan buffer. The full 0.9 GiB projector is never retained
-in RAM or VRAM, and streamed pages are released after each dispatch.
+in RAM or VRAM, and the engine releases streamed pages after each dispatch.
 
 ```sh
 ./p36 --vision gguf/Qwen3.6-35B-A3B-mmproj-F16.gguf
@@ -34,19 +37,19 @@ in RAM or VRAM, and streamed pages are released after each dispatch.
 At the interactive prompt, `/read photo.jpg` and `/read image.png` submit an
 image turn, optionally with a prompt (`/read photo.jpg Describe this image`).
 JPEG/PNG decoding is built in. Vision prompt execution currently requires
-Vulkan. `p36-agent --vision FILE` exposes `view_image` for local files;
+Vulkan. `p36-agent --vision FILE` exposes `view_image` for local files.
 `p36-server --vision FILE` accepts OpenAI image data URIs, Responses image
-blocks, and Anthropic base64 images (remote image URLs are rejected). The
-server caches at most 32 MiB of decoded image embeddings; projector weights
-stay streamed from disk. Vision sessions currently cannot be saved as agent
-sessions or disk KV checkpoints.
+blocks, and Anthropic base64 images (it rejects remote image URLs). The server
+caches at most 32 MiB of decoded image embeddings, and projector weights stay
+streamed from disk. Vision sessions currently cannot be saved as agent sessions
+or disk KV checkpoints.
 
-The 2 bit quants use a very asymmetrical quantization: only the routed MoE
-experts are quantized, up/gate at `IQ2_XXS`, down at `Q2_K`. They are the
-majority of all the model space: the other components (shared experts,
-projections, routing) are left untouched to guarantee quality. The resulting
-weight footprint is roughly 10-11 GB, which fits the BC-250 with room left
-for KV cache and OS.
+The 2 bit quants use a very asymmetrical quantization. Only the routed MoE
+experts are quantized, up/gate at `IQ2_XXS` and down at `Q2_K`. These experts
+are the majority of the model space. The engine leaves the other components
+(shared experts, projections, routing) untouched to guarantee quality. The
+resulting weight footprint is roughly 10-11 GB, which fits the BC-250 with room
+left for KV cache and OS.
 
 The higher-quality mixed model keeps that layout for layers 0..33 and uses
 `Q4_K` routed gate, up, and down tensors in layers 34..39. Its roughly 13 GB
@@ -75,20 +78,19 @@ from `https://huggingface.co/unsloth/Qwen3.8-27B-GGUF`. It stores files under
 `./p36moe.gguf` to point at the selected model for older scripts.
 
 For the reasoning-efficient Swift derivative, the practical tier for this
-16 GB BC-250 is IQ3_XXS, from
-`ukisai/Swift-Qwen3.8-27B-GGUF`:
+16 GB BC-250 is IQ3_XXS, from `ukisai/Swift-Qwen3.8-27B-GGUF`:
 
 ```sh
 ./download_model.sh swift-iq3
 ./scripts/run_swift_iq3_xxs.sh -p "Explain why the sky is blue in two sentences." --nothink
 ```
 
-`scripts/run_swift.sh` uses a 4096-token default context and binds the embedded MTP
-draft head, but defaults to one draft position because the BC-250 benchmark
-was faster without speculative verification. Set `P36_SWIFT_MTP_DRAFT=3` to
-opt into three-position MTP. IQ4_XS had a dedicated bounded-memory
-profile, but its 14.6 GiB file was removed because it was unusably slow on this
-hardware and full residency triggered the host OOM killer.
+`scripts/run_swift.sh` uses a 4096-token default context and binds the embedded
+MTP draft head. It defaults to one draft position because the BC-250 benchmark
+was faster without speculative verification. Set `P36_SWIFT_MTP_DRAFT=3` to opt
+into three-position MTP. IQ4_XS had a dedicated bounded-memory profile, but its
+14.6 GiB file was removed. It was unusably slow on this hardware, and full
+residency triggered the host OOM killer.
 
 ```sh
 ./scripts/run_swift_iq3_xxs.sh -p "Explain why the sky is blue." --nothink
@@ -97,11 +99,11 @@ hardware and full residency triggered the host OOM killer.
 ## BCQ quants
 
 BCQ (BC-250-native Quantization) is this project's own mixed-codec weight
-format: a directory (`bcq.json` plus safetensors payloads) in the XCOAL layout,
-not a GGUF. `p36` loads it natively with dedicated Vulkan shaders; UIs that only
-accept `.gguf` can use a pointer file (see [llama-compat.md](llama-compat.md#bcq-models)).
-The quantizer and its receipts are in
-[bcq-quant](https://github.com/Trecto34/bcq-quant).
+format. It is a directory (`bcq.json` plus safetensors payloads) in the XCOAL
+layout, not a GGUF. `p36` loads it natively with dedicated Vulkan shaders. UIs
+that only accept `.gguf` can use a pointer file (see
+[llama-compat.md](llama-compat.md#bcq-models)). The quantizer and its receipts
+are in [bcq-quant](https://github.com/Trecto34/bcq-quant).
 
 | BCQ quant | Base model | GPU-resident |
 |---|---|---:|
@@ -113,29 +115,32 @@ The quantizer and its receipts are in
 | [Inkling-2-Mini-BCQ](https://huggingface.co/Trecto/Inkling-2-Mini-BCQ) (v1.0) | Inkling-2-Mini + Adaptive-Harmonic sidecar | 11.63 GiB |
 
 The Qwen4 packs also need the 10.13 GiB q4 PLE n-gram table (`ple_ngram.bin`,
-mmap'd from disk) and optionally the MTP draft head; the Inkling-2 pack bundles
+mmap'd from disk) and optionally the MTP draft head. The Inkling-2 pack bundles
 the Adaptive-Harmonic Orbit-2 sidecar. Each model card states the minimum
-PreonStar commit: the bucketed-head v3.0 packs need `4882b3d` (tag `bcq-v3.0`)
+PreonStar commit. The bucketed-head v3.0 packs need `4882b3d` (tag `bcq-v3.0`),
 and the Inkling-2 pack needs `022569d`. Download one with
 `hf download <repo> --local-dir <dir>` and pass the directory to `-m`.
 
 ## Inkling-2-Mini (`inkling2_loop`)
 
-Inkling-2-Mini is Thinking Machines' looped MoE architecture (24 physical layers
-executed as 48 logical layers, 40 sliding-window attention layers with a
-1024-token window, 8 full-attention layers, 1M trained context). PreonStar runs
-both APEX-I and upstream `llama.cpp` PR #32695 loop-controller tensor layouts
-through dedicated Vulkan shaders (`vulkan/inkling2_*.comp`).
+Inkling-2-Mini is Thinking Machines' looped MoE architecture. It has 24
+physical layers executed as 48 logical layers, 40 sliding-window attention
+layers with a 1024-token window, 8 full-attention layers, and 1M trained
+context. PreonStar
+runs both APEX-I and upstream `llama.cpp` PR #32695 loop-controller tensor
+layouts through dedicated Vulkan shaders (`vulkan/inkling2_*.comp`).
 
 Tested quants on the 16 GB BC-250:
 
 - **APEX-I NanoPlus-V2.1** (`10.23 GiB`) and **MiniPlus-V2.1** (`12.09 GiB`):
   custom mixed quants with `Q4_K`/`IQ3_XXS` gate-up and `IQ4_NL` down experts.
-- **MiniPlus-R2** ([Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF](https://huggingface.co/Trecto/Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF),
+- **MiniPlus-R2**
+  ([Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF](https://huggingface.co/Trecto/Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF),
   `12.39 GiB`): `Q6_K` attention output / `lm_head`, `Q4_K`/`IQ3_XXS` gate-up,
-  `IQ4_NL` down. With the default affine `Q4_1` KV cache (`10 KiB/tok`
-  full-attention + `50 MiB` SWA), `MiniPlus-R2` fits **`~128K` safe / `~160K`
-  hard** context on a 16 GB BC-250 (up from `~40K` safe / `~48K` hard in `F16`).
+  `IQ4_NL` down. The default affine `Q4_1` KV cache uses `10 KiB/tok` for full
+  attention plus `50 MiB` SWA. With it, `MiniPlus-R2` fits **`~128K` safe /
+  `~160K` hard** context on a 16 GB BC-250 (up from `~40K` safe / `~48K` hard in
+  `F16`).
 - **GSQ-RCO-IQ3_S**: supported via dedicated `IQ1_S` gate-up, `Q2_0` down, and
   8-token `BF16` prefill kernels (`matmul_bf16_t8`).
 
@@ -153,8 +158,8 @@ make vulkan-bc250     # Vulkan build that requires a BC-250 at runtime
 ```
 
 The normal and CPU-only builds are self-contained. They do not require a
-llama.cpp checkout or GGML libraries; those are used only by explicit optional
-reference targets under `make test-llama` and `make test-vectors-local`.
+llama.cpp checkout or GGML libraries. Only explicit optional reference targets
+under `make test-llama` and `make test-vectors-local` use those.
 
 The vendored JPEG/PNG decoder in `third_party/iris` is Copyright (c) 2026
 Salvatore Sanfilippo and distributed under its included MIT license.
@@ -164,15 +169,15 @@ the default model path used by all runtime binaries. Pass `-m` to select another
 supported GGUF from `./gguf/`. Run `./p36 --help` and
 `./p36-server --help` for the full flag list.
 
-If you want to regenerate GGUF files, quantize community fine-tunes / abliterated models
-(via `--strip-nextn`), or collect a new imatrix, see
-[gguf-tools/README.md](../gguf-tools/README.md). Those tools are meant for offline
+If you want to regenerate GGUF files, quantize community fine-tunes or
+abliterated models (via `--strip-nextn`), or collect a new imatrix, see
+[gguf-tools/README.md](../gguf-tools/README.md). Those tools support offline
 Qwen3.6 model-building work. The native quantizer accepts Q8, F16, or BF16
-inputs; imatrix collection still uses the optional llama.cpp tooling.
+inputs, and imatrix collection still uses the optional llama.cpp tooling.
 
 `./download_model.sh mtp` fetches the optional speculative decoding support
-GGUF for Qwen 3.6 MoE. It can be used with the `q2-imatrix` and
-`q2-q4-imatrix` main models, but must be enabled explicitly with `--mtp`. The
-current MTP/speculative decoding path is still experimental: it is
-correctness-gated and currently provides at most a slight speedup, not a
+GGUF for Qwen 3.6 MoE. You can use it with the `q2-imatrix` and
+`q2-q4-imatrix` main models, but you must enable it explicitly with `--mtp`.
+The current MTP/speculative decoding path is still experimental. It is
+correctness-gated and currently gives at most a slight speedup, not a
 meaningful generation-speed win.

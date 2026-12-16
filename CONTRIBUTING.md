@@ -4,12 +4,12 @@ Thank you for contributing to PreonStar (`p36`). PreonStar is a focused,
 high-performance C99 and Vulkan LLM inference engine tuned on the AMD BC-250
 (and runnable on generic Vulkan 1.1+ devices).
 
-Every change should be tested against the failure modes it can realistically
-affect. The project maintains two regression tracks: **correctness** and
-**speed**. Do not send changes affecting inference, Vulkan kernels, prompt
-rendering, KV cache, or the server API without verifying that outputs remain
-correct. Speed regressions are acceptable only when fixing a correctness bug
-and the tradeoff is called out explicitly.
+Test every change against the failure modes it can realistically affect. The
+project maintains two regression tracks: **correctness** and **speed**. Do not
+send changes that affect inference, Vulkan kernels, prompt rendering, KV cache,
+or the server API without checking that outputs remain correct. A speed
+regression is acceptable only when it addresses a correctness bug, and the
+tradeoff is called out explicitly.
 
 ## Table of Contents
 
@@ -51,9 +51,9 @@ and the tradeoff is called out explicitly.
   and [`docs/README.md`](docs/README.md) to see how the engine and docs fit
   together.
 - **Large changes or format bumps?** Open an issue or discussion first if your
-  change alters on-disk formats (KVC snapshots, BCQ manifests), public HTTP
+  change touches on-disk formats (KVC snapshots, BCQ manifests), public HTTP
   endpoints, or adds a new model architecture.
-- **Found a security problem?** Do not open a public issue; report it privately
+- **Found a security problem?** Do not open a public issue. Report it privately
   as described in [`SECURITY.md`](SECURITY.md).
 - **Contributing code?** You agree it ships under the project's MIT license
   ([`LICENSE`](LICENSE)). See [Licensing](#licensing) for the details.
@@ -66,13 +66,13 @@ and the tradeoff is called out explicitly.
 
 - **C toolchain:** GCC or Clang (`build-essential`), GNU `make`.
 - **Vulkan headers and loader:** `libvulkan-dev` and a working Vulkan 1.1+
-  driver (Mesa/RADV on AMD Linux; see
-  [`docs/hardware/bc250.md`](docs/hardware/bc250.md) for the BC-250 setup).
+  driver (Mesa/RADV on AMD Linux, with BC-250 setup in
+  [`docs/hardware/bc250.md`](docs/hardware/bc250.md)).
 - **Shader compiler:** `glslangValidator` **16.5.0 or newer** on `PATH` (called
   by the repository's `./glslc` wrapper).
   > Note: Ubuntu 24.04's packaged `glslang 15.1.0` rejects
   > `GL_EXT_integer_dot_product` under `--target-env vulkan1.1`. CI installs
-  > `glslang 16.5.0`; see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+  > `glslang 16.5.0`. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
   > for the exact install snippet.
 
 ### Repository Layout
@@ -89,14 +89,14 @@ ordered `.inc` slices from `src/`:
 | `p36_cli.c`, `p36_help.c` | CLI runner, linenoise REPL, interactive transcript handling, `--help` output |
 | `p36_agent.c`, `src/agent/*.inc` | Native coding agent, tool execution, session budgets |
 | `p36_bench.c`, `p36_eval.c`, `src/eval/*.inc` | Throughput benchmark (`p36-bench`) and evaluation harness (`p36-eval`) |
-| `p36_stage.c`, `p36_rpc.c`, `p36_remote.c` | Distributed-inference node (`p36-stage`); see [`docs/distributed-inference.md`](docs/distributed-inference.md) |
+| `p36_stage.c`, `p36_rpc.c`, `p36_remote.c` | Distributed-inference node (`p36-stage`). See [`docs/distributed-inference.md`](docs/distributed-inference.md) |
 | `tests/` | C test runner (`tests/p36_test.c`), committed reference vectors (`tests/test-vectors/`), regression guides |
 | `docs/` | User, hardware, API, architecture, testing, and benchmark documentation |
 
 ### Building
 
-The default `make` target builds the generic Vulkan binary, which still selects
-the BC-250 fast path automatically when it detects that device; the
+The default `make` target builds the generic Vulkan binary. It still selects
+the BC-250 fast path automatically when it detects that device. The
 `vulkan-bc250` target asserts the device at startup. Build both when you touch
 the backend.
 
@@ -111,37 +111,37 @@ make release-build-check    # generic/BC-250 Vulkan + CPU builds with -Werror
 
 ### Working on Vulkan Shaders
 
-When adding or modifying a compute kernel under `vulkan/`:
+When you add or edit a compute kernel under `vulkan/`:
 
-1. **Write/edit the GLSL source** in `vulkan/<name>.comp` (explicit
-   `local_size_x`, exact subgroup-size requirements documented in the header
-   comment, and any compile-time `-D...` variants).
-2. **Register it in `Makefile`**: add `vulkan/<name>.spv` to the SPIR-V list
+1. **Write or edit the GLSL source** in `vulkan/<name>.comp`. Declare an
+   explicit `local_size_x`, document the exact subgroup-size requirements in
+   the header comment, and add any compile-time `-D...` variants.
+2. **Register it in `Makefile`.** Add `vulkan/<name>.spv` to the SPIR-V list
    and add the `$(GLSLC)` build rule. Never commit compiled `.spv` files.
-3. **Wire the pipeline in `src/vulkan/`**: declare `p36_vk_kernel`, initialize
-   it with `P36_VK_KERNEL("vulkan/<name>.spv", n_bindings, push_bytes, write_mask)`,
-   and verify that **`write_mask` accurately marks every written binding** so
-   the automatic hazard/barrier tracker inserts exact RAW/WAW/WAR barriers.
-4. **Verify numerically and profile**:
-   - Run `./p36_test --vulkan-kernels` and `./p36_test --gpu-cpu-parity` (or
-     end-to-end coherence/KL checks for BCQ/Inkling-2 kernels).
-   - Inspect per-kernel GPU timings and barrier counts with
-     `P36_VK_PROF=1 P36_VK_PROF_KERNEL=1`.
+3. **Wire the pipeline in `src/vulkan/`.** Declare `p36_vk_kernel` and
+   initialize it with
+   `P36_VK_KERNEL("vulkan/<name>.spv", n_bindings, push_bytes, write_mask)`.
+   Check that **`write_mask` accurately marks every written binding**, so the
+   automatic hazard/barrier tracker inserts exact RAW/WAW/WAR barriers.
+4. **Run the numeric checks and profile.** Run `./p36_test --vulkan-kernels` and
+   `./p36_test --gpu-cpu-parity`, or end-to-end coherence/KL tests for
+   BCQ/Inkling-2 kernels. Inspect per-kernel GPU timings and barrier counts
+   with `P36_VK_PROF=1 P36_VK_PROF_KERNEL=1`.
 
 ### Code Style and Design Rules
 
-- **C99 only (`-std=c99 -Wall -Wextra`).** Do not introduce C++. Keep builds
-  warning-free (`make release-build-check` builds with `-Werror`).
+- **Use C99 only (`-std=c99 -Wall -Wextra`).** Do not introduce C++. Keep
+  builds warning-free (`make release-build-check` builds with `-Werror`).
 - **Keep the production path whole-model Vulkan.** Model loading stays
-  `mmap`-backed; do not eagerly copy full GGUFs into RAM. The CPU backend is a
+  `mmap`-backed. Do not eagerly copy full GGUFs into RAM. The CPU backend is a
   reference/debug path, not the production performance target.
 - **Keep APIs narrow.** CLI and server code should not depend on tensor or
   Vulkan internals.
 - **Avoid permanent semantic flags.** Diagnostic environment switches (like
-  `P36_VK_PROF`) are welcome; avoid leaving multiple competing production math
+  `P36_VK_PROF`) are welcome. Avoid leaving multiple competing production math
   paths behind user-facing flags.
 - **Runtime safety on UMA systems:** Do not run multiple large-model processes
-  concurrently (the instance lock is intentional), and avoid huge CPU-only
+  concurrently (the instance lock is intentional). Avoid huge CPU-only
   inference runs on Linux.
 
 ---
@@ -158,13 +158,13 @@ make -j"$(nproc)"
 make check
 ```
 
-Make sure `make check` passes locally before opening a PR.
+Make sure `make check` passes locally before you open a PR.
 
 ### Correctness Regression Tests
 
 The C test runner is `p36_test`. Running it without arguments is equivalent to
 `--all` and includes model-backed groups. The default `make test` target runs
-the model-independent evaluator and agent tests plus selected P36 unit, cache,
+the model-independent evaluator and agent tests, plus selected p36 unit, cache,
 protocol, fixture, and server groups:
 
 ```sh
@@ -188,10 +188,10 @@ What they cover:
 
 - `--server`: request parsing, Qwen chat rendering, streaming, native tool-call
   parsing, thinking controls, disk-KV cache bookkeeping, and other server-side
-  logic. Best quick check for API and prompt-rendering changes.
-- `--logprob-vectors`: compares local token bytes and top-logprob slices against
-  the llama.cpp reference fixtures in `tests/test-vectors/`. Catches tokenizer,
-  template, attention, and logits regressions.
+  logic. It is the best quick check for API and prompt-rendering changes.
+- `--logprob-vectors`: compares local token bytes and top-logprob slices
+  against the llama.cpp reference fixtures in `tests/test-vectors/`. It catches
+  tokenizer, template, attention, and logits regressions.
 - `--long-context`: runs the long-context security continuation regression from
   `tests/long_context_security_prompt.txt` unless `P36_TEST_LONG_PROMPT` is set.
 - `--tool-call-quality`: exercises actual model behavior for tool-call emission
@@ -199,8 +199,8 @@ What they cover:
 - `--qwen-tool-call-quality`: exercises native Qwen tool-call emission through
   the OpenAI-compatible request path.
 - `--vulkan-kernels`: isolated Vulkan kernel numeric checks.
-- `--gpu-cpu-parity`: compares live CPU and Vulkan logits on the same
-  generated suffix with P36 top-1 and top-k overlap gates.
+- `--gpu-cpu-parity`: compares live CPU and Vulkan logits on the same generated
+  suffix, with p36 top-1 and top-k overlap gates.
 
 The runner defaults to the model path compiled into `p36.h`. Override paths and
 fixtures when needed:
@@ -215,10 +215,10 @@ P36_TEST_VECTOR_CASE=short ./p36_test --gpu-cpu-parity
 ### Reference Vector Refresh
 
 `tests/test-vectors/qwen3.6-35b-a3b` contains committed short and long-context
-continuation vectors captured from llama.cpp with the Qwen3.6 Q8_0 reference
-GGUF, using greedy decoding, thinking disabled, and `top_logprobs=20`.
+continuation vectors. They were captured from llama.cpp with the Qwen3.6 Q8_0
+reference GGUF, using greedy decoding, thinking disabled, and `top_logprobs=20`.
 Checkpoint-scoped directories keep fixtures from different model revisions
-separate; comparing by token bytes catches tokenizer/template/attention
+separate. Comparing by token bytes catches tokenizer/template/attention
 regressions before they become long generation failures. They are the default
 offline reference, so building and testing PreonStar does not require llama.cpp
 or GGML libraries.
@@ -248,8 +248,8 @@ make test-llama-long LLAMA_BUILD_DIR=llama.cpp/build
 Only `make test-vectors-refresh` updates the tracked reference corpus. Review
 its JSON, manifest, and compact vector diff together.
 
-Hosted official-model comparisons use OpenRouter and the native P36 scorer;
-see `gguf-tools/quality-testing/README.md`. The API key and private response
+Hosted official-model comparisons use OpenRouter and the native p36 scorer.
+See `gguf-tools/quality-testing/README.md`. The API key and private response
 captures stay outside version control.
 
 ### Release QA
@@ -271,31 +271,31 @@ make release-build-check     # generic/BC-250 Vulkan and CPU builds with -Werror
 ```
 
 `make test-release` runs the model, Vulkan, reference-vector, streaming,
-benchmark-gate and build gates. The session-batch, server-batching and
-session-batch benchmark targets above are run separately.
-The manual hardware, server, agent, long-context, power, and sign-off checklist
-is in [`QA_BEFORE_RELEASES.md`](QA_BEFORE_RELEASES.md). Distributed inference
+benchmark-gate, and build gates. Run the session-batch, server-batching, and
+session-batch benchmark targets above separately. The manual hardware, server,
+agent, long-context, power, and sign-off checklist is in
+[`QA_BEFORE_RELEASES.md`](QA_BEFORE_RELEASES.md). Distributed inference
 ([`docs/distributed-inference.md`](docs/distributed-inference.md)) is not a
 release feature yet: its multi-board runs are not part of release QA. A change
 to it must leave single-board output and speed unchanged, and `make check` runs
 its CPU tests (`test-distributed`).
 
-`p36-eval --suite hard-smoke` selects 12 harder cases; `--suite hard` selects
+`p36-eval --suite hard-smoke` selects 12 harder cases. `--suite hard` selects
 all 50. The original 92 cases remain the default `core` suite. Use
 `--list-cases`, `--validate-cases`, and `--source`, `--domain`, or `--case-id`
-to inspect or filter cases; `--retry-incomplete` retries answers that hit
-their output limit. [`EVAL_DATA.md`](EVAL_DATA.md) records sources and
-licenses. Server requests may set `ignore_eos: true` with an explicit
-`temperature: 0` for fixed-length greedy generation.
+to inspect or filter cases. `--retry-incomplete` retries answers that hit their
+output limit. [`EVAL_DATA.md`](EVAL_DATA.md) records sources and licenses.
+Server requests may set `ignore_eos: true` with an explicit `temperature: 0`
+for greedy generation of an exact length.
 
 See [`tests/REGRESSIONS.md`](tests/REGRESSIONS.md) for serial model and client
 checks.
 
 ### Speed Regression Tests
 
-Use `p36-bench` for throughput regressions. It reports instantaneous prefill and
-generation speed at context frontiers, not one whole-run average. Prefill is
-incremental: each row measures only the newly processed suffix since the
+Use `p36-bench` for throughput regressions. It reports instantaneous prefill
+and generation speed at context frontiers, not one whole-run average. Prefill
+is incremental. Each row measures only the newly processed suffix since the
 previous frontier.
 
 Short smoke benchmark:
@@ -322,21 +322,22 @@ Before/after backend benchmark:
   --csv /tmp/p36-speed.csv
 ```
 
-For BCQ or Inkling-2 changes, also benchmark the affected model directory (e.g.,
-`-m /path/to/inkling2-mini-bcq-v1` with default `stock_t3` and
+For BCQ or Inkling-2 changes, also benchmark the affected model directory
+(e.g. `-m /path/to/inkling2-mini-bcq-v1` with default `stock_t3` and
 `--harmonic-mode fixed_t6` when touching Harmonic depth scaling).
 
 Use the same machine, backend, model file, context sweep, power/thermal state,
-and background load when comparing two commits. For Vulkan work, run at least
+and background load when you compare two commits. For Vulkan work, run at least
 one before/after CSV and compare both `prefill_tps` and `gen_tps`. Generation is
-greedy and skips EOS so each frontier gets the same number of generated tokens.
+greedy and skips EOS, so each frontier gets the same number of generated
+tokens.
 
 ---
 
 ## Documentation Guide
 
-Update documentation in the **same PR** as the code change so docs never drift
-from the binary.
+Update documentation in the **same PR** as the code change, so docs never
+drift from the binary.
 
 ### Where to Update Docs
 
@@ -349,17 +350,18 @@ from the binary.
 | Engine internals, scheduling, or memory layout | [`docs/architecture.md`](docs/architecture.md) and inline comments next to the code |
 | Test targets, fixtures, or CI gates | [`docs/testing.md`](docs/testing.md) and this file (`CONTRIBUTING.md`) |
 | Performance experiments (kept or rejected) | [`docs/benchmarks.md`](docs/benchmarks.md), [`research/karpathy/CAMPAIGN.md`](research/karpathy/CAMPAIGN.md), and [`research/karpathy/AlreadyTried.md`](research/karpathy/AlreadyTried.md) |
-| User-visible features, fixes, or breaking format changes | [`changelog.md`](changelog.md) (and [`BUG_TRACKER.md`](BUG_TRACKER.md) if closing a tracked issue) |
+| User-visible features, resolved issues, or breaking format changes | [`changelog.md`](changelog.md) (and [`BUG_TRACKER.md`](BUG_TRACKER.md) if closing a tracked issue) |
 
 ### Code Comments and Evidence
 
 - **Prefer concise comments beside the implementation** over separate design
   docs. Explain *why* a tensor shape, XCOAL `LPR`, barrier boundary, cache
-  lifetime, or memory choice exists — not what the syntax already says.
-- **Keep shader headers accurate:** every `vulkan/*.comp` should state its
+  lifetime, or memory choice exists. Do not restate what the syntax already
+  says.
+- **Keep shader headers accurate.** Every `vulkan/*.comp` should state its
   dispatch grid, `local_size_x`, required subgroup size, and compile-time
   defines at the top of the file.
-- **Make numbers reproducible:** whenever you add benchmark or quality numbers
+- **Make numbers reproducible.** Whenever you add benchmark or quality numbers
   to docs, include the exact command, hardware/driver, model/quant, and context
   length.
 
@@ -374,13 +376,13 @@ from the binary.
    git checkout main && git pull --ff-only
    git checkout -b feat/short-descriptive-name   # or fix/..., perf/..., docs/...
    ```
-2. Keep commits focused and atomic (one logical change per commit, with its
-   corresponding tests and documentation updates in the same commit or PR).
-3. Write clear commit messages: a concise imperative subject line
+2. Keep commits focused and atomic. Use one logical change per commit, with
+   its tests and documentation updates in the same commit or PR.
+3. Write clear commit messages. Use a concise imperative subject line
    (`area: what changed`, e.g. `vulkan: add direct-F32 q6r decode kernel`),
-   followed by a brief body explaining *why* and summarizing verification.
-4. **Never commit generated or local artifacts:** check `git status` before
-   pushing and keep compiled binaries (`p36*`, `*.o`, `vulkan/*.spv`), `logs/`,
+   followed by a brief body that explains *why* and summarizes verification.
+4. **Never commit generated or local artifacts.** Check `git status` before
+   you push. Keep compiled binaries (`p36*`, `*.o`, `vulkan/*.spv`), `logs/`,
    `tests/test-vectors/local/`, model weights, traces, and API keys out of Git.
 
 ### Pre-PR Checklist
@@ -390,7 +392,7 @@ from the binary.
 - [ ] Relevant correctness tests (`p36_test` groups for the area touched) pass.
 - [ ] For Vulkan/inference changes: before/after `p36-bench` results (`prefill_tps` and `gen_tps`) recorded on identical hardware/model/context.
 - [ ] Documentation (`docs/`, `p36_help.c`, `changelog.md`, etc.) updated for any user-visible or architectural change.
-- [ ] AI-assisted work disclosed: the PR says which parts were AI-written, and you have reviewed, built and tested them yourself.
+- [ ] AI-assisted work disclosed: the PR says which parts were AI-written, and you reviewed, built, and tested them yourself.
 - [ ] Diff reviewed for stray debug prints, unrelated edits, or untracked artifacts.
 
 ### Pull Request Template
@@ -429,7 +431,7 @@ Include the following details in your PR description:
   existing issues first.
 - **Security problems:** report privately, see [`SECURITY.md`](SECURITY.md).
 - **Questions and design discussions:** open an issue with the context and what
-  you have tried. Expected behaviour is in
+  you tried. Expected behavior is in
   [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 - For generation or model bugs, include the model/quant, backend, context size,
   command line, and whether disk KV cache was enabled (see below).
@@ -447,18 +449,18 @@ disk KV cache was enabled.
 
 ### GPU device loss
 
-A GPU hang — most often the kernel watchdog firing on a dispatch that ran too
-long — destroys the Vulkan context; every subsequent call against that device
+A GPU hang (most often the kernel watchdog firing on a dispatch that ran too
+long) destroys the Vulkan context. Every subsequent call against that device
 fails. The backend latches this the first time a submit-path call reports
-`VK_ERROR_DEVICE_LOST`, prints one diagnostic, refuses further GPU work, and
+`VK_ERROR_DEVICE_LOST`. It prints one diagnostic, refuses further GPU work, and
 fails the forward pass rather than returning uncomputed results. The latch is
-one-way: dispatches in flight when the context died produced nothing, so there
-is no safe way to resume — restart the process.
+one-way. Dispatches in flight when the context died produced nothing, so there
+is no safe way to resume. Restart the process.
 
-If it reproduces, lower `--prefill-chunk`; a chunk large enough to push one
+If it reproduces, lower `--prefill-chunk`. A chunk large enough to push one
 dispatch past the watchdog is the usual cause. On Linux with amdgpu, check
 `journalctl -k` for a ring timeout. `P36_VK_FAULT_INJECT_LOST=<n>` forces the
-n-th submit to report device loss, so the unwind path can be exercised without
+n-th submit to report device loss, so you can exercise the unwind path without
 a real hang (diagnostic only).
 
 ---
@@ -466,9 +468,9 @@ a real hang (diagnostic only).
 ## Disk KV Cache File Format
 
 The practical disk-KV-cache guide (what it does, cache-key scheme, tuning
-knobs) is in the [Disk KV Cache](docs/configuration.md#disk-kv-cache) section of
-the configuration guide. This is the exact on-disk byte layout, for anyone
-changing the format itself.
+knobs) is in the [Disk KV Cache](docs/configuration.md#disk-kv-cache) section
+of the configuration guide. This section gives the exact on-disk byte layout,
+for anyone who changes the format itself.
 
 A cache file is:
 
@@ -480,7 +482,7 @@ P36 session payload, payload_bytes from the KVC header
 optional tool-id map section
 ```
 
-The fixed header is little-endian:
+The header is little-endian:
 
 ```text
 0   u8[3]  magic = "KVC"
@@ -499,17 +501,17 @@ The fixed header is little-endian:
 ```
 
 The rendered text is the tokenizer-decoded text for the cached token prefix.
-It is both the human-inspectable prefix and the lookup identity: its SHA1 is
-the filename, and a file is reusable only when those bytes are a prefix of
-the incoming rendered prompt. After load, the exact checkpoint tokens from
-the P36 payload remain authoritative, and only the incoming text suffix after
-the cached bytes is tokenized.
+It is both the human-inspectable prefix and the lookup identity. Its SHA1 is
+the filename, and a file is reusable only when those bytes are a prefix of the
+incoming rendered prompt. After load, the exact checkpoint tokens from the p36
+payload remain authoritative. Only the incoming text suffix after the cached
+bytes is tokenized.
 
 The optional tool-id map is present only when header extension bit 0 is set.
 It stores unguessable API tool call IDs back to the exact `<tool_call>` block
-the model sampled, for tool calls whose block is present in the rendered
-cached text, so a restarted server can still render later client history
-byte-for-byte even if the client reorders JSON arguments:
+the model sampled. This applies to tool calls whose block is present in the
+rendered cached text. A restarted server can thus still render later client
+history byte-for-byte, even if the client reorders JSON arguments:
 
 ```text
 0   u8[3]  magic = "KTM"
@@ -523,14 +525,14 @@ For each entry:
 ... bytes  exact sampled <tool_call> block
 ```
 
-This section is auxiliary replay memory, not model state. A cache hit
-restores the session payload first, then loads the map if present. Before
-rendering a request, the server can also scan cache files for the tool IDs
-present in the client history and load just those mappings, so exact replay
-can survive server restarts even when the matching KV snapshot isn't the one
-ultimately used for the rendered-prefix hit.
+This section is auxiliary replay memory, not model state. A cache hit restores
+the session payload first, then loads the map if present. Before rendering a
+request, the server can also scan cache files for the tool IDs in the client
+history and load just those mappings. Exact replay can thus survive server
+restarts even when the matching KV snapshot is not the one ultimately used for
+the rendered-prefix hit.
 
-The P36 session payload starts with fourteen little-endian `u32` fields for
+The p36 session payload starts with fourteen little-endian `u32` fields for
 version 2, or sixteen fields for typed-KV version 3:
 
 ```text
@@ -561,24 +563,24 @@ Then it stores:
 - For each recurrent layer: its `float32` convolution history and recurrent
   state tensors.
 
-Version 1 is a legacy token-only input, rebuilt by prefilling the saved token
-sequence on load; current writes use version 2 or 3 and persist the complete
-Qwen full-attention and recurrent state. Logits are raw IEEE-754 `float32`
-values saved immediately after the checkpoint tokens, so a loaded snapshot
-can sample or continue from the exact next-token distribution without one
-extra decode step. MTP draft logits/state are not persisted; after loading a
-disk checkpoint the draft state is invalidated and rebuilt by normal
-generation. The tensor payload is p36-specific KV/session state, not a
-generic inference graph dump, and is expected to be portable only across
-compatible `p36.c` builds for this model layout.
+Version 1 is a legacy token-only input. The loader rebuilds it by prefilling
+the saved token sequence. Current writes use version 2 or 3 and persist the
+complete Qwen full-attention and recurrent state. Logits are raw IEEE-754
+`float32` values saved immediately after the checkpoint tokens. A loaded
+snapshot can thus sample or continue from the exact next-token distribution
+without one extra decode step. MTP draft logits/state are not persisted. After
+loading a disk checkpoint the draft state is invalidated and rebuilt by normal
+generation. The tensor payload is p36-specific KV/session state, not a generic
+inference graph dump. It is expected to be portable only across compatible
+`p36.c` builds for this model layout.
 
 ---
 
 ## Licensing
 
 PreonStar is released under the MIT license (see [`LICENSE`](LICENSE)). By
-submitting a pull request you agree that your contribution is licensed under the
-same terms and that you have the right to submit it.
+submitting a pull request you agree that your contribution is licensed under
+the same terms and that you have the right to submit it.
 
 If your change includes code or data from another project, keep its copyright
 notice and license, and mention it in the pull request.
