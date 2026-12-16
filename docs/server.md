@@ -306,8 +306,8 @@ machinery inherited from `ds4`. A sampled call and its next-turn API rendering
 must stay byte-identical to avoid silent KV drift.
 
 The first line of defense is exact replay. Every tool call gets an unguessable
-API tool ID, and the server remembers `tool id -> exact sampled <tool_call>
-block` in a bounded in-memory map backed by radix trees. When the client later
+API tool ID, and the server remembers `tool id -> exact sampled <tool_call> block` in a
+bounded in-memory map backed by radix trees. When the client later
 sends that tool ID back, the prompt renderer uses the exact bytes the model
 sampled, not a freshly formatted approximation. This map can also be saved
 inside KV cache files, so exact replay survives server restarts for cached

@@ -153,8 +153,8 @@ git clone https://github.com/Trecto34/PreonStar.git && cd PreonStar
 make -j"$(nproc)" && ./download_model.sh q2-imatrix
 ```
 
-`make` builds for Vulkan with runtime capability detection. `make
-vulkan-bc250` builds the same code with a BC-250 device check. Arch and Fedora
+`make` builds for Vulkan with runtime capability detection.
+`make vulkan-bc250` builds the same code with a BC-250 device check. Arch and Fedora
 equivalents are in
 [docs/hardware/bc250.md](docs/hardware/bc250.md#1-install-linux-and-radv). The
 default model is Qwen3.6-35B-A3B, about 10 GB.
@@ -284,8 +284,8 @@ Routed experts average ~2.7 bpw, with u8 group scales and an f16 row
 super-scale since v2.0. Weights are stored in a directory (`bcq.json` manifest
 + `safetensors` payloads) in the wave-coalesced XCOAL layout. Next to it are a
 CPU-`mmap`'d 10.13 GiB Q4 per-layer n-gram embedding (PLE) table and an optional
-MTP speculative draft head. GPU residency is `11.80 GiB` without MTP, `~12.05
-GiB` with MTP, plus `586 MiB` for `mmproj-Qwen4-35B-A3B-Q8_0.gguf` vision.
+MTP speculative draft head. GPU residency is `11.80 GiB` without MTP and
+`~12.05 GiB` with MTP, plus `586 MiB` for `mmproj-Qwen4-35B-A3B-Q8_0.gguf` vision.
 
 Since v3.0 the output head is **frequency-bucketed**. The 72,700 vocab rows
 that carry 99.5 % of the probability mass on English/code (eval6) and on a
@@ -399,9 +399,9 @@ also passed verbatim needle retrieval at 19k tokens (`7391842`) and the earlier
 
 The engine hard cap is **`1,048,576` (1M) tokens** (`P36_CONTEXT_MAX` in
 `p36.h`). It matches Qwen4-35B-A3B and Inkling-2-Mini's native context. Qwen3.6
-native context is `262,144`. The figures below come from one BC-250 (`~15.3
-GiB` UMA / `~14.7–14.8 GiB` practical OOM ceiling, `chunk=1024`, default KV
-types). Add `+234 MiB` extra scratch if you use `chunk=2048` on Inkling:
+native context is `262,144`. The figures below come from one BC-250
+(`~15.3 GiB` UMA / `~14.7–14.8 GiB` practical OOM ceiling, `chunk=1024`,
+default KV types). Add `+234 MiB` extra scratch if you use `chunk=2048` on Inkling:
 
 | Model | GPU Weights | 1-slot safe max | 1-slot hard ceiling | Notes / 4-slot safe max |
 |---|---:|---:|---:|---|
@@ -465,13 +465,14 @@ and use `--prefill-chunk 1024`.)*
   `p36-bench` went from 759 to 896 t/s. A cold 20.4k-token server prompt went
   from 709 to 811 t/s end to end. The cost is about 125 MiB more scratch. Dense (GQA 6) models stay clamped to `256` on
   this board. There, `512` gave +3% prefill for 93 MiB more scratch.
-- `--kv-disk-dir` leaves decode speed unchanged. It lets a repeated prompt
-  skip prefill (time to first token 15.88 s to 1.98 s at 10.8k, on an earlier
-  build).
+- `--kv-disk-dir` leaves decode speed unchanged. Across a server restart it
+  restores the saved prefix. A repeated 10.7k-token prompt then needs about 1 s
+  to the first token, instead of about 12 s for a cold prefill (measured
+  2026-12-16).
   If you switch Inkling from an older `Q8` disk KV cache to default `Q4_1`,
   clear `--kv-disk-dir` once so old files are not mixed.
-- After a route change, rebuild every binary (`make -j16`, not only `make
-  p36`). A stale `p36-server` keeps running the old route without an error and
+- After a route change, rebuild every binary (`make -j16`, not only
+  `make p36`). A stale `p36-server` keeps running the old route without an error and
   reads about 30% slower.
 
 These numbers come from one board. [benchmarks.md](docs/benchmarks.md) explains

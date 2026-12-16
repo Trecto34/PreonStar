@@ -1,10 +1,10 @@
-# PreonStar & BCQ Quality / Speed Bottleneck Tracker
+# PreonStar and BCQ quality / speed bottleneck tracker
 
-- **Branch / Worktree:** `opt/preonstar-20261213` (`/home/server/q36/.worktrees/preonstar-opt`)
+- **Branch / worktree:** `opt/preonstar-20261213` (`/home/server/q36/.worktrees/preonstar-opt`)
 - **Base commit:** `67dd52b` (`main`)
-- **Hardware:** AMD BC-250 (RADV GFX1013, 40 unlocked CUs, 437.5 GB/s measured seq GDDR6 read, 14.84 GiB usable UMA)
+- **Hardware:** AMD BC-250 (RADV GFX1013, 40 unlocked CUs, 437.5 GB/s measured sequential GDDR6 read, 14.84 GiB usable UMA)
 - **Active model:** `swift-qwen4-35b-a3b-bcq-v3` (`11.80 GiB` GPU resident, `q8_0/q8_0` KV, `q8_0` PLE)
-- **Scope:** Working through **PreonStar (`PS-*`) ONLY** in this worktree. All **BCQ (`BCQ-*`)** items are logged here and deferred for a later quantizer/packer pass on the RTX 3080.
+- **Scope:** This worktree works on **PreonStar (`PS-*`) only**. All **BCQ (`BCQ-*`)** items are logged here and deferred for a later quantizer/packer pass on the RTX 3080.
 
 ---
 

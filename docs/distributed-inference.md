@@ -92,8 +92,8 @@ on-demand spare). `P36_POOL_PROF=1` and `P36_STAGE_PROF=1` print phase timers.
 `--listen IP PORT`, `-m MODEL`, `--cut 6|42`, `--cut-end 42`, `--head-local`,
 `--stage-weights`, `--auth-secret-file F`, `--ckpt-dir DIR`, `--ckpt-max-gb G`,
 `--ckpt-replicate-to HOST:PORT` (copy checkpoints to a warm spare),
-`--ckpt-replica-listen IP:PORT` (the spare side). `p36-stage --role
-coordinator` is a test driver. It runs a split without the server and can
+`--ckpt-replica-listen IP:PORT` (the spare side).
+`p36-stage --role coordinator` is a test driver. It runs a split without the server and can
 compare every step with the unsplit forward (`--logits`).
 
 ## Network

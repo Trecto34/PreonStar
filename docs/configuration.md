@@ -100,9 +100,13 @@ Enable it with:
 ./p36-server --kv-disk-dir /tmp/p36-kv --kv-disk-space-mb 8192
 ```
 
-**Measured cost:** decode is unchanged with it on (68.08 vs 68.68 t/s at 10.8k
-context). A repeated 10.8k prompt drops **ttft from 15.88 s to 1.98 s**. It
-buys prefix reuse and costs nothing per generated token.
+**Measured cost** (2026-12-16, one BC-250, Qwen3.6-35B-A3B APEX-I-NanoPlus,
+`--ctx 16384 --prefill-chunk 512`, `Q8_0` K / `Q4_0` V, governor active, 10,656-token
+prompt): decode is unchanged within run-to-run noise (105.3 t/s without, 107.5-107.8 t/s
+with). After a server restart, the cache restored 10,240 tokens in about 0.2 s, and
+only 416 tokens needed prefill (0.72 s). The first token thus arrived in about
+1 s, instead of about 12 s for a cold prefill. It buys prefix reuse across restarts and
+costs nothing per generated token.
 
 The cache key is the SHA1 of the rendered byte prefix, and files are named
 `<sha1>.kv`. The p36 payload still stores the exact token IDs and graph state
