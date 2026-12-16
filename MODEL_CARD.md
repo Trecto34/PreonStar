@@ -1,7 +1,7 @@
 # Qwen3.6-35B-A3B model card synopsis
 
-This document summarizes the P36 target model and GGUF facts that matter for
-local inference, Vulkan development, and benchmark interpretation.
+This document summarizes the p36 target model and the GGUF facts that matter
+for local inference, Vulkan development, and benchmark interpretation.
 
 Sources:
 
@@ -10,10 +10,10 @@ Sources:
 - Local GGUF inspected: `gguf/Qwen3.6-35B-A3B-AntirezExperts-IQ2XXS-gateup-Q2K-down-Q8rest.gguf`
 
 The GGUF repository currently has no detailed upstream model-card body. The
-facts below are taken from the target GGUF metadata and from P36's runtime
+facts below come from the target GGUF metadata and from p36's runtime
 assumptions.
 
-## Model Family
+## Model family
 
 Qwen3.6-35B-A3B is a Qwen Mixture-of-Experts language model.
 
@@ -21,7 +21,7 @@ Qwen3.6-35B-A3B is a Qwen Mixture-of-Experts language model.
 |---|---:|---:|---:|
 | Qwen3.6-35B-A3B | 35B | about 3B | 256K tokens |
 
-P36 is intentionally not a general GGUF runner. It targets this model family
+p36 is intentionally not a general GGUF runner. It targets this model family
 and, by default, the AntirezExperts GGUF:
 
 ```text
@@ -53,7 +53,7 @@ The inspected GGUF reports:
 | Full-attention interval | 4 |
 
 The model is not a plain full-attention transformer at every layer. The GGUF
-metadata includes the Qwen3.6 recurrent/SSM fields used by P36's graph:
+metadata includes the Qwen3.6 recurrent/SSM fields that p36's graph uses:
 
 | Field | Value |
 |---|---:|
@@ -63,13 +63,13 @@ metadata includes the Qwen3.6 recurrent/SSM fields used by P36's graph:
 | SSM time-step rank | 32 |
 | SSM inner size | 4096 |
 
-P36 maps these metadata values to a fixed Vulkan execution graph with full
-attention layers, recurrent layers, routed MoE, shared experts, and model
+p36 maps these metadata values to a fixed Vulkan execution graph. The graph has
+full attention layers, recurrent layers, routed MoE, shared experts, and model
 specific RoPE handling.
 
-## Precision And Weights
+## Precision and weights
 
-The target GGUF uses an asymmetric quantization scheme designed for P36's 16 GB
+The target GGUF uses an asymmetric quantization scheme designed for p36's 16 GB
 unified-memory target:
 
 | Tensor group | Quantization |
@@ -89,12 +89,12 @@ The inspected file has 733 tensors with this type count:
 | `IQ2_XXS` | 80 |
 | `Q2_K` | 40 |
 
-The routed MoE tensors dominate the weight footprint, so quantizing only those
-paths yields a roughly 10-11 GB model while keeping non-expert components at
-higher precision. P36's Vulkan path uploads GGML IQ codebook tables once and
-binds them to the routed MoE kernels. For the default GGUF, `IQ2_XXS` is the
-IQ table that is required by the gate/up experts; the runtime also keeps the
-`IQ2_S` and `IQ3_S` codebooks for generic routed-matvec coverage.
+The routed MoE tensors dominate the weight footprint. Quantizing only those
+paths yields a roughly 10-11 GB model while non-expert components stay at
+higher precision. p36's Vulkan path uploads GGML IQ codebook tables once and
+binds them to the routed MoE kernels. For the default GGUF, `IQ2_XXS` is the IQ
+table that the gate/up experts require. The runtime also keeps the `IQ2_S` and
+`IQ3_S` codebooks for generic routed-matvec coverage.
 
 GGUF metadata for the inspected file also reports:
 
@@ -106,7 +106,7 @@ GGUF metadata for the inspected file also reports:
 | imatrix entries | 120 |
 | imatrix chunks | 6249 |
 
-## Tokenizer And Prompting
+## Tokenizer and prompting
 
 The GGUF tokenizer metadata is:
 
@@ -120,29 +120,29 @@ The GGUF tokenizer metadata is:
 | padding token ID | 248055 |
 | add BOS | false |
 
-P36 renders ChatML prompts with Qwen protocol tokens such as `<|im_start|>` and
-`<|im_end|>`. Thinking mode is controlled with native `<think>...</think>`
-blocks. P36 defaults to thinking mode; explicit non-thinking requests render
+p36 renders ChatML prompts with Qwen protocol tokens such as `<|im_start|>`
+and `<|im_end|>`. Thinking mode is controlled with native ` thinking...</think>`
+blocks. p36 defaults to thinking mode. Explicit non-thinking requests render
 the chat-template flag equivalent of `enable_thinking=false`. Historical
 reasoning is preserved by default for stable autoregressive and KV-cache
-prefixes; clients can opt out with `preserve_thinking=false`.
+prefixes. Clients can opt out with `preserve_thinking=false`.
 
 Tool definitions are rendered in the system prompt inside `<tools>...</tools>`.
 Calls use Qwen3.6's native tagged form: `<tool_call>` contains a
 `<function=name>` block whose arguments are `<parameter=name>` blocks. These
-markers are plain ASCII and tokenize as ordinary BPE pieces, so P36's streaming
+markers are plain ASCII and tokenize as ordinary BPE pieces, so p36's streaming
 parser treats them as syntax rather than special tokens.
 
-## Local Running Notes
+## Local running notes
 
-P36 targets AMD BC-250 on Linux using Vulkan/RADV and
+p36 targets AMD BC-250 on Linux using Vulkan/RADV and
 `VK_EXT_external_memory_host`, mapping the GGUF directly as a host-backed
 Vulkan buffer. The CPU backend exists for correctness checks and diagnostics.
 
 The model's native context is 256K tokens, but the live context window is
-limited by the memory left after weights and runtime scratch buffers. P36's
+limited by the memory left after weights and runtime scratch buffers. p36's
 disk KV cache reuses prefixes across stateless API requests and server
-restarts; it does not extend the active context beyond the allocated window.
+restarts. It does not extend the active context beyond the allocated window.
 
 Default sampling metadata in the GGUF is:
 
@@ -152,10 +152,10 @@ Default sampling metadata in the GGUF is:
 | top_p | 0.95 |
 | top_k | 20 |
 
-P36 ignores the GGUF sampling metadata and defaults to `temperature=1.0`,
-`top_p=1.0`, `top_k=0`, and `min_p=0.05`: on the Q2 expert mix any fixed-mass
-or fixed-count truncation admits quantization-noise tail tokens, while the
-min-p floor scales with the top token's confidence.
+p36 ignores the GGUF sampling metadata. It defaults to `temperature=1.0`,
+`top_p=1.0`, `top_k=0`, and `min_p=0.05`. On the Q2 expert mix, any fixed-mass
+or fixed-count truncation admits quantization-noise tail tokens. The min-p
+floor instead scales with the top token's confidence.
 
 ## Licensing
 

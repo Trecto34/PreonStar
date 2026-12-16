@@ -1,9 +1,8 @@
 # Evaluation data
 
 `p36-eval` contains small, curated subsets of external benchmarks. They are
-integration tests for p36, not official benchmark distributions or
-leaderboard scores. Case IDs are retained so each prompt can be checked against
-its source.
+integration tests for p36, not official benchmark distributions or leaderboard
+scores. Case IDs are kept so each prompt can be checked against its source.
 
 ## Hard suite
 
@@ -33,46 +32,45 @@ Selected source IDs:
   `p36_eval_cases.c`.
 
 The MMLU-Pro choices and keys are unchanged. OlympiadBench cases are English,
-text-only rows; only their published final answers are embedded. LiveBench's
-benchmark-specific output wrapper was removed because `p36-eval` supplies one
-uniform final-answer instruction. The NIST cases are short, locally written
-reductions of Juliet weakness patterns rather than copies of complete Juliet
-test cases.
+text-only rows, and only their published final answers are embedded. The
+LiveBench benchmark-specific output wrapper was removed because `p36-eval`
+supplies one uniform final-answer instruction. The NIST cases are short,
+locally written reductions of Juliet weakness patterns. They are not copies of
+complete Juliet test cases.
 
-Multiple-choice order is retained for MMLU-Pro. Open answers declare their
-grading type and, where needed, a small list of equivalent surface forms. The
-12-case `hard-smoke` suite is a fixed subset of `hard`.
+Multiple-choice order is kept for MMLU-Pro. Open answers declare their grading
+type and, where needed, a small list of equivalent surface forms. The 12-case
+`hard-smoke` suite is a fixed subset of `hard`.
 
-The imported benchmark material retains its
-[Apache-2.0 terms](https://www.apache.org/licenses/LICENSE-2.0).
-p36's own source
-remains under the repository's top-level MIT license.
+The imported benchmark material keeps its
+[Apache-2.0 terms](https://www.apache.org/licenses/LICENSE-2.0). p36's own
+source remains under the repository's top-level MIT license.
 
 ## Core suite
 
 The original 92-case `core` suite contains 25 GPQA Diamond, 25 SuperGPQA, 25
-AIME 2025, and 17 reduced defensive code-review cases. Its existing source IDs,
-ordering, prompts, and answer keys are unchanged by the hard-suite addition.
+AIME 2025, and 17 reduced defensive code-review cases. The hard-suite addition
+did not change its existing source IDs, ordering, prompts, or answer keys.
 
 ## LifeOS suite
 
-`--suite lifeos` holds 6 original cases (MIT, written for p36) modelled on a
-personal-assistant workload: credit-card installments, a UTC cron seen across
-Europe/Lisbon DST changes, gym PR and progression rules, conflicting dated
-notes, facts the notes do not state, and picking tool calls from a request.
-The user, people, places, amounts and dates are fictional; no real assistant
-data is embedded. Each case has a single checkable answer and plants a
-distractor (a draft note, an assisted set, a closing-day purchase, a DST
-switch).
+`--suite lifeos` holds 6 original cases (MIT, written for p36). They are
+modelled on a personal-assistant workload. The tasks cover credit-card
+installments, a UTC cron seen across Europe/Lisbon DST changes, and gym PR
+and progression rules. They also cover conflicting dated notes, facts that the
+notes do not state, and picking tool calls from a request. The user, people, places, amounts, and dates are fictional. No
+real assistant data is embedded. Each case has a single checkable answer and
+plants a distractor (a draft note, an assisted set, a closing-day purchase, a
+DST switch).
 
 ## Multilingual suite
 
 `--suite multilingual` holds 16 cases from
 [MMLU-ProX](https://huggingface.co/datasets/li-lab/MMLU-ProX) (MIT, revision
-`8e6106a6c6ce1c5027e66cc338143cf997b2aa09`): the same 4 test questions in
-English, Portuguese, Chinese and Swahili, so a per-language gap is measured on
-identical content. Question IDs `8494` (math), `9212` (physics), `860` (law)
-and `11684` (engineering); none overlaps the MMLU-Pro IDs in the hard suite.
-Case IDs are `<lang>-<question_id>`, and `--domain <lang>` selects one
-language. Questions and the ten choices are unchanged; the final-answer
+`8e6106a6c6ce1c5027e66cc338143cf997b2aa09`). They are the same 4 test questions
+in English, Portuguese, Chinese, and Swahili, so a per-language gap is measured
+on identical content. The question IDs are `8494` (math), `9212` (physics),
+`860` (law), and `11684` (engineering). None overlaps the MMLU-Pro IDs in the
+hard suite. Case IDs are `<lang>-<question_id>`, and `--domain <lang>` selects
+one language. Questions and the ten choices are unchanged. The final-answer
 instruction stays in English.

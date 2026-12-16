@@ -1,31 +1,31 @@
 # Benchmarks
 
-How throughput is measured in this project, how to reproduce a number, and how
-to add a row for your own hardware.
+How this project measures throughput, how to reproduce a number, and how to
+add a row for your own hardware.
 
 Two rules apply to everything below:
 
-1. **A number without its configuration is noise.** Prefill and decode depend on
-   context length, KV cache type, quantization, residency mode, and prefill chunk
-   width. Every table row records all of them.
-2. **A single run is not a measurement.** Run-to-run variance on a shared host is
-   large -- 33% on a consumer APU is normal. Changes are accepted only on
-   interleaved A/B runs, never on one-off numbers.
+1. **A number without its configuration is noise.** Prefill and decode depend
+   on context length, KV cache type, quantization, residency mode, and prefill
+   chunk width. Every table row records all of them.
+2. **A single run is not a measurement.** Run-to-run variance on a shared host
+   is large. 33% on a consumer APU is normal. The project accepts changes only
+   on interleaved A/B runs, never on one-off numbers.
 
 ## What is measured
 
 - **Prefill** -- prompt tokens per second, measured at context frontiers (2048,
   4096, 6144, ... up to the model's limit).
 - **Decode** -- generated tokens per second at the same frontiers, after the
-  prompt is resident.
+  prompt becomes resident.
 
 Both are reported for a fixed token budget so rows are comparable across models
 and machines.
 
 ## Harness
 
-`p36-bench` drives one model process, slices a fixed prompt at each frontier, and
-writes a CSV.
+`p36-bench` drives one model process, slices a fixed prompt at each frontier,
+and writes a CSV.
 
 ```sh
 ./p36-bench \
@@ -37,14 +37,14 @@ writes a CSV.
   --csv speed-bench/bc250.csv
 ```
 
-The bundled story prompt tokenizes to 34392 tokens, so 32768 is the last complete
-2048-token frontier.
+The bundled story prompt tokenizes to 34392 tokens, so 32768 is the last
+complete 2048-token frontier.
 
 Flags that change what the numbers mean -- record them with the result:
 
 | flag | meaning | default |
 |---|---|---|
-| `-ctk` / `-ctv` | KV cache type for keys / values: `f16`, `q8_0`, `q4_0` | resident GPU: `q8_0` / `q4_0`; CPU: `f16` |
+| `-ctk` / `-ctv` | KV cache type for keys / values: `f16`, `q8_0`, `q4_0` | resident GPU: `q8_0` / `q4_0`. CPU: `f16` |
 | `--prefill-chunk` | GPU graph prefill width | auto (resident GPU resolves to 1024) |
 | `--ssd-streaming` | stream experts from disk instead of full residency | off |
 | `--think` / `--nothink` | thinking mode changes the generated token distribution | `--think` |
@@ -54,13 +54,14 @@ Flags that change what the numbers mean -- record them with the result:
 ./p36-bench --help        # full list, including the measured cost of each tradeoff
 ```
 
-Generation is always greedy, runs exactly `--gen-tokens` tokens, and skips EOS so
-every row covers the same work. Passing `--gen-tokens 0` benchmarks prefill
-only without snapshot/decode/restore, so each frontier extends the last (useful
-for fast multi-frontier prefill or `--dump-frontier-logits-dir` NLL sweeps).
+Generation is always greedy, runs exactly `--gen-tokens` tokens, and skips EOS
+so every row covers the same work. Passing `--gen-tokens 0` benchmarks prefill
+only, without snapshot/decode/restore. Each frontier then extends the last
+(useful for fast multi-frontier prefill or `--dump-frontier-logits-dir` NLL
+sweeps).
 
-For per-kernel GPU timestamp breakdowns, set `P36_VK_PROF_KERNEL=1`. Because
-timestamp profiling serializes dispatches during decode, use it only for kernel
+For per-kernel GPU timestamp breakdowns, set `P36_VK_PROF_KERNEL=1`. Timestamp
+profiling serializes dispatches during decode, so use it only for kernel
 attribution and run final end-to-end A/B comparisons without it.
 
 Plot a CSV:
@@ -71,8 +72,8 @@ python3 speed-bench/plot_speed.py speed-bench/bc250.csv --title "BC-250 Q2 t/s"
 
 ## A/B protocol
 
-Any change that claims a speedup must be measured against the binary it replaces,
-alternating A and B so host drift hits both equally.
+Any change that claims a speedup must be measured against the binary it
+replaces, alternating A and B so host drift hits both equally.
 
 ```sh
 tests/bench_ab.sh ./p36-old ./p36-new gguf/<MODEL>.gguf 7 \
@@ -81,11 +82,11 @@ tests/bench_ab.sh ./p36-old ./p36-new gguf/<MODEL>.gguf 7 \
 
 - **7 interleaved reps** minimum.
 - **Gate: prefill median gain >= 1.5%** (`P36_AB_MIN_GAIN`) to keep a change.
-- **Noise floors**: MoE prefill 3.4%, dense 27B prefill 0.7%, decode up to 9.4%.
-  A result below the floor is not a result.
+- **Noise floors**: MoE prefill 3.4%, dense 27B prefill 0.7%, decode up to
+  9.4%. A result below the floor is not a result.
 
-The rejection ledger in research/karpathy/AlreadyTried.md records ideas already measured
-and dropped. Read it before benchmarking an idea that sounds new.
+The rejection ledger in research/karpathy/AlreadyTried.md records ideas already
+measured and dropped. Read it before benchmarking an idea that sounds new.
 
 ## Result table
 
@@ -100,10 +101,10 @@ field. **Do not add a row with unknown hardware or an unstated KV cache type.**
 
 ### Reference results -- BC-250
 
-One BC-250 (16 GB GDDR6 unified, 40 CUs, RADV), greedy decoding, Q8_0 K / Q4_0 V
-cache, one process at a time. **The GPU governor must be running**
-(`systemctl is-active cyan-skillfish-governor-smu`); stopped, the same build reads
-about 20-28% slower and looks like a regression.
+One BC-250 (16 GB GDDR6 unified, 40 CUs, RADV), greedy decoding, Q8_0 K / Q4_0
+V cache, one process at a time. **The GPU governor must be running**
+(`systemctl is-active cyan-skillfish-governor-smu`). When it is stopped, the
+same build reads about 20-28% slower and looks like a regression.
 
 | Model | Context | Measurement | Result | Date / source |
 |---|---:|---|---:|---|
@@ -128,24 +129,25 @@ about 20-28% slower and looks like a regression.
 | Inkling-2-Mini MiniPlus-V2.1 *(earlier baseline)* | 1024 | pp1024 / tg128 @ 1k / 2k | 634.28 / 75.42 / 75.09 t/s | 6.5k needle: 582.61 pp / 66.53 tg t/s |
 
 The 2026-12-01..02 `MiniPlus-R2` sprint (`c8ac8f8`..`08b0010`) added affine
-`Q4_1` KV as default (`-41.2%` KV VRAM vs `Q8`, `-68.8%` vs `F16`), specialized
-`dense_q6k_mmq`/`dense_q6k_decode` and wave32 `matmul_q8_0_mm_f16`, `blk32` +
-`far_split` + `kvq4_h` + `4.6 KB` LDS + `wave32` decode attention (`-27.5%`
-32k kernel, `+4.3%` 32k decode, `+7.9%` 64k decode), and `BQ=16` (`512`-thread,
-`64` VGPR) prefill attention (`-7.2%` to `-9.1%` kernel). PRs #1–#5 on
-2026-12-02 added native 2–4 row Inkling batched decode (including vision
-sessions, ported onto `blk32` decode attention and fixed for `IQ1_S`/`Q2_0`),
-fixed Inkling disk KV checkpoints (`swa_cap=1024` + reasoning-stripped prefix
-selection), and lifted the Inkling prefill chunk hard clamp to `4096` (with
-bit-exact `chunk=2048` prefill gains of `+7.6%` to `+14.0%` using
-`P36_VK_PREFILL_CHUNK_UNSAFE=1`, `+234 MiB` scratch; `chunk=4096` is also
-bit-exact at `+703 MiB` scratch but slightly slower than `2048`). Earlier
-post-Nov-24 Inkling commits (`5c08a39` upload re-layout, `18648e8` attention
-prefill, `4931f3d` `IQ1_S`/`Q2_0` MoE kernels, `a0610a5` `matmul_bf16_t8`) are
-included in the 2026-12-02 builds.
+`Q4_1` KV as default (`-41.2%` KV VRAM vs `Q8`, `-68.8%` vs `F16`). It also
+added specialized `dense_q6k_mmq`/`dense_q6k_decode` and wave32
+`matmul_q8_0_mm_f16`, `blk32` + `far_split` + `kvq4_h` + `4.6 KB` LDS + `wave32`
+decode attention (`-27.5%` 32k kernel, `+4.3%` 32k decode, `+7.9%` 64k decode),
+and `BQ=16` (`512`-thread, `64` VGPR) prefill attention (`-7.2%` to `-9.1%`
+kernel). PRs #1–#5 on 2026-12-02 added native 2–4 row Inkling batched decode
+(including vision sessions, ported onto `blk32` decode attention and fixed for
+`IQ1_S`/`Q2_0`). They fixed Inkling disk KV checkpoints (`swa_cap=1024` +
+reasoning-stripped prefix selection). They also lifted the Inkling prefill
+chunk hard clamp to `4096` (with bit-exact `chunk=2048` prefill gains of `+7.6%` to
+`+14.0%` using `P36_VK_PREFILL_CHUNK_UNSAFE=1`, `+234 MiB` scratch).
+`chunk=4096` is also bit-exact at `+703 MiB` scratch but slightly slower than
+`2048`. Earlier post-Nov-24 Inkling commits (`5c08a39` upload re-layout,
+`18648e8` attention prefill, `4931f3d` `IQ1_S`/`Q2_0` MoE kernels, `a0610a5`
+`matmul_bf16_t8`) are included in the 2026-12-02 builds.
 
-Older Qwen3.6-35B-A3B Q2 imatrix sweep (`speed-bench/bc250.csv`, `--gen-tokens 128`,
-prefill / decode t/s): 2048 640 / 82, 8192 502 / 75, 32768 244 / 51.
+Older Qwen3.6-35B-A3B Q2 imatrix sweep (`speed-bench/bc250.csv`,
+`--gen-tokens 128`, prefill / decode t/s): 2048 640 / 82, 8192 502 / 75, 32768
+244 / 51.
 
 ### Rebuild before you measure
 
@@ -162,58 +164,59 @@ A stale `p36-server` does not error. It keeps the old route and reads about 30%
 slow, which is indistinguishable from a real regression.
 
 **These are reference points, not guarantees.** They were taken on one board in
-one thermal environment, and the board is the variable that moves most: a stock
-24-CU part, a different governor, or a warm case will not reproduce them. Refresh
-with the harness above before quoting them anywhere.
+one thermal environment, and the board is the variable that moves most. A stock
+24-CU part, a different governor, or a warm case will not reproduce them.
+Refresh with the harness above before quoting them anywhere.
 
-Streaming from disk trades throughput for the ability to run a larger model on the
-same memory; expect roughly an order of magnitude less prefill and decode.
+Streaming from disk trades throughput for the ability to run a larger model on
+the same memory. Expect roughly an order of magnitude less prefill and decode.
 
 ## Interpreting results
 
-- Prefill falls with context because attention cost grows with sequence length; a
-  flat curve means you are measuring something else.
-- Decode falls more slowly and is dominated by memory bandwidth, not compute. Two
-  devices with the same decode number are usually bandwidth-matched, not
+- Prefill falls with context because attention cost grows with sequence length.
+  A flat curve means you are measuring something else.
+- Decode falls more slowly and is dominated by memory bandwidth, not compute.
+  Two devices with the same decode number are usually bandwidth-matched, not
   compute-matched.
-- A change that helps prefill and hurts decode (or vice versa) is a tradeoff, not
-  a win, unless the project's gate says otherwise.
+- A change that helps prefill and hurts decode (or vice versa) is a tradeoff,
+  not a win, unless the project's gate says otherwise.
 
 ## KL divergence between two quantizations (`p36-perplexity`)
 
 `p36-perplexity` scores a text the way llama.cpp `perplexity` does (tokens
-[n_ctx/2 + 1, n_ctx) of each chunk). Two extra modes compare two quantizations of
-the same model without holding both in memory, like llama.cpp `--kl-divergence-base`
-and `--kl-divergence`. They use the batched path only; `--decode` refuses them.
+[n_ctx/2 + 1, n_ctx) of each chunk). Two extra modes compare two quantizations
+of the same model without holding both in memory, like llama.cpp
+`--kl-divergence-base` and `--kl-divergence`. They use the batched path only,
+and `--decode` refuses them.
 
 ```sh
 ./p36-perplexity -m OLD.gguf -f text.txt -c 512 --chunks 50 --kld-save /data/old.kld   # run 1, reference
 ./p36-perplexity -m NEW.gguf -f text.txt -c 512 --chunks 50 --kld-base /data/old.kld   # run 2, candidate
 ```
 
-The two options are mutually exclusive. Run 1 stores, for every scored token, the
-target id and log-softmax(logits) over the vocabulary as IEEE half floats clamped to
-[-40, 0]. File size:
+The two options are mutually exclusive. Run 1 stores, for every scored token,
+the target id and log-softmax(logits) over the vocabulary as IEEE half floats
+clamped to [-40, 0]. File size:
 
     40 + n_scored_total * (4 + 2 * n_vocab) bytes
     n_scored_total = chunks * (n_ctx - n_ctx/2 - 1)
 
-Run 1 prints this estimate and refuses to start if the output directory has less
-room. Run 2 checks magic, n_vocab, n_ctx, chunk count, bos, a hash of the full token
-array and the file size, and aborts with a message on any mismatch. It then prints
-mean KLD(base || new) with standard error, median, 90/99/99.9th percentile and max,
-the same-top-token percentage, the RMS delta of the target-token probability, the PPL
-of both runs, their ratio, and the mean NLL difference with standard error. The file
-format is documented at the top of `p36_kld.c`. The math is checked by
-`make test-kld` (no model, no GPU).
+Run 1 prints this estimate and refuses to start if the output directory has
+less room. Run 2 checks magic, n_vocab, n_ctx, chunk count, bos, a hash of the
+full token array, and the file size. It aborts with a message on any mismatch.
+It then prints mean KLD(base || new) with standard error, median,
+90/99/99.9th percentile and max. It also prints the same-top-token percentage
+and the RMS delta of the target-token probability. The report includes the PPL
+of both runs, their ratio, and the mean NLL difference with standard error. The file format is documented at the
+top of `p36_kld.c`. `make test-kld` checks the math (no model, no GPU).
 
 Read the numbers with care:
 
-- A KLD against an older quant measures the difference between two quants. It is not
-  fidelity to the original weights. Use a high-precision run for that.
-- The KV cache mode (`-ctk`, `-ctv`) must be identical in both runs, as must `-c`,
-  `--chunks`, `--bos` and the text. The tool checks the text, `-c`, `--chunks` and
-  `--bos`. It cannot see the KV types.
-- Stored log-probs are half precision. The stored target NLL carries a relative error
-  up to 2^-11, and near-tied top tokens can compare equal, so "same top p" is
-  accurate to a fraction of a percent.
+- A KLD against an older quant measures the difference between two quants. It
+  is not fidelity to the original weights. Use a high-precision run for that.
+- The KV cache mode (`-ctk`, `-ctv`) must be identical in both runs, as must
+  `-c`, `--chunks`, `--bos` and the text. The tool checks the text, `-c`,
+  `--chunks` and `--bos`. It cannot see the KV types.
+- Stored log-probs are half precision. The stored target NLL carries a relative
+  error up to 2^-11, and near-tied top tokens can compare equal. As a result,
+  "same top p" is accurate to a fraction of a percent.
