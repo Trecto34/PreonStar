@@ -226,8 +226,9 @@ board, not a GGUF mix. PreonStar runs it with dedicated Vulkan shaders
 **v3.0** (build `v4a-cal4a-u8-hb995ml995`, needs this repo at `4882b3d`+ / tag
 `bcq-v3.0`; `--revision v2.0` and `v1.0` stay available for older builds),
 [Qwen4-35B-A3B-Unbound-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-Unbound-BCQ),
-[Swift-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/Swift-Qwen4-35B-A3B-BCQ) and
-[ThinkingCap-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/ThinkingCap-Qwen4-35B-A3B-BCQ);
+[Swift-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/Swift-Qwen4-35B-A3B-BCQ),
+[ThinkingCap-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/ThinkingCap-Qwen4-35B-A3B-BCQ) and
+[Fable-5-Coding-Distilled-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ);
 sizes and runtime requirements are in [docs/models.md](docs/models.md#bcq-quants).
 The quantizer, its decisions and receipts are in
 [**bcq-quant**](https://github.com/Trecto34/bcq-quant).

@@ -109,6 +109,7 @@ The quantizer and its receipts are in
 | [Qwen4-35B-A3B-Unbound-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-Unbound-BCQ) (v3.0) | nokeepai/Qwen4-35B-A3B-Unbound | 11.80 GiB |
 | [Swift-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/Swift-Qwen4-35B-A3B-BCQ) (v3.0) | Swift-Qwen4-35B-A3B | 11.98 GiB |
 | [ThinkingCap-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/ThinkingCap-Qwen4-35B-A3B-BCQ) (v3.0) | ThinkingCap-Qwen4-35B-A3B | 11.81 GiB |
+| [Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ) (v3.0) | Qwen4-35B-A3B-Fable-5-Coding-Distilled | 11.81 GiB |
 | [Inkling-2-Mini-BCQ](https://huggingface.co/Trecto/Inkling-2-Mini-BCQ) (v1.0) | Inkling-2-Mini + Adaptive-Harmonic sidecar | 11.63 GiB |
 
 The Qwen4 packs also need the 10.13 GiB q4 PLE n-gram table (`ple_ngram.bin`,
