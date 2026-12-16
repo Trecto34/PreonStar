@@ -24,7 +24,7 @@ It runs these model families:
 | Sage (e.g. Sage-A1.5) | Finetune of **Qwen3.6-35B-A3B** (MoE, 3B active) |
 | Axion-1.0-35B | Finetune of **Qwen3.6-35B-A3B** (MoE, 3B active) |
 | Swift-1.5 | Finetune of **Qwen3.8-27B** (dense) |
-| Inkling-2-Mini | Thinking Machines' `inkling2_loop` model, not based on Qwen |
+| **Inkling-2-Mini** (BCQ & GGUF) | Thinking Machines' `inkling2_loop` model, not based on Qwen |
 
 Sage and Axion use the Qwen3.6-35B-A3B code path, so anything that holds for
 Qwen3.6-35B-A3B holds for them too.
@@ -221,11 +221,15 @@ decode-kernel sprint. Every step was bit-identical (ROADMAP.md; kernel ledger in
 
 **BCQ** (BC-250 quantization) is a mixed-codec weight format built for this
 board, not a GGUF mix. PreonStar runs it with dedicated Vulkan shaders
-(`vulkan/bcq_*.comp`, `src/vulkan/vk_16_bcq.inc`). The first model is
+(`vulkan/bcq_*.comp`, `src/vulkan/vk_16_bcq.inc`). The Qwen4 BCQ quants are
 [**Qwen4-35B-A3B-BCQ**](https://huggingface.co/Trecto/Qwen4-35B-A3B-BCQ), now at
 **v3.0** (build `v4a-cal4a-u8-hb995ml995`, needs this repo at `4882b3d`+ / tag
-`bcq-v3.0`; `--revision v2.0` and `v1.0` stay available for older builds). The
-quantizer, its decisions and receipts are in
+`bcq-v3.0`; `--revision v2.0` and `v1.0` stay available for older builds),
+[Qwen4-35B-A3B-Unbound-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-Unbound-BCQ),
+[Swift-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/Swift-Qwen4-35B-A3B-BCQ) and
+[ThinkingCap-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/ThinkingCap-Qwen4-35B-A3B-BCQ);
+sizes and runtime requirements are in [docs/models.md](docs/models.md#bcq-quants).
+The quantizer, its decisions and receipts are in
 [**bcq-quant**](https://github.com/Trecto34/bcq-quant).
 
 | Release | Build | GPU weights | eval6 assistant KL (`p36`) | Decode 2K, MTP off / on |
@@ -287,7 +291,10 @@ and [tests/bcq_bench/RESULTS.md](tests/bcq_bench/RESULTS.md)):
 PreonStar runs Thinking Machines' `inkling2_loop` models with dedicated Vulkan
 shaders (`vulkan/inkling2_*.comp`). It reads both the APEX-I and the upstream
 `llama.cpp` PR #32695 loop-controller tensor layouts, including `Q5_0` and
-`IQ4_NL` MoE down projections. Earlier measurements on the BC-250 (greedy,
+`IQ4_NL` MoE down projections. The BCQ pack is
+[**Inkling-2-Mini-BCQ**](https://huggingface.co/Trecto/Inkling-2-Mini-BCQ)
+(11.63 GiB GPU-resident, with the Adaptive-Harmonic Orbit-2 sidecar bundled).
+Earlier measurements on the BC-250 (greedy,
 `p36-bench`, `n=128`, default `prefill_chunk=1024`):
 
 | Model / Engine | GGUF Size | `pp1024` (warm) | `tg128 @ 512` | `tg128 @ 1k` | `tg128 @ 2k` | `6.5K` Needle *(pp / tg)* | Safe Max Context *(14 GiB RAM)* |

@@ -2,7 +2,8 @@
 
 This implementation works with the Qwen3.6/3.8 35B-A3B MoE family (e.g.
 Axion-1.0-35B and Sage, both finetunes of Qwen3.6-35B-A3B), dense Qwen3.8-27B (Swift-1.5 IQ3_S), and Inkling-2-Mini
-(`inkling2_loop`: NanoPlus-V2.1, MiniPlus-V2.1, MiniPlus-R2, GSQ-RCO-IQ3_S, with mmproj vision sidecars) GGUFs.
+(`inkling2_loop`: NanoPlus-V2.1, MiniPlus-V2.1, MiniPlus-R2, GSQ-RCO-IQ3_S, with mmproj vision sidecars) GGUFs,
+plus native BCQ model directories for Qwen4-35B-A3B and Inkling-2-Mini ([BCQ quants](#bcq-quants)).
 See [COMPAT.md](../COMPAT.md) for the supported quantization matrix.
 It is not a general GGUF loader: arbitrary GGUF files will not have the
 tensor layout, quantization mix, metadata, or optional MTP state the engine
@@ -92,6 +93,30 @@ hardware and full residency triggered the host OOM killer.
 ```sh
 ./scripts/run_swift_iq3_xxs.sh -p "Explain why the sky is blue." --nothink
 ```
+
+## BCQ quants
+
+BCQ (BC-250-native Quantization) is this project's own mixed-codec weight
+format: a directory (`bcq.json` plus safetensors payloads) in the XCOAL layout,
+not a GGUF. `p36` loads it natively with dedicated Vulkan shaders; UIs that only
+accept `.gguf` can use a pointer file (see [llama-compat.md](llama-compat.md#bcq-models)).
+The quantizer and its receipts are in
+[bcq-quant](https://github.com/Trecto34/bcq-quant).
+
+| BCQ quant | Base model | GPU-resident |
+|---|---|---:|
+| [Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-BCQ) (v3.0) | Qwen4-35B-A3B | 11.80 GiB |
+| [Qwen4-35B-A3B-Unbound-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-Unbound-BCQ) (v3.0) | nokeepai/Qwen4-35B-A3B-Unbound | 11.80 GiB |
+| [Swift-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/Swift-Qwen4-35B-A3B-BCQ) (v3.0) | Swift-Qwen4-35B-A3B | 11.98 GiB |
+| [ThinkingCap-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/ThinkingCap-Qwen4-35B-A3B-BCQ) (v3.0) | ThinkingCap-Qwen4-35B-A3B | 11.81 GiB |
+| [Inkling-2-Mini-BCQ](https://huggingface.co/Trecto/Inkling-2-Mini-BCQ) (v1.0) | Inkling-2-Mini + Adaptive-Harmonic sidecar | 11.63 GiB |
+
+The Qwen4 packs also need the 10.13 GiB q4 PLE n-gram table (`ple_ngram.bin`,
+mmap'd from disk) and optionally the MTP draft head; the Inkling-2 pack bundles
+the Adaptive-Harmonic Orbit-2 sidecar. Each model card states the minimum
+PreonStar commit: the bucketed-head v3.0 packs need `4882b3d` (tag `bcq-v3.0`)
+and the Inkling-2 pack needs `022569d`. Download one with
+`hf download <repo> --local-dir <dir>` and pass the directory to `-m`.
 
 ## Inkling-2-Mini (`inkling2_loop`)
 
