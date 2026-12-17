@@ -722,9 +722,41 @@ static void test_response_language(void) {
     TEST_ASSERT(reply_script_mismatch(r.response_language, "Good", 4));
     TEST_ASSERT(!reply_script_mismatch(r.response_language, " https", 6));
     TEST_ASSERT(!reply_script_mismatch(r.response_language, "http", 4));
-    TEST_ASSERT(reply_code_state(false, "```python", 9));
-    TEST_ASSERT(!reply_code_state(true, "```", 3));
-    TEST_ASSERT(!reply_code_state(false, "`name`", 6));
+    TEST_ASSERT(!reply_code_spans("escaped \\` only \\`"));
+    TEST_ASSERT(reply_code_spans("~~~py\nprint('`')\n~~~~") == 1);
+    TEST_ASSERT(reply_code_spans("``a ` b`` and `c`") == 2);
+    /* Keep the same spans for every split, including splits in UTF-8. A
+     * rejected candidate must not change the state used for the next draw. */
+    const char *literal[] = {"`漢字`", "``a ` 漢字``", "```js\n`漢字`\n```\n",
+                             "~~~py\nprint('`漢字')\n~~~~\n", "````\n```漢字\n````\n",
+                             "~~~py\n# ~~~\n漢字\n~~~ more\n漢字\n   ~~~ \t\r\n",
+                             "  ```js\nconst t = '```';\n漢字\n    ```\n漢字\n ````\n", NULL};
+    for (int j = 0; literal[j]; j++) {
+        const char *s = literal[j];
+        size_t n = strlen(s);
+        struct reply_code code = {0};
+        for (size_t k = 0; k <= n; k++) {
+            size_t safe = utf8_stream_safe_len(s, 0, k, false);
+            TEST_ASSERT(!reply_piece_mismatch(r.response_language, code, s + safe, k - safe, s + k, n - k));
+            if (k < n) reply_code_byte(&code, s[k]);
+        }
+        TEST_ASSERT(reply_piece_mismatch(r.response_language, code, "", 0, "漢", strlen("漢")));
+        TEST_ASSERT(!reply_piece_mismatch(r.response_language, code, "", 0, "한", strlen("한")));
+    }
+    struct reply_code plain = {0};
+    TEST_ASSERT(reply_piece_mismatch(r.response_language, plain, "", 0, "좋아요~~~ 漢", strlen("좋아요~~~ 漢")));
+    TEST_ASSERT(reply_piece_mismatch(r.response_language, plain, "", 0, "/x~~~ 漢", strlen("/x~~~ 漢")));
+    TEST_ASSERT(reply_piece_mismatch(r.response_language, plain, "", 0, "\xe6`", 2));
+    TEST_ASSERT(reply_piece_mismatch(r.response_language, plain, "", 0, "\xe6\xbc~", 3));
+    TEST_ASSERT(!reply_piece_mismatch(r.response_language, plain, "한", 1, "한`" + 1, 3));
+    TEST_ASSERT(!reply_code_spans("문장~~~ 중간~~~"));
+    TEST_ASSERT(reply_piece_mismatch(r.response_language, plain, "", 0, "漢`a`", strlen("漢`a`")));
+    TEST_ASSERT(reply_piece_mismatch(r.response_language, plain, "", 0, "`a`漢", strlen("`a`漢")));
+    TEST_ASSERT(!reply_piece_mismatch(r.response_language, plain, "", 0, "`漢`한", strlen("`漢`한")));
+    TEST_ASSERT(reply_piece_mismatch(r.response_language, plain, "", 0, "\\`漢", strlen("\\`漢")));
+    TEST_ASSERT(reply_piece_mismatch(r.response_language, plain, "한", 1, "`", 1));
+    TEST_ASSERT(!reply_piece_mismatch(r.response_language, plain, "한", 1, "한" + 1, 1));
+    TEST_ASSERT(reply_piece_mismatch(r.response_language, plain, "한", 1, "\x95`", 2));
     TEST_ASSERT(!reply_code_spans(NULL) && !reply_code_spans("a ` b"));
     TEST_ASSERT(!reply_code_spans("```python\nprint(1)"));
     TEST_ASSERT(reply_code_spans("```python\nprint('`')\n```"));

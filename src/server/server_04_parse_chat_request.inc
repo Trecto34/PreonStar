@@ -72,20 +72,67 @@ static bool parse_response_language(const char **p, request *r) {
     return ok;
 }
 
-static int reply_code_spans(const char *text) {
-    int count = 0;
-    while (text && count < 2 && (text = strchr(text, '`')) != NULL) {
-        size_t width = strspn(text, "`");
-        text += width;
-        while ((text = strchr(text, '`')) != NULL) {
-            size_t n = strspn(text, "`");
-            text += n;
-            if (n == width) {
-                count++;
-                break;
+/* A delimiter can straddle tokens. Delay its width decision until the next
+ * different byte. For fences, remember up to three leading spaces and
+ * confirm a candidate closing line only at its newline or the end of input. */
+struct reply_code {
+    size_t width, run;
+    char open, mark;
+    unsigned indent;
+    bool escaped, block, first_line, closing;
+};
+
+static bool reply_code_byte(struct reply_code *s, char ch) {
+    if (s->run && ch != s->mark) {
+        if (!s->open) {
+            s->block = s->run >= 3 && s->indent <= 3;
+            if (s->mark == '`' || s->block) {
+                s->open = s->mark;
+                s->width = s->run;
+                /* A matching backtick run on the same line is inline code. */
+                s->first_line = s->mark == '`';
             }
+        } else if (s->mark == s->open) {
+            if (s->block && s->indent <= 3 && s->run >= s->width)
+                s->closing = true;
+            else if ((!s->block || s->first_line) && s->run == s->width)
+                s->open = 0;
         }
+        s->run = 0;
+        s->indent = 4;
     }
+    if (s->closing && ch != ' ' && ch != '\t' && ch != '\r') {
+        if (ch == '\n' || !ch) s->open = 0;
+        s->closing = false;
+    }
+    if (s->escaped) {
+        s->escaped = false;
+    } else if (ch == '`' || ch == '~') {
+        s->mark = ch;
+        s->run++;
+        return true;
+    } else if (!s->open && ch == '\\') {
+        s->escaped = true;
+    }
+    if (ch == '\n') {
+        s->first_line = false;
+        s->indent = 0;
+    } else if (s->indent < 4) {
+        s->indent = ch == ' ' ? s->indent + 1 : 4;
+    }
+    return s->open != 0;
+}
+
+static int reply_code_spans(const char *text) {
+    if (!text) return 0;
+    struct reply_code code = {0};
+    int count = 0;
+    /* Include the terminating byte so a closing run at EOF counts. */
+    do {
+        bool inside = code.open != 0;
+        reply_code_byte(&code, *text);
+        if (inside && !code.open && ++count == 2) break;
+    } while (*text++);
     return count;
 }
 
@@ -162,13 +209,6 @@ static bool reply_reject_once(int *ids, int n, int capacity, int candidate) {
     return true;
 }
 
-static bool reply_code_state(bool inside, const char *piece, size_t len) {
-    for (size_t i = 0; i < len; i++) {
-        if (piece[i] == '`') inside = !inside;
-    }
-    return inside;
-}
-
 static bool reply_script_mismatch(const struct reply_language *lang, const char *piece, size_t len) {
     if (!(lang->scripts & REPLY_LATIN) && len >= 3) {
         size_t start = piece[0] == ' ' ? 1 : 0;
@@ -220,6 +260,30 @@ static bool reply_candidate_mismatch(const struct reply_language *lang,
         if (reply_script_mismatch(lang, joined, need)) return true;
     }
     return reply_script_mismatch(lang, piece, len);
+}
+
+/* Try each candidate on a copy. A token can open or close a span in the
+ * middle of its text. Only sample against the prose on either side. */
+static bool reply_piece_mismatch(const struct reply_language *lang, struct reply_code code,
+                                 const char *tail, size_t pending, const char *piece, size_t len) {
+    if (!code.run && !code.closing && !memchr(piece, '`', len) && !memchr(piece, '~', len))
+        return !code.open && reply_candidate_mismatch(lang, tail, pending, piece, len);
+
+    size_t start = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (!reply_code_byte(&code, piece[i])) continue;
+        if (i > start || (!start && pending && !code.open)) {
+            /* Include the delimiter after a non-ASCII suffix so an incomplete
+             * UTF-8 sequence fails here. Keep ASCII word lengths unchanged. */
+            size_t n = i - start;
+            if (!n || (unsigned char)piece[i - 1] >= 0x80) n++;
+            if (reply_candidate_mismatch(lang, tail, start ? 0 : pending, piece + start, n))
+                return true;
+        }
+        start = i + 1;
+    }
+    return start < len && reply_candidate_mismatch(lang, tail, start ? 0 : pending,
+                                                    piece + start, len - start);
 }
 
 static bool parse_chat_request(p36_engine *e, server *s, const char *body, int def_tokens,

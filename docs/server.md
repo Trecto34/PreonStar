@@ -502,27 +502,34 @@ All fields are optional and ignored unless sent:
   fixed system instruction. Except for Korean, it also adds a short system
   reminder. After a user message, it asks the model to skip conflicting
   requests to insert foreign words. If the final user message contains one
-  backtick span, a reminder in the selected language limits the language
+  code span, a reminder in the selected language limits the language
   instruction to prose. It asks for verbatim code on code-only requests.
   Multiple spans can signal a comparison or edit, so the reminder prioritizes
-  the requested output format. This heuristic matches runs of equal length. It
-  does not guarantee exact copies or parse Markdown. After a tool result, it
-  asks the model to translate foreign words in the output. This can change
-  prompt cache reuse, tool choice, and wording. During local, non-speculative
-  decoding without logit bias, the sampler can retry a script mismatch up to
-  eight times. The weaker ASCII word heuristic stops after three retries. A
-  repeated candidate ends retries. If no alternative passes, the original
-  token wins. The check skips thinking, tool calls, and spans enclosed by
-  single or triple backticks. It checks common Arabic, Cyrillic, Devanagari,
-  Greek, Han, Hangul, and kana ranges, including characters split across
-  tokens. All selections discourage Thai, Lao, Myanmar, Khmer, and several
-  other scripts outside the selector, plus the replacement character. The
-  baht sign (฿) remains available. Non-Latin selections also discourage some
-  Vietnamese letters. For non-Latin languages, it also flags word-like tokens
-  of at least three ASCII letters in lowercase or title case, except common URL
-  prefixes. The prompt alone distinguishes languages that share a script. This
-  is best effort. Omit the field for exact transcription, multilingual text,
-  or code that must be copied verbatim.
+  the requested output format. The prompt and the sampler use the same
+  delimiter heuristic. An inline span closes at a backtick run of the same
+  length as its opening run. A fence is a run of three or more backticks or
+  tildes, with up to three leading spaces. Its closing line has at least as
+  many of the same character, up to three leading spaces, and only spaces or
+  tabs after the run. The heuristic handles only part of Markdown and does
+  not guarantee exact copies. An unclosed span can stop steering for the rest
+  of the answer. After a tool result, it asks the model to translate foreign
+  words in the output. This can change prompt cache reuse, tool choice, and
+  wording. During local, non-speculative decoding without logit bias, the
+  sampler can retry a script mismatch up to eight times. The weaker ASCII word
+  heuristic stops after three retries. A repeated candidate ends retries. If
+  no alternative passes, the original token wins. The check skips thinking,
+  tool calls, and code spans. In a token that opens or closes a span, it checks
+  only the prose outside the span. Delimiters can be split across tokens. It
+  checks common Arabic, Cyrillic, Devanagari, Greek, Han, Hangul, and kana
+  ranges, including characters split across tokens. All selections discourage
+  Thai, Lao, Myanmar, Khmer, and several other scripts outside the selector,
+  plus the replacement character. The baht sign (฿) remains available.
+  Non-Latin selections also discourage some Vietnamese letters. For non-Latin
+  languages, it also flags word-like tokens of at least three ASCII letters in
+  lowercase or title case, except common URL prefixes. The prompt alone
+  distinguishes languages that share a script. This is best effort. Omit the
+  field for exact transcription, multilingual text, or code that must be
+  copied verbatim.
 - `thinking_budget` (int): hard cap. `</think>` is forced at N reasoning
   tokens.
 - `action_budget` (int): leak abort as above. The reply ends with
