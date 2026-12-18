@@ -130,3 +130,16 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   Cause, harness only: batched scoring allocates prefill_cap × vocab f32 on GPU plus the same on host
   (2 × 2 GB at width 2048; 2 × 0.5 GB at 512 still killed on BCQ-M). Chain stopped (no third repeat).
   Fix: `--prefill-chunk 256` (2 × 254 MB). Check: BCQ-M K4V2, 3 chunks → PPL 7.5172, rc 0, min MemAvailable 732 MiB.
+
+## 2026-12-18T07:57Z — quality gate BCQ-S (HEAD bcfd27b; `tests/sealkv/quality_gate.sh`)
+
+| BCQ-S | pass@1 (QA / gen) | WikiText-2 PPL (-c 2048) | Needle ~64K (64,130 tok) | Needle ~131K (130,195 tok) | min MemAvailable @131K |
+|---|---|---|---|---|---|
+| Q8/Q4 | 1.0 / 1.0 | 6.8502 ± 0.0466 | PASS | PASS | 464 MiB |
+| Q4/Q4 | 1.0 / 1.0 | 6.8500 ± 0.0466 | PASS | (not run) | — |
+| K4V2 | 1.0 / 1.0 | 6.8479 ± 0.0467 | PASS | PASS | 915 MiB |
+| K2V2 | 1.0 / 1.0 | 6.8626 ± 0.0468 | PASS | PASS | 1078 MiB |
+
+- Needle server-side speeds (single run, through p36-server, not the speed gate): 131K prefill
+  897 / 841 / 817 t/s and decode 79.6 / 79.8 / 80.3 t/s for Q8/Q4 / K4V2 / K2V2. 0 loops in pass@1.
+- All runs rc 0, no guard kills. pass@1 BCQ-M Q8/Q4: QA 1.0, pass@1 1.0.
