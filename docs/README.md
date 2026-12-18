@@ -13,6 +13,7 @@ running. Everything else lives here.
 | [models.md](models.md) | supported model families, quants, vision support, where weights come from |
 | [llama-compat.md](llama-compat.md) | optional `compat/llama-server` drop-in for UIs that run a llama.cpp folder; BCQ pointer GGUFs |
 | [streaming.md](streaming.md) | running models that do not fit in memory |
+| [sealkv.md](sealkv.md) | optional SealKV KV cache (Qwen4, Vulkan): about half the KV memory per token for long context |
 
 ## Running it well
 

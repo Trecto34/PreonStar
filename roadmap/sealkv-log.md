@@ -143,3 +143,10 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - Needle server-side speeds (single run, through p36-server, not the speed gate): 131K prefill
   897 / 841 / 817 t/s and decode 79.6 / 79.8 / 80.3 t/s for Q8/Q4 / K4V2 / K2V2. 0 loops in pass@1.
 - All runs rc 0, no guard kills. pass@1 BCQ-M Q8/Q4: QA 1.0, pass@1 1.0.
+
+## 2026-12-18T08:43Z — docs: docs/sealkv.md (draft), index row, configuration note (HEAD f484393)
+- New `docs/sealkv.md` in the STE style of `docs/ste100-rewrite`: use cases, flags, limits, how it works,
+  memory per token, results (BCQ-S complete; BCQ-M rows and speed/context section pending), reproduce.
+- `docs/README.md` index row; `docs/configuration.md` KV section points to it.
+- `tests/sealkv/collect.sh`: copies run receipts/summaries/reports into `logs/sealkv-20261218/`
+  (own .gitignore exceptions for *.log/*.json) and writes sha256 of the binary artifacts kept outside git.

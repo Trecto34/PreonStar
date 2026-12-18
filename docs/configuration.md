@@ -58,7 +58,8 @@ Mapping of API thinking controls to prompt rendering:
 
 ## KV Cache Quantization
 
-P36 supports `f16`, `q8_0`, and `q4_0` KV rows. Select key and value types
+P36 supports `f16`, `q8_0`, and `q4_0` KV rows. Qwen4 on Vulkan also supports
+the SealKV types `sealkv4` and `sealkv2` (see [sealkv.md](sealkv.md)). Select key and value types
 independently with `-ctk` and `-ctv`:
 
 ```sh
