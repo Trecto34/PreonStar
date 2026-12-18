@@ -73,3 +73,12 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   byte-identical (timing line removed). Note: raw `-p` completion on BCQ-M is degenerate in main too
   (not caused by this branch).
 - Verdict: Phase C PASS — the default q8_0/q4_0 path is unchanged.
+
+## 2026-12-18T02:43Z — batched-decode guard; 32K functional check (HEAD 057e044)
+- `p36_sessions_full_attn_vulkan` (legacy multi-session batched decode, stores rows itself) refuses
+  SealKV. The Qwen4 batch path (`p36_qwen4_batch_full_attn`) goes through `p36_full_attn_core_vulkan`,
+  so it already gets the SealKV store/seal. QSA top-512 selection uses the separate indexer keys
+  (`idx_k_proj` → kpool), so SealKV does not touch block selection.
+- `p36-bench BCQ-S --ctx 32768 --gen-tokens 64` (one rep each, functional, not the speed gate):
+  q8_0/q4_0: raw KV 260.52 MiB, prefill 1065.18 t/s, decode 83.93 t/s, min MemAvailable 1231 MiB.
+  sealkv4/sealkv2: raw KV 168.62 MiB, prefill 933.98 t/s, decode 84.79 t/s, min MemAvailable 1338 MiB. rc 0.
