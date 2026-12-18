@@ -1279,6 +1279,7 @@ static void usage(FILE *fp) {
         "  thinking.budget_tokens starts adaptive thinking closure and selects dense effort at 8k/16k/24k.\n"
         "  Agent controls on /v1/chat/completions (all optional, off unless sent):\n"
         "    thinking_budget N     hard cap: soft </think> bias from 75%%, forced at N reasoning tokens.\n"
+        "    repetition_guard bool  stop looping chat answers with finish_reason=repetition (default off).\n"
         "    action_budget N       after thinking, N content tokens with no tool call start a reasoning-leak\n"
         "                          check; a leak ends the reply with finish_reason=action_budget.\n"
         "    stop_after_tool_call  end decoding at the first complete tool call.\n"

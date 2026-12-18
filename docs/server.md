@@ -534,6 +534,16 @@ All fields are optional and ignored unless sent:
   tokens.
 - `action_budget` (int): leak abort as above. The reply ends with
   `finish_reason: "action_budget"`.
+- `repetition_guard` (boolean, default `false`, Chat Completions only):
+  Set this to `true` to stop an exact loop in the answer. The server keeps
+  the partial answer and reports `finish_reason: "repetition"` in the
+  response or the last streaming chunk. It does not retry or remove text.
+  The check looks for at least six consecutive copies of a pattern of
+  1 to 256 bytes that span at least 192 bytes in total and contain a letter.
+  It skips reasoning, tool calls, JSON mode and code spans recognized by
+  the delimiter rules above. A pipe or tab breaks the run. It can miss
+  paraphrases and can stop intentional repetition. Leave it off for
+  verbatim copies or tasks that need repeated text.
 - `stop_after_tool_call` (bool): decoding ends at the first complete tool call.
 - Replies carry `usage.completion_tokens_details.reasoning_tokens` and
   `content_tokens`, and `usage.timings.{prefill_ms,decode_ms}` next to the

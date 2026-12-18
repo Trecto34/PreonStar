@@ -514,6 +514,9 @@ static void test_truncated_generation_semantics(void) {
     trunc_parse(&o, "I will now do it. <tool_ca", false, true, "action_budget");
     TEST_ASSERT(o.content && !strcmp(o.content, "I will now do it. ") && o.calls.len == 0);
     trunc_free(&o);
+    trunc_parse(&o, "Again. <tool_ca", false, true, "repetition");
+    TEST_ASSERT(o.content && !strcmp(o.content, "Again. ") && !strcmp(o.finish, "repetition"));
+    trunc_free(&o);
     /* non-thinking request, truncated call after prose */
     trunc_parse(&o, "Sure.\n<tool_call>\n<function=wr", false, true, "length");
     TEST_ASSERT(o.incomplete && o.content && !strcmp(o.content, "Sure.") && !o.reasoning);
@@ -1359,9 +1362,80 @@ static void test_json_owned_replacement_is_atomic(void) {
     TEST_ASSERT(!json_number(&p, &number));
 }
 
+static void test_answer_loop(void) {
+    request r;
+    request_init(&r, REQ_CHAT, 128);
+    TEST_ASSERT(!r.repetition_guard);
+    r.repetition_guard = true;
+    TEST_ASSERT(!should_canonicalize_thinking_checkpoint(&r, NULL, "repetition"));
+    request_free(&r);
+
+    /* 각 문자를 여러 토큰으로 쪼개도 완전한 UTF-8 경계에서만 중단한다. */
+    const char *phrases[] = {"again ", "반복", "同じ", "повтор ", "تكرار ", "दोबारा ", "a"};
+    for (size_t k = 0; k < sizeof(phrases) / sizeof(phrases[0]); k++) {
+        buf b = {0};
+        for (int i = 0; i < 256; i++) buf_puts(&b, phrases[k]);
+        struct answer_loop loop = {0};
+        size_t n;
+        for (n = 1; n <= b.len; n++) {
+            if (answer_loop_feed(&loop, b.ptr, n, 1, false)) break;
+        }
+        TEST_ASSERT(n >= 192 && n <= 195);
+        TEST_ASSERT(n <= b.len && utf8_stream_safe_len(b.ptr, 0, n, false) == n);
+        buf_free(&b);
+    }
+
+    buf b = {0};
+    struct answer_loop loop = {0};
+    const char *line = "This deliberately longer sentence repeats itself.\n";
+    for (int i = 1; i <= 6; i++) {
+        buf_puts(&b, line);
+        TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, strlen(line), false) == (i == 6));
+    }
+    buf_free(&b);
+
+    /* 구분선, 표, 코드, 값이 달라지는 목록과 제외 구간은 이어 붙이지 않는다. */
+    const char *ordinary[] = {"-", "123 ", "─", "| value | value |\n", "ok `x` "};
+    for (size_t k = 0; k < sizeof(ordinary) / sizeof(ordinary[0]); k++) {
+        loop = (struct answer_loop){0};
+        for (int i = 0; i < 220; i++) buf_puts(&b, ordinary[k]);
+        TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, b.len, b.len, false));
+        buf_free(&b);
+    }
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 80; i++) {
+        size_t before = b.len;
+        buf_printf(&b, "Item number %d has the same prefix.\n", i);
+        TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, b.len, b.len - before, false));
+    }
+    buf_free(&b);
+    const char *marks[] = {"`", "```\n", "~~~\n"};
+    for (size_t k = 0; k < 3; k++) {
+        loop = (struct answer_loop){0};
+        buf_puts(&b, marks[k]);
+        for (int i = 0; i < 80; i++) buf_puts(&b, "repeat ");
+        buf_puts(&b, "\n");
+        buf_puts(&b, marks[k]);
+        for (size_t i = 1; i <= b.len; i++)
+            TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, i, 1, false));
+        size_t before = b.len;
+        for (int i = 0; i < 80; i++) buf_puts(&b, "repeat ");
+        TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, b.len - before, false));
+        buf_free(&b);
+    }
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 512; i++) buf_putc(&b, 'a');
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 160, 160, false));
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 416, 256, true));
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 512, 96, false));
+    buf_free(&b);
+}
+
 static void test_chat_agent_budget_fields_parse(void) {
     request r;
     char err[160];
+    TEST_ASSERT(!parse_chat_request(NULL, NULL,
+        "{\"messages\":[],\"repetition_guard\":\"true\"}", 128, 4096, &r, err, sizeof(err)));
     /* Malformed extension values are rejected; valid ones are exercised live. */
     TEST_ASSERT(!parse_chat_request(NULL, NULL,
         "{\"messages\":[],\"action_budget\":\"x\"}", 128, 4096, &r, err, sizeof(err)));

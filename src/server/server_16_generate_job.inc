@@ -16,6 +16,51 @@ static int server_default_thinking_budget(int max_tokens) {
  * keeping the rest of the reasoning intact. */
 #define SERVER_THINK_LOOP_REPEAT_PENALTY 1.1f
 
+struct answer_loop {
+    struct reply_code code;
+    size_t prose;
+};
+
+/* 코드와 표 구분자를 건너뛴다. 이미 쌓인 답변에서 연속한 본문만 참조한다. */
+static bool answer_loop_feed(struct answer_loop *loop, const char *text, size_t len,
+                             size_t added, bool excluded) {
+    if (excluded) {
+        *loop = (struct answer_loop){0};
+        return false;
+    }
+    for (size_t i = len - added; i < len; i++) {
+        if (reply_code_byte(&loop->code, text[i]) || text[i] == '|' || text[i] == '\t')
+            loop->prose = 0;
+        else
+            loop->prose++;
+    }
+    if (loop->prose < 192 || utf8_stream_safe_len(text, 0, len, false) != len) return false;
+
+    /* 꼬리 네 바이트가 같은 후보만 대조한다. 한 주기만큼 어긋난 두 구간이
+     * 같으면 그 구간 전체가 반복이다. 토큰 분할과 관계없이 바이트로 센다. */
+    const char *end = text + len;
+    for (size_t period = 1; period <= 256 && period * 6 <= loop->prose; period++) {
+        if (memcmp(end - 4, end - 4 - period, 4)) continue;
+        size_t run = period * 6;
+        if (run < 192) run = 192;
+        if (memcmp(end - run, end - run + period, run - period)) continue;
+
+        /* 숫자와 장식용 구분선만 반복되면 허용한다. */
+        for (const char *p = end - period; p < end; ) {
+            unsigned char c = *p++;
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+            if (c < 0xc0) continue;
+            int n = utf8_expected_len(c);
+            unsigned cp = c & (0x7fu >> n);
+            for (int i = 1; i < n && p < end; i++) cp = (cp << 6) | (*p++ & 63);
+            if ((cp >= 0xc0 && cp <= 0x2af) || reply_script_of(cp) || reply_other_script(cp))
+                return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 static void generate_job(server *s, server_slot *slot, job *j) {
     char err[160];
     err[0] = '\0';
@@ -270,6 +315,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
     buf text = {0};
     struct reply_code reply_code = {0};
+    struct answer_loop answer_loop = {0};
+    const bool guard_answer = j->req.repetition_guard && !j->req.json_mode;
     p36_tokens generated_tokens = {0};
     size_t plain_stream_pos = 0;
     size_t stop_scan_from = 0;
@@ -1111,6 +1158,15 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                                 completion, saw_tool_start ? 1 : 0, saw_tool_end ? 1 : 0);
                     next_tool_progress += 128;
                 }
+            }
+
+            if (guard_answer && answer_loop_feed(&answer_loop, text.ptr, text.len, piece_len,
+                    was_thinking || thinking.inside || saw_tool_start ||
+                    qwen_tool_decode_state_is_tool(qwen_tool_tracker.decode))) {
+                finish = "repetition";
+                stop_decode = true;
+                trace_event(s, trace_id, "answer loop after %d generated tokens", completion);
+                break;
             }
 
             if (completion >= next_decode_log) {

@@ -240,7 +240,7 @@ static bool should_canonicalize_thinking_checkpoint(const request *r,
     if (r->prompt_preserves_reasoning) return false;
     if (!p36_think_mode_enabled(r->think_mode)) return false;
     if (finish && (!strcmp(finish, "error") || !strcmp(finish, "length") ||
-                   !strcmp(finish, "action_budget"))) return false;
+                   !strcmp(finish, "action_budget") || !strcmp(finish, "repetition"))) return false;
     if (thinking && thinking->inside) return false;
     return true;
 }

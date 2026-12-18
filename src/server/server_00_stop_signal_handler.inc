@@ -930,6 +930,7 @@ typedef struct {
     struct { bool enabled, hit; int tokens; double restore_ms, build_ms; } sys_ckpt;
     bool incomplete_tool_call;   /* a truncated tool call was discarded (never returned as text) */
     bool thinking_budget_hard;   /* top-level thinking_budget: force </think> at the cap */
+    bool repetition_guard;
     int action_budget;           /* post-think content tokens before the leak check; 0 = off */
     bool stop_after_tool_call;   /* end decode at the first complete tool call */
     int reasoning_tokens;        /* filled after decode, reported in usage */

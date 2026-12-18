@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Optional repetition guard for chat answers
+
+- Set `repetition_guard` to `true` in Chat Completions to stop a repeated
+  passage and keep the partial answer with `finish_reason: "repetition"`.
+  The default behavior and the thinking loop guard are unchanged.
+
 ## 2026-12-12
 
 ### BCQ: decode attention span follows the context length
