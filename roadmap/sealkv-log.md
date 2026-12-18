@@ -190,3 +190,26 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   K2V2 at 229376. Server-buffer math from the 136000 runs: non-KV buffers ≈ 542 MiB; KV Q8/Q4 1079 MiB,
   Q4/Q4 747 MiB (projected), K4V2 611 MiB, K2V2 ≈ 466 MiB. So K4V2 saves only ~135 MiB over Q4/Q4 at 131K,
   K2V2 ~280 MiB. The probe on Q4/Q4 checks this.
+
+## 2026-12-18T14:55Z — short speed gate complete (120/120 rows, rc 0); 131K harness fix
+- Aggregate: `python3 tests/sealkv/speed_table.py ~/q36-runs/sealkv/speed/summary.tsv` (mean, min..max of 3 reps).
+  Key rows (prefill t/s / decode t/s, mean of 3):
+
+| Pack | Cache | 2K | 8K | 32K | 2K MTP | 32K MTP |
+|---|---|---|---|---|---|---|
+| S | Q8/Q4 | 866 / 95.6 | 1065 / 92.1 | 997 / 79.8 | 821 / 140.0 | 1003 / 127.1 |
+| S | Q4/Q4 | 821 / 91.7 | 934 / 89.4 | 972 / 78.7 | 793 / 138.4 | 877 / 126.1 |
+| S | K4V2 | 1003 / 94.3 | 965 / 92.6 | 967 / 81.9 | 952 / 119.8 | 884 / 131.0 |
+| S | K2V2 | 977 / 95.0 | 1026 / 91.8 | 969 / 81.6 | 944 / 119.6 | 936 / 125.7 |
+| M | Q8/Q4 | 1007 / 99.2 | 1027 / 95.6 | 1040 / 81.9 | 895 / 123.6 | 975 / 133.8 |
+| M | Q4/Q4 | 812 / 94.7 | 1008 / 91.6 | 1021 / 83.8 | 790 / 148.4 | 956 / 126.6 |
+| M | K4V2 | 975 / 98.3 | 1007 / 94.6 | 984 / 87.1 | 910 / 156.6 | 922 / 132.6 |
+| M | K2V2 | 954 / 82.0* | 995 / 95.4 | 975 / 89.5 | 924 / 122.6 | 908 / 138.1 |
+
+  *M K2V2 2K decode: one rep at 52.2 t/s (others 96.7, 97.0); median 96.7.
+- Verdict: decode MTP-off is equal at 2K-8K and +3-9% at 32K with SealKV. Prefill: S Q8/Q4 2K has a cold
+  outlier (637, 466 with MTP); against the 8K/32K rows SealKV prefill is 0-9% slower. MTP decode varies
+  ±15% between configs from acceptance noise (temperature-0 drafts on one prompt); no consistent sign.
+- 131K bug: `tests/long_context_security_prompt.txt` has 37,110 tokens; p36-bench refused ctx 131072 (rc 1, no
+  memory issue). Two rc-1 rows removed and moved to `bad131k/`. Fix: `bench1.sh` takes `PROMPT`; the 131K
+  phase generates `prompt-140k.txt` (mkprompt.py, 440000 chars, ~143K tokens).

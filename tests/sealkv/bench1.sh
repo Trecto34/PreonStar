@@ -7,7 +7,7 @@ OUT=$1 TAG=$2 PACK=$3 CTK=$4 CTV=$5 CTX=$6 GEN=$7; shift 7
 mkdir -p "$OUT"
 log=$OUT/$TAG.log
 P36_BENCH_SPEC_TRACE=1 tests/sealkv/guard.sh "$log" -- ./p36-bench -m "$PACK" --vulkan \
-  --prompt-file tests/long_context_security_prompt.txt --ctx-start $CTX --ctx-max $CTX --step-incr $CTX \
+  --prompt-file "${PROMPT:-tests/long_context_security_prompt.txt}" --ctx-start $CTX --ctx-max $CTX --step-incr $CTX \
   --gen-tokens $GEN -ctk $CTK -ctv $CTV "$@" > /dev/null 2>&1
 row=$(grep -E "^$CTX," "$log" | tail -1)
 done_l=$(grep "^=== done" "$log" | tail -1)

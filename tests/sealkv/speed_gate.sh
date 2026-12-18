@@ -26,6 +26,9 @@ for r in 1 2 3; do for pn in S M; do P=$S; [ $pn = M ] && P=$M
   done; done; done
 fi
 if [ "${PHASE:-all}" != short ]; then
+# the default bench prompt has 37,110 tokens: 131K runs need a longer one (repo markdown, ~143K tokens)
+[ -s "$OUT/prompt-140k.txt" ] || python3 tests/sealkv/mkprompt.py . 440000 "$OUT/prompt-140k.txt"
+export PROMPT=$OUT/prompt-140k.txt
 for r in 1 2 3; do for pn in S M; do P=$S; [ $pn = M ] && P=$M
   for c in q8_0:q4_0 sealkv4:sealkv2 sealkv2:sealkv2; do k=${c%:*} v=${c#*:}
     run ${pn}_${k}${v}_c131072_off_r$r $P $k $v 131072 64
