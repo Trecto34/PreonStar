@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-18
+
+### Release binaries
+
+- `make dist` packs the 7 binaries, the SPIR-V shaders, `download_model.sh`, LICENSE and README
+  into `dist/preonstar-<version>-linux-x86_64.tar.gz` with `SHA256SUMS`. The binaries load the shaders
+  from their own folder, so the tarball runs from anywhere.
+- Every binary takes `--version` (from `git describe --tags --match 'v*'`).
+- `.github/workflows/release.yml`: a manual run builds the tarball (`ubuntu-22.04`, `-march=x86-64-v3`)
+  as a workflow artifact; a `v*` tag also creates a draft GitHub Release. Steps:
+  [QA_BEFORE_RELEASES.md](QA_BEFORE_RELEASES.md#13-binary-release).
+
+### SealKV KV cache
+
+- Opt-in compressed KV cache for Qwen4 on Vulkan: `-ctk sealkv4 -ctv sealkv2` (K4V2) and
+  `-ctk sealkv2 -ctv sealkv2` (K2V2). On BCQ-M it holds about 175K (K4V2) and 250K (K2V2) tokens.
+  See [docs/sealkv.md](docs/sealkv.md).
+
 ## 2026-12-12
 
 ### BCQ: decode attention span follows the context length

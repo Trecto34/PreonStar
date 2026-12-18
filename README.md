@@ -145,7 +145,20 @@ perplexity and KL tool.
 
 ## Quickstart
 
-On Debian/Ubuntu, install the toolchain, build, and download a model:
+Prebuilt Linux x86-64 binaries are on the
+[Releases](https://github.com/Trecto34/PreonStar/releases) page. They need glibc 2.35 or newer (Debian 12,
+Ubuntu 22.04 and newer), a CPU with AVX2 (`x86-64-v3`), the Vulkan loader, and Mesa RADV. They are
+validated on the BC-250 only. Unpack, check, and download a model into the same folder:
+
+```sh
+tar xzf preonstar-*-linux-x86_64.tar.gz && cd preonstar-*-linux-x86_64
+sha256sum -c SHA256SUMS && ./p36 --version
+./download_model.sh q2-imatrix
+```
+
+The binaries load their shaders from `vulkan/` next to them, so the folder can live anywhere.
+
+To build from source on Debian/Ubuntu, install the toolchain, build, and download a model:
 
 ```sh
 sudo apt-get update && sudo apt-get install -y build-essential glslang-tools libvulkan-dev

@@ -1,0 +1,66 @@
+name: release
+
+# Builds the portable Linux x86-64 tarball: the 7 binaries plus the SPIR-V shaders they load from
+# their own folder. A manual run (Actions > release > Run workflow) only uploads the tarball as a
+# workflow artifact, for a dry run. Pushing a v* tag also creates a DRAFT GitHub Release with the
+# tarball attached; a maintainer reviews it and clicks Publish.
+# Hosted runners have no GPU: run the BC-250 check in QA_BEFORE_RELEASES.md before tagging.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # glibc 2.35: the binaries also run on Debian 12, Ubuntu 22.04 and every newer distro.
+    runs-on: ubuntu-22.04
+    env:
+      # -march=native (the Makefile default) would only run on the runner's CPU model.
+      # x86-64-v3 = AVX2/FMA: Zen 2 (BC-250) and newer, Intel Haswell and newer.
+      NATIVE_CPU_FLAG: -march=x86-64-v3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # git describe needs the tags for --version
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libvulkan-dev
+
+      # Same pinned glslang as ci.yml: the distro one rejects some shaders.
+      - name: Newer glslang
+        run: |
+          curl -fsSL -o /tmp/glslang.tar.gz \
+            https://github.com/KhronosGroup/glslang/releases/download/16.5.0/glslang-16.5.0-linux-x86_64-release.tar.gz
+          echo "b9b1f96acb898a62251b171f7695efcecfc206a530299054071919b06820f657  /tmp/glslang.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/glslang"
+          tar xzf /tmp/glslang.tar.gz -C "$HOME/glslang"
+          echo "$HOME/glslang/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: make -j"$(nproc)" NATIVE_CPU_FLAG="$NATIVE_CPU_FLAG" all p36-perplexity
+
+      - name: Model-free, GPU-free test gate
+        run: make check NATIVE_CPU_FLAG="$NATIVE_CPU_FLAG"
+
+      - name: Package
+        run: |
+          make dist NATIVE_CPU_FLAG="$NATIVE_CPU_FLAG"
+          for b in dist/preonstar-*/p36*; do "$b" --version; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preonstar-linux-x86_64
+          path: dist/*.tar.gz*
+
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.tar.gz.sha256 \
+            --draft --verify-tag --title "PreonStar $GITHUB_REF_NAME" --generate-notes

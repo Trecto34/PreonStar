@@ -2119,6 +2119,7 @@ dist: $(INSTALL_BINS) $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS)
 	install -m644 $(VULKAN_SHADERS) dist/$(DIST_NAME)/vulkan/
 	install -m644 $(VULKAN_W32_SHADERS) dist/$(DIST_NAME)/vulkan_w32/
 	install -m644 LICENSE README.md dist/$(DIST_NAME)/
+	install -m755 download_model.sh dist/$(DIST_NAME)/
 	cd dist/$(DIST_NAME) && sha256sum $(INSTALL_BINS) vulkan/*.spv vulkan_w32/*.spv > SHA256SUMS
 	tar -C dist -czf dist/$(DIST_NAME).tar.gz $(DIST_NAME)
 	cd dist && sha256sum $(DIST_NAME).tar.gz > $(DIST_NAME).tar.gz.sha256

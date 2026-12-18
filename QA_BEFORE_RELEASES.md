@@ -223,3 +223,22 @@ Record:
 
 Do not publish when a required host or model was unavailable without stating
 the missing coverage explicitly in the release notes.
+
+## 13. Binary release
+
+Versions are dates: `vYYYY.MM.DD`, with `.N` for a second release on the same day. The
+`release` workflow (`.github/workflows/release.yml`) builds on `ubuntu-22.04` with
+`NATIVE_CPU_FLAG=-march=x86-64-v3`, runs `make check`, and runs `make dist`. Hosted runners have
+no GPU, so the BC-250 steps below are the inference gate.
+
+1. Dry run: Actions > release > Run workflow on `main`. On the BC-250, download the
+   artifact with `gh run download <run-id> -n preonstar-linux-x86_64`.
+2. Unpack it outside the checkout and run `sha256sum -c SHA256SUMS` and `./p36 --version`.
+3. Compare it with a native build (`make`) of the same commit. Run `p36-bench -n 8 --ctx-start 2048
+   --ctx-max 2048 --dump-frontier-logits-dir DIR` with each, on one BCQ and one GGUF model, and
+   `cmp` the dumps. Record any difference. A short `p36-bench` run (2K, 3 alternating reps) must be
+   within noise of the native build.
+4. Tag and push: `git tag -a vYYYY.MM.DD -m "PreonStar vYYYY.MM.DD" && git push origin vYYYY.MM.DD`.
+   The workflow creates a draft release with the tarball and its `.sha256`.
+5. Edit the draft notes: the changelog entries since the last tag, "validated on BC-250 only; other
+   Vulkan GPUs use untuned fallbacks", and the step 3 results. Then publish.
