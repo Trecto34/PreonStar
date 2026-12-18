@@ -270,3 +270,21 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   ceiling.sh takes an explicit char count (`K,V:CTX:CHARS`).
 - Round 3 (one run each): Q4/Q4 163840 (490000 chars, same fill as the K4V2 163840 PASS), K4V2 180224
   (528000 chars, ~175K tokens), K2V2 262144 (742000 chars, ~252K tokens).
+
+## 2026-12-18T23:10Z — BCQ-M ceiling round 3 (HEAD 80b6d0c): final ceiling table
+
+| Cache | -c | Prompt tokens | Server ctx buffers | Needle | Prefill / decode | min MemAvailable |
+|---|---|---|---|---|---|---|
+| Q4/Q4 | 163840 | 160.8K (sent) | 1490.2 MiB | **GUARD KILL** during prefill | — | 213 MiB |
+| K4V2 | 180224 | 174468 | 1423.5 MiB | PASS | 784 / 75.2 | 291 MiB |
+| K2V2 | 262144 | 251499 | 1616.5 MiB | PASS | 676 / 66.3 | 256 MiB |
+
+- The earlier undersized K4V2 180224 run (163591 tokens) is in `ceiling/undersized/`.
+- BCQ-M, MTP off, filled context through p36-server (all runs, one each):
+  Q8/Q4 130.8K KILL (82) · Q4/Q4 131.0K PASS (383), 160.8K KILL (213) · K4V2 130.8K PASS (383),
+  160.6K PASS (392), 174.5K PASS (291) · K2V2 130.8K PASS (568), 214.5K PASS (339), 251.5K PASS (256).
+- Verdict: ≥ 150K comfortable MET (K4V2 160.6K at 392 MiB; K2V2 214.5K at 339 MiB). ≥ 250K hard ceiling
+  MET by K2V2 only, at the edge (251.5K, 6 MiB above the guard); 300K not reached. Q4/Q4 tops out between
+  131K and 160K, so SealKV adds at least ~15K (K4V2) and ~90K-120K (K2V2) of usable context over Q4/Q4, and
+  K4V2 ~45K / K2V2 ~120K over the 131K that Q8/Q4 cannot hold.
+- Harness: collect.sh now copies ceiling/, quarantined runs and the chain drivers.
