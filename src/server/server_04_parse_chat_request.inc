@@ -347,6 +347,11 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
                 free(key);
                 goto bad;
             }
+        } else if (!strcmp(key, "repetition_guard")) {
+            if (!json_bool(&p, &r->repetition_guard)) {
+                free(key);
+                goto bad;
+            }
         } else if (!strcmp(key, "response_language")) {
             if (!parse_response_language(&p, r)) {
                 free(key);

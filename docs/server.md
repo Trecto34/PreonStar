@@ -534,6 +534,32 @@ All fields are optional and ignored unless sent:
   tokens.
 - `action_budget` (int): leak abort as above. The reply ends with
   `finish_reason: "action_budget"`.
+- `repetition_guard` (boolean, default `false`, Chat Completions only):
+  Set this to `true` to stop generation when the final answer loops.
+  The server returns the partial answer with `finish_reason: "repetition"`
+  in the response or final choice chunk. Enable it only if the client
+  accepts this server-specific value. The server never retries or retracts
+  streamed text. It checks complete UTF-8 characters as they arrive and
+  retains all complete characters in the triggering token, dropping only
+  an incomplete trailing character.
+
+  The guard uses the same loop detector as the thinking loop guard
+  (`p36_loopguard.h`), without its near-equal line rule. It stops on
+  either of these patterns at the end of the answer:
+
+  - 12 equal lines in sequence. Each line has 12 bytes or more after
+    leading and trailing spaces are removed. Blank lines are ignored.
+  - A byte cycle of 16 to 256 bytes that repeats 8 times, 256 bytes or
+    more in total, with 4 or more different bytes in the cycle. A shorter
+    phrase that repeats also matches, through a multiple of its length.
+
+  Lines that differ only by a counter ("Item 1 ...", "Item 2 ...") do not
+  match. Reasoning, tool calls and JSON mode are excluded. Code spans,
+  pipes and tabs restart the check, so code blocks and table rows never
+  stop. The token that closes reasoning is skipped even if it also begins
+  the answer. The guard can miss paraphrases and can stop intentional
+  repetition. Leave it off for verbatim copying, encoded data and tasks
+  that require repeated text.
 - `stop_after_tool_call` (bool): decoding ends at the first complete tool call.
 - Replies carry `usage.completion_tokens_details.reasoning_tokens` and
   `content_tokens`, and `usage.timings.{prefill_ms,decode_ms}` next to the

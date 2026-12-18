@@ -56,6 +56,14 @@ Mapping of API thinking controls to prompt rendering:
   `chat_template_kwargs:{"enable_thinking":false}`. Both profiles use the
   ` thinking\n\n</think>\n\n` non-thinking prefix.
 
+## Final answer repetition
+
+Chat Completions accepts `"repetition_guard": true` per request. It is off
+by default and independent of thinking controls and `response_language`.
+Clients must accept a partial answer with `finish_reason: "repetition"`.
+See [server extension fields](server.md#server-extension-fields-v1chatcompletions)
+for the patterns and exclusions.
+
 ## KV Cache Quantization
 
 p36 supports `f16`, `q8_0`, and `q4_0` KV rows. Qwen4 on Vulkan also supports

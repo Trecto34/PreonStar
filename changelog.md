@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Optional repetition guard for chat answers
+
+- Set `repetition_guard` to `true` in Chat Completions to stop an answer
+  that loops (12 equal lines, or a passage that repeats 8 times). The
+  server keeps the partial answer with `finish_reason: "repetition"`.
+  It uses the thinking loop detector without its near-equal line rule.
+  Code, tables, reasoning and tool calls are not checked. Off by default.
+  Based on PR #44 by renovys.
+
 ## 2026-12-18
 
 ### Release binaries

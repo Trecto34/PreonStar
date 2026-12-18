@@ -26,6 +26,7 @@
 #include "server_13_kv_cache_open.inc"
 #include "server_14_telemetry.inc"
 #include "server_15_trace_event.inc"
+#include "server_15a_answer_loop.inc"
 #include "server_16_generate_job.inc"
 #include "server_17_read_http_request.inc"
 #include "server_18_parse_options.inc"

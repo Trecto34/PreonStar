@@ -76,6 +76,10 @@ typedef struct {
     char text[AGENT_REPETITION_WINDOW_BYTES];
     size_t len;
     size_t unchecked;
+    /* Skip the near-equal line rule.  The answer guard sets it: a list whose
+     * lines differ only by a counter ("Item 1 ...", "Item 2 ...") is normal
+     * output there, while greedy loops repeat exactly. */
+    bool exact_only;
 } agent_repetition_detector;
 
 static void agent_repetition_trim_line(const char *text, agent_line_span span,
@@ -136,7 +140,8 @@ static bool agent_repetition_short_period(const char *text, size_t len) {
  * many consecutive near-identical lines, or an exact byte period repeated at
  * least eight times. Ordinary repeated syntax separated by distinct content
  * therefore does not trip the detector. */
-static bool agent_repetition_text_detected(const char *text, size_t len) {
+static bool agent_repetition_text_detected_mode(const char *text, size_t len,
+                                                bool near_lines) {
     if (!text || len < 128) return false;
 
     agent_line_spans spans = {0};
@@ -158,7 +163,7 @@ static bool agent_repetition_text_detected(const char *text, size_t len) {
             !memcmp(text + start, text + reference_start, line_len)) {
             exact_run++;
             near_run++;
-        } else if (agent_repetition_lines_near(
+        } else if (near_lines && agent_repetition_lines_near(
                        text + start, line_len,
                        text + reference_start, reference_len)) {
             near_run++;
@@ -201,6 +206,10 @@ static bool agent_repetition_text_detected(const char *text, size_t len) {
     return false;
 }
 
+static P36_MAYBE_UNUSED bool agent_repetition_text_detected(const char *text, size_t len) {
+    return agent_repetition_text_detected_mode(text, len, true);
+}
+
 static bool agent_repetition_detector_feed(agent_repetition_detector *d,
                                            const char *text, size_t len) {
     if (!d || !text || !len) return false;
@@ -219,7 +228,7 @@ static bool agent_repetition_detector_feed(agent_repetition_detector *d,
     bool newline = memchr(text, '\n', len) || memchr(text, '\r', len);
     if (d->unchecked < 32 && !newline) return false;
     d->unchecked = 0;
-    return agent_repetition_text_detected(d->text, d->len);
+    return agent_repetition_text_detected_mode(d->text, d->len, !d->exact_only);
 }
 
 /* Variant for thinking streams, where a two- or three-byte cycle ("#? ") is a

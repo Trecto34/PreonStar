@@ -270,6 +270,9 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
     buf text = {0};
     struct reply_code reply_code = {0};
+    const bool guard_answer = answer_guard_enabled(&j->req);
+    struct answer_loop answer_loop;
+    if (guard_answer) answer_loop = (struct answer_loop){0};
     p36_tokens generated_tokens = {0};
     size_t plain_stream_pos = 0;
     size_t stop_scan_from = 0;
@@ -1111,6 +1114,25 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                                 completion, saw_tool_start ? 1 : 0, saw_tool_end ? 1 : 0);
                     next_tool_progress += 128;
                 }
+            }
+
+            if (guard_answer && answer_loop_feed(&answer_loop, text.ptr, text.len, piece_len,
+                    was_thinking || thinking.inside || saw_tool_start ||
+                    qwen_tool_decode_state_is_tool(qwen_tool_tracker.decode))) {
+                finish = "repetition";
+                if (answer_loop.valid_len < text.len) {
+                    /* Cutting a partial UTF-8 tail splits a token: drop the session. */
+                    text.len = answer_loop.valid_len;
+                    text.ptr[text.len] = '\0';
+                    pthread_mutex_lock(&s->inference_mu);
+                    p36_session_invalidate(slot->session);
+                    pthread_mutex_unlock(&s->inference_mu);
+                    session_dropped = true;
+                    text_stop = true;
+                }
+                stop_decode = true;
+                trace_event(s, trace_id, "answer loop after %d generated tokens", completion);
+                break;
             }
 
             if (completion >= next_decode_log) {

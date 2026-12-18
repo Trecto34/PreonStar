@@ -27,8 +27,9 @@ made in earlier ones.
 | `server_13_kv_cache_open.inc` | 1046 | `kv_cache_sweep_orphans` |
 | `server_14_telemetry.inc` | 574 | `telemetry_create` |
 | `server_15_trace_event.inc` | 1098 | `trace_event` |
-| `server_16_generate_job.inc` | 1206 | `server_default_thinking_budget` |
+| `server_15a_answer_loop.inc` | 50 | `answer_guard_enabled` |
+| `server_16_generate_job.inc` | 1685 | `server_default_thinking_budget` |
 | `server_17_read_http_request.inc` | 1273 | `recv_with_deadline` |
 | `server_18_parse_options.inc` | 5538 | `parse_options` |
 
-Total: 19 fragments, 19867 lines.
+The answer loop guard runs only for opted-in Chat Completions requests. See [server options](../../docs/server.md) for the detection rules.

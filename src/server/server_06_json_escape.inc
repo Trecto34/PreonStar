@@ -778,7 +778,8 @@ static bool parse_generated_message_for_response_with_orders(const char *text,
     if (recovered_out) *recovered_out = false;
     if (incomplete_tool_out) *incomplete_tool_out = false;
     const char *fin = finish_io && *finish_io ? *finish_io : "stop";
-    const bool cut = !strcmp(fin, "length") || !strcmp(fin, "action_budget");
+    const bool cut = !strcmp(fin, "length") || !strcmp(fin, "action_budget") ||
+                     !strcmp(fin, "repetition");
 
     bool parsed_ok = parse_generated_message_with_orders(text ? text : "", thinking, orders,
                                                          content_out, reasoning_out, calls);

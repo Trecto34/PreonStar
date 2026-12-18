@@ -871,6 +871,7 @@ static void p36_server_unit_tests_run(void) {
     test_reasoning_effort_mapping();
     test_qwen38_effort_prompt();
     test_api_thinking_controls_parse();
+    test_answer_loop();
     test_chat_agent_budget_fields_parse();
     test_truncated_generation_semantics();
     test_truncated_stream_never_leaks_markup();

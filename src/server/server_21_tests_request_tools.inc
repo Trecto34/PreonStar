@@ -514,6 +514,9 @@ static void test_truncated_generation_semantics(void) {
     trunc_parse(&o, "I will now do it. <tool_ca", false, true, "action_budget");
     TEST_ASSERT(o.content && !strcmp(o.content, "I will now do it. ") && o.calls.len == 0);
     trunc_free(&o);
+    trunc_parse(&o, "Again. <tool_ca", false, true, "repetition");
+    TEST_ASSERT(o.content && !strcmp(o.content, "Again. ") && !strcmp(o.finish, "repetition"));
+    trunc_free(&o);
     /* non-thinking request, truncated call after prose */
     trunc_parse(&o, "Sure.\n<tool_call>\n<function=wr", false, true, "length");
     TEST_ASSERT(o.incomplete && o.content && !strcmp(o.content, "Sure.") && !o.reasoning);
@@ -1359,9 +1362,118 @@ static void test_json_owned_replacement_is_atomic(void) {
     TEST_ASSERT(!json_number(&p, &number));
 }
 
+/* Feed b from byte `from` in pieces of `step` bytes, as decode would. */
+static bool answer_loop_feed_bytes(struct answer_loop *loop, const buf *b, size_t from,
+                                   size_t step, size_t *hit_len) {
+    for (size_t prev = from; prev < b->len;) {
+        size_t n = prev + step < b->len ? prev + step : b->len;
+        if (answer_loop_feed(loop, b->ptr, n, n - prev, false)) {
+            if (hit_len) *hit_len = n;
+            return true;
+        }
+        prev = n;
+    }
+    return false;
+}
+
+static void test_answer_loop(void) {
+    request r;
+    request_init(&r, REQ_CHAT, 128);
+    TEST_ASSERT(!answer_guard_enabled(&r));
+    r.repetition_guard = true;
+    TEST_ASSERT(answer_guard_enabled(&r));
+    r.json_mode = 1;
+    TEST_ASSERT(!answer_guard_enabled(&r));
+    r.json_mode = 0;
+    r.api = API_RESPONSES;
+    TEST_ASSERT(!answer_guard_enabled(&r));
+    r.api = API_ANTHROPIC;
+    TEST_ASSERT(!answer_guard_enabled(&r));
+    r.api = API_OPENAI;
+    r.kind = REQ_COMPLETION;
+    TEST_ASSERT(!answer_guard_enabled(&r));
+    r.kind = REQ_CHAT;
+    TEST_ASSERT(!should_canonicalize_thinking_checkpoint(&r, NULL, "repetition"));
+    request_free(&r);
+
+    buf b = {0};
+    struct answer_loop loop;
+
+    /* A short phrase cycle is caught through a multiple of its period, in any
+     * script.  Pieces of 1 and 2 bytes end inside characters: the cut point
+     * never keeps a partial character and never drops a complete one. */
+    const char *phrases[] = {"again ", "반복 ", "повтор ", "同じ文章 "};
+    for (size_t k = 0; k < sizeof(phrases) / sizeof(phrases[0]); k++) {
+        for (int i = 0; i < 256; i++) buf_puts(&b, phrases[k]);
+        for (size_t step = 1; step <= 2; step++) {
+            loop = (struct answer_loop){0};
+            size_t hit = 0;
+            TEST_ASSERT(answer_loop_feed_bytes(&loop, &b, 0, step, &hit));
+            TEST_ASSERT(hit <= 512);
+            TEST_ASSERT(loop.valid_len <= hit && hit <= loop.valid_len + 3);
+            TEST_ASSERT(utf8_stream_safe_len(b.ptr, 0, loop.valid_len, false) == loop.valid_len);
+            TEST_ASSERT(utf8_stream_safe_len(b.ptr, 0, hit, false) == loop.valid_len);
+        }
+        buf_free(&b);
+    }
+
+    /* Equal lines stop; a list whose lines differ only by a counter does not. */
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 12; i++) buf_puts(&b, "This deliberately longer sentence repeats itself.\n");
+    TEST_ASSERT(answer_loop_feed_bytes(&loop, &b, 0, 7, NULL));
+    buf_free(&b);
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 120; i++) buf_printf(&b, "Item number %d has the same prefix.\n", i);
+    TEST_ASSERT(!answer_loop_feed_bytes(&loop, &b, 0, 5, NULL));
+    buf_free(&b);
+
+    /* Code blocks, inline code, table rows and tab-separated columns repeat on
+     * purpose: each one restarts the window, so none of them stops. */
+    const char *ordinary[] = {"| value | value | value |\n", "col\tcol\tcol\tcol\n",
+                              "ok `same code here` ", "-", "─"};
+    for (size_t k = 0; k < sizeof(ordinary) / sizeof(ordinary[0]); k++) {
+        loop = (struct answer_loop){0};
+        for (int i = 0; i < 220; i++) buf_puts(&b, ordinary[k]);
+        TEST_ASSERT(!answer_loop_feed_bytes(&loop, &b, 0, 3, NULL));
+        buf_free(&b);
+    }
+    const char *fences[] = {"```\n", "~~~\n"};
+    for (size_t k = 0; k < 2; k++) {
+        loop = (struct answer_loop){0};
+        buf_puts(&b, fences[k]);
+        for (int i = 0; i < 40; i++) buf_puts(&b, "    repeat(this, line);\n");
+        buf_puts(&b, fences[k]);
+        TEST_ASSERT(!answer_loop_feed_bytes(&loop, &b, 0, 4, NULL));
+        /* Prose after the fence closes is checked again. */
+        size_t from = b.len;
+        for (int i = 0; i < 80; i++) buf_puts(&b, "repeat the same words ");
+        TEST_ASSERT(answer_loop_feed_bytes(&loop, &b, from, 4, NULL));
+        buf_free(&b);
+    }
+    /* A strikethrough tilde inside a line does not open a fence. */
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 80; i++) buf_puts(&b, "a ~~struck~~ word again ");
+    TEST_ASSERT(answer_loop_feed_bytes(&loop, &b, 0, 4, NULL));
+    buf_free(&b);
+
+    /* Reasoning and tool text are never counted: a loop that started there
+     * needs a full fresh run in the answer before it stops. */
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 64; i++) buf_puts(&b, "loop text ");
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, b.len, b.len, true));
+    size_t from = b.len;
+    for (int i = 0; i < 20; i++) buf_puts(&b, "loop text ");
+    TEST_ASSERT(!answer_loop_feed_bytes(&loop, &b, from, 10, NULL));
+    for (int i = 0; i < 20; i++) buf_puts(&b, "loop text ");
+    TEST_ASSERT(answer_loop_feed_bytes(&loop, &b, from + 200, 10, NULL));
+    buf_free(&b);
+}
+
 static void test_chat_agent_budget_fields_parse(void) {
     request r;
     char err[160];
+    TEST_ASSERT(!parse_chat_request(NULL, NULL,
+        "{\"messages\":[],\"repetition_guard\":\"true\"}", 128, 4096, &r, err, sizeof(err)));
     /* Malformed extension values are rejected; valid ones are exercised live. */
     TEST_ASSERT(!parse_chat_request(NULL, NULL,
         "{\"messages\":[],\"action_budget\":\"x\"}", 128, 4096, &r, err, sizeof(err)));
