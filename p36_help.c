@@ -350,7 +350,7 @@ static void print_server_thinking(FILE *fp, const help_colors *c) {
     title(fp, c, "Server Thinking Defaults");
     para(fp, c, "Qwen3.8 chat requests default to xhigh; Qwen3.6 uses thinking on/off.");
     para(fp, c, "thinking.budget_tokens starts adaptive thinking closure; Qwen3.8 maps budgets through 8k/16k/24k to low/medium/high, then xhigh.");
-    para(fp, c, "Agent controls on /v1/chat/completions: thinking_budget (hard cap, soft close from 75%), action_budget (post-think leak abort, finish_reason=action_budget), repetition_guard (optional answer loop stop, finish_reason=repetition), stop_after_tool_call.");
+    para(fp, c, "Agent controls on /v1/chat/completions: thinking_budget (hard cap, soft close from 75%), action_budget (post-think leak abort, finish_reason=action_budget), repetition_guard (stop repeated passages, list items or number chains, off by default, finish_reason=repetition), stop_after_tool_call.");
     para(fp, c, "A truncated tool call is discarded and flagged incomplete_tool_call=true; it is never returned as assistant text.");
     para(fp, c, "reasoning_effort=max or output_config.effort=max requests Think Max.");
     para(fp, c, "Think Max requires --ctx >= 98304; smaller contexts use high.");

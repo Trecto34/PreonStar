@@ -5,7 +5,8 @@
 ### Optional repetition guard for chat answers
 
 - Set `repetition_guard` to `true` in Chat Completions to stop a repeated
-  passage and keep the partial answer with `finish_reason: "repetition"`.
+  passage, repeated list items or a looping number chain. The server
+  keeps the partial answer with `finish_reason: "repetition"`.
   The default behavior and the thinking loop guard are unchanged.
 
 ## 2026-12-12

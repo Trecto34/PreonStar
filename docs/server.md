@@ -535,19 +535,45 @@ All fields are optional and ignored unless sent:
 - `action_budget` (int): leak abort as above. The reply ends with
   `finish_reason: "action_budget"`.
 - `repetition_guard` (boolean, default `false`, Chat Completions only):
-  Set this to `true` to stop an exact loop in the answer. The server keeps
-  the partial answer and reports `finish_reason: "repetition"` in the
-  response or the last streaming chunk. This is a server-specific finish
-  reason. Enable it only if the client can handle that value. The server
-  does not retry or retract streamed text. It checks the complete UTF-8
-  prefix even when a token ends partway through a character. On a hit it
-  discards only the incomplete trailing bytes held back from the stream.
-  The check looks for at least six consecutive copies of a pattern of
-  1 to 256 bytes that span at least 192 bytes in total and contain a letter.
-  It skips reasoning, tool calls, JSON mode and code spans recognized by
-  the delimiter rules above. A pipe or tab breaks the run. It can miss
-  paraphrases and can stop intentional repetition. Leave it off for
-  verbatim copies or tasks that need repeated text.
+  Set this to `true` to stop generation when the final answer loops.
+  The server returns the partial answer with `finish_reason: "repetition"`
+  in the response or final choice chunk. Enable it only if the client
+  accepts this server-specific value. The server never retries or retracts
+  streamed text. It checks complete UTF-8 characters as they arrive and
+  retains all complete characters in the triggering token, dropping only
+  an incomplete trailing character.
+
+  The guard stops on any of these patterns. Character counts use Unicode
+  code points.
+
+  - An exact cycle of up to 512 characters repeated at least four times
+    across at least 96 characters. The unit must include a recognized
+    letter, `!` or `?`. Short cycles containing a letter also qualify at
+    six copies spanning at least 192 bytes with a unit of up to 256 bytes.
+    A single repeated three-byte letter therefore stops at 64 copies
+    and a four-byte letter at 48.
+  - Six completed lines with the same body and the same kind of prefix
+    (plain text, bullets or consecutive list numbers). Different bullet
+    marks (`-`, `+`, `*`, `•`) and spacing can match. A list marker needs
+    a following space. Spaces here include ASCII, non-breaking and
+    ideographic spaces. One blank line may separate entries.
+    Each body must start with a recognized letter, contain at least 14
+    such letters and span 18–240 characters after collapsing spaces.
+    Lines over 1,024 bytes are skipped. List numbers run from 1 to 99999.
+    Numbers and punctuation inside the body must match. The line rule
+    skips block quotes, headings, checkboxes and leading emphasis marks.
+  - Sixteen copies of the same arrow or dash (`→`, `–`, `—`) and number
+    (1–8 ASCII digits), with identical spacing of up to two spaces on
+    each side of the separator. A space, line break or any of those three
+    separators confirms the last integer. Numeric spacing is ASCII only.
+    Natural end of generation keeps its normal finish reason.
+
+  Reasoning, tool calls, JSON mode and recognized code spans are excluded.
+  The token that closes reasoning is skipped even if it also begins
+  the answer. Pipes and tabs break a run. A passage can match the exact-cycle rule
+  before six lines have completed. The guard can miss paraphrases and
+  can stop intentional repetition. Leave it off for verbatim copying,
+  encoded data and tasks that require repeated text.
 - `stop_after_tool_call` (bool): decoding ends at the first complete tool call.
 - Replies carry `usage.completion_tokens_details.reasoning_tokens` and
   `content_tokens`, and `usage.timings.{prefill_ms,decode_ms}` next to the

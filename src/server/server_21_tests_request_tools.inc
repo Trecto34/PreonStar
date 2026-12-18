@@ -1371,7 +1371,7 @@ static void test_answer_loop(void) {
     request_free(&r);
 
     /* 각 문자를 여러 토큰으로 쪼개도 탐지 시점과 유효한 본문 끝을 구분한다. */
-    const char *phrases[] = {"again ", "반복", "同じ", "повтор ", "تكرار ", "दोबारा ", "a"};
+    const char *phrases[] = {"again ", "반복", "同じ", "повтор ", "تكرار ", "दोबारा ", "좋아요~~~", "a"};
     for (size_t k = 0; k < sizeof(phrases) / sizeof(phrases[0]); k++) {
         buf b = {0};
         for (int i = 0; i < 256; i++) buf_puts(&b, phrases[k]);
@@ -1381,7 +1381,7 @@ static void test_answer_loop(void) {
             if (answer_loop_feed(&loop, b.ptr, n, 1, false)) break;
         }
         TEST_ASSERT(n <= b.len);
-        TEST_ASSERT(loop.valid_len >= 192 && loop.valid_len <= 195);
+        TEST_ASSERT(loop.valid_len >= 96 && loop.valid_len <= 288);
         TEST_ASSERT(loop.valid_len <= n && n <= loop.valid_len + 3);
         TEST_ASSERT(utf8_stream_safe_len(b.ptr, 0, loop.valid_len, false) == loop.valid_len);
         buf_free(&b);
@@ -1421,9 +1421,9 @@ static void test_answer_loop(void) {
     buf_free(&b);
     loop = (struct answer_loop){0};
     const char *line = "This deliberately longer sentence repeats itself.\n";
-    for (int i = 1; i <= 6; i++) {
+    for (int i = 1; i <= 4; i++) {
         buf_puts(&b, line);
-        TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, strlen(line), false) == (i == 6));
+        TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, strlen(line), false) == (i == 4));
     }
     buf_free(&b);
 
@@ -1433,15 +1433,135 @@ static void test_answer_loop(void) {
         memset(padded, ' ', sizeof(padded));
         padded[0] = 'A';
         loop = (struct answer_loop){0};
-        for (int i = 1; i <= 6; i++) {
+        for (int i = 1; i <= 4; i++) {
             buf_append(&b, padded, period);
-            TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, period, false) == (i == 6));
+            TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, period, false) == (i == 4));
+        }
+        buf_free(&b);
+    }
+
+    /* 깨진 바이트 경계를 넘어 두 번의 짧은 반복을 하나로 세지 않는다. */
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 80; i++) buf_putc(&b, 'a');
+    for (int i = 0; i < 4; i++) buf_putc(&b, (char)0x80);
+    for (int i = 0; i < 96; i++) buf_putc(&b, 'a');
+    for (size_t n = 1; n <= b.len; n++)
+        TEST_ASSERT(answer_loop_feed(&loop, b.ptr, n, 1, false) == (n == b.len));
+    buf_free(&b);
+
+    /* 주기 양쪽의 같은 글자와 16비트 위치 순환을 한꺼번에 확인한다. */
+    for (int width = 512; width <= 513; width++) {
+        loop = (struct answer_loop){0};
+        for (int i = 0; i < 65000; i++) buf_putc(&b, ' ');
+        TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, b.len, b.len, false));
+        for (int i = 1; i <= 4; i++) {
+            size_t before = b.len;
+            buf_puts(&b, "끝");
+            for (int j = 1; j < width - 1; j++)
+                buf_printf(&b, "%c%c%c", 0xea, 0xb0 + j / 64, 0x80 + j % 64);
+            buf_puts(&b, "끝");
+            TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, b.len - before, false) ==
+                        (width == 512 && i == 4));
+        }
+        buf_free(&b);
+    }
+
+    /* 한 글자가 많이 겹쳐도 서로 다른 번호는 보존하고 긴 동일 주기는 찾는다. */
+    for (int repeat = 0; repeat <= 1; repeat++) {
+        loop = (struct answer_loop){0};
+        for (int i = 1; i <= 12; i++) {
+            size_t before = b.len;
+            for (int j = 0; j < 61; j++) buf_putc(&b, 'a');
+            buf_printf(&b, "%d ", repeat ? 1 : i);
+            bool hit = answer_loop_feed(&loop, b.ptr, b.len, b.len - before, false);
+            TEST_ASSERT(hit == (repeat && i == 4));
+            if (hit) break;
+        }
+        buf_free(&b);
+    }
+
+    /* 위치가 순환한 뒤에도 오래된 해시나 코드 앞의 본문을 반복으로 세지 않는다. */
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 12000; i++) buf_printf(&b, "%05d ", i);
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, b.len, b.len, false));
+    for (int i = 1; i <= 96; i++) {
+        buf_putc(&b, '!');
+        TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, 1, false) == (i == 96));
+    }
+    buf_free(&b);
+    const char *chains[] = {" → 12", "—1234", " – 42", "→1"};
+    for (size_t k = 0; k < sizeof(chains) / sizeof(chains[0]); k++) {
+        loop = (struct answer_loop){0};
+        for (int i = 1; i <= 16; i++) {
+            buf_puts(&b, chains[k]);
+            TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, b.len, strlen(chains[k]), false));
+        }
+        /* 마지막 숫자 직후 자연 종료라면 기존 종료 사유를 유지한다. */
+        const char *boundary = k == 0 ? "—" : k == 1 ? "→" : k == 2 ? "\n" : " ";
+        buf_puts(&b, boundary);
+        TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, strlen(boundary), false));
+        buf_free(&b);
+    }
+    const char *different[] = {" → 123 ", " → 12.5 ", " → 12,000 ", " → 12e3 "};
+    for (size_t k = 0; k < sizeof(different) / sizeof(different[0]); k++) {
+        loop = (struct answer_loop){0};
+        for (int i = 0; i < 15; i++) buf_puts(&b, " → 12");
+        buf_puts(&b, different[k]);
+        TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, b.len, b.len, false));
+        buf_free(&b);
+    }
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 80; i++) buf_printf(&b, " → %d", i);
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, b.len, b.len, false));
+    buf_free(&b);
+
+    /* 빈 줄, CRLF, 글머리표, 다른 언어와 줄 중간의 토큰 분할을 함께 확인한다. */
+    const char *bullets[] = {"- ", "+ ", "• ", "* ", "- ", "• "};
+    const char *spaces[] = {" ", "  ", " ", "　", "   ", " "};
+    for (int mode = 0; mode < 11; mode++) {
+        loop = (struct answer_loop){0};
+        if (mode == 9) buf_puts(&b, "~~~\n");
+        for (int i = 0; i < 6; i++) {
+            if (mode == 0 || mode == 3 || mode == 4)
+                buf_printf(&b, "%d. ", i + (mode == 3 && i >= 3 ? 2 : 1));
+            if (mode == 1) buf_puts(&b, bullets[i]);
+            if (mode == 5) buf_puts(&b, "> ");
+            if (mode == 6) buf_puts(&b, "- [ ] ");
+            if (mode == 7) buf_puts(&b, "    ");
+            if (mode == 10 && i == 3) buf_puts(&b, "\n");
+            if (mode == 1) buf_printf(&b, "Please%scheck the details before you continue.", spaces[i]);
+            else buf_printf(&b, "예약하신%s좌석의 번호를 확인한 뒤에 탑승하시기 바랍니다.", spaces[i]);
+            if (mode == 4) buf_printf(&b, " %d", i);
+            if (mode == 8) buf_puts(&b, " | value");
+            buf_puts(&b, i == 5 ? "\r\n" : "\r\n\r\n");
+        }
+        for (size_t n = 1; n <= b.len; n++)
+            TEST_ASSERT(answer_loop_feed(&loop, b.ptr, n, 1, false) == (mode < 3 && n == b.len));
+        buf_free(&b);
+    }
+
+    /* 줄 전체를 비교하되 본문의 숫자와 구두점, 단어 경계를 보존한다. */
+    const char *prefixes[] = {"8. ", "9) ", "10、 ", "11. ", "12) ", "13. "};
+    const int lengths[] = {17, 18, 240, 241, 18, 18, 18, 18};
+    for (int k = 0; k < 8; k++) {
+        loop = (struct answer_loop){0};
+        for (int i = 0; i < 6; i++) {
+            size_t before = b.len;
+            buf_puts(&b, prefixes[i]);
+            buf_puts(&b, k == 4 ? "abcdefghijklm1" : "abcdefghijklmn");
+            buf_puts(&b, k == 5 && i == 3 ? "! 12" : k == 6 && i == 3 ? " .12" :
+                         k == 7 && i == 3 ? ". 13" : ". 12");
+            for (int j = 18; j < lengths[k]; j++) buf_putc(&b, '0' + j % 10);
+            if (lengths[k] == 17) b.len--;
+            buf_putc(&b, '\n');
+            TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, b.len - before, false) ==
+                        ((k == 1 || k == 2) && i == 5));
         }
         buf_free(&b);
     }
 
     /* 구분선, 표, 코드, 값이 달라지는 목록과 제외 구간은 이어 붙이지 않는다. */
-    const char *ordinary[] = {"-", "123 ", "─", "| value | value |\n", "ok `x` "};
+    const char *ordinary[] = {"-", "123 ", "─", "×", "÷", "| value | value |\n", "ok `x` "};
     for (size_t k = 0; k < sizeof(ordinary) / sizeof(ordinary[0]); k++) {
         loop = (struct answer_loop){0};
         for (int i = 0; i < 220; i++) buf_puts(&b, ordinary[k]);
@@ -1471,9 +1591,13 @@ static void test_answer_loop(void) {
     }
     loop = (struct answer_loop){0};
     for (int i = 0; i < 512; i++) buf_putc(&b, 'a');
-    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 160, 160, false));
-    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 416, 256, true));
-    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 512, 96, false));
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 80, 80, false));
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 432, 352, true));
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 512, 80, false));
+    /* 사고가 끝난 뒤부터만 세고, 감지 토큰 안의 완성된 문자도 보존한다. */
+    buf_puts(&b, "aaaaaaaaaaaaaaaa끝");
+    TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, b.len - 512, false));
+    TEST_ASSERT(loop.valid_len == b.len);
     buf_free(&b);
 }
 
