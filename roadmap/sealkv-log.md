@@ -256,3 +256,17 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - min MemAvailable does not follow the server buffers linearly (page cache of the 20 GiB PLE mmap is part of
   MemAvailable), so the ceiling is probed, not projected.
 - Round 2: K4V2 180224, K2V2 229376; then K2V2 262144 if 229376 passes, or 196608 if it is killed.
+
+## 2026-12-18T22:30Z — BCQ-M ceiling round 2 (HEAD 72f2c47)
+
+| Cache | -c | Prompt tokens | Server ctx buffers | Needle | Prefill / decode | min MemAvailable |
+|---|---|---|---|---|---|---|
+| K4V2 | 180224 | 163591 (prompt undersized) | 1423.5 MiB | PASS | 775 / 76.8 | 314 MiB |
+| K2V2 | 229376 | 214490 | 1451.3 MiB | PASS | 724 / 72.8 | 339 MiB |
+
+- K2V2 lost 229 MiB of MemAvailable from 131K (568) to 214K (339): ~2.8 KB/token, so the 250 MiB guard is near
+  ~245K. 262144 was skipped by the round-2 rule (needs ≥ 400 MiB at 229376); measured directly in round 3.
+- Prompt density: 499K chars = 163.6K tokens, 639K chars = 214.5K tokens (0.364 tokens/char past 499K).
+  ceiling.sh takes an explicit char count (`K,V:CTX:CHARS`).
+- Round 3 (one run each): Q4/Q4 163840 (490000 chars, same fill as the K4V2 163840 PASS), K4V2 180224
+  (528000 chars, ~175K tokens), K2V2 262144 (742000 chars, ~252K tokens).
