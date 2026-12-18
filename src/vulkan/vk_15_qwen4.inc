@@ -32,6 +32,11 @@ static p36_vk_kernel p36_vk_qsa_topk;
 static p36_vk_kernel p36_vk_qsa_attn_sparse;
 static p36_vk_kernel p36_vk_qsa_attn_pf_gqa8;
 static p36_vk_kernel p36_vk_qsa_attn_dec_gqa8;
+static p36_vk_kernel p36_vk_qsa_attn_pf_gqa8_seal;
+static p36_vk_kernel p36_vk_qsa_attn_dec_gqa8_seal;
+static p36_vk_kernel p36_vk_sealkv_store;
+static p36_vk_kernel p36_vk_sealkv_seal4;
+static p36_vk_kernel p36_vk_sealkv_seal2;
 static p36_vk_kernel p36_vk_q4_mtp_add;
 static p36_gpu_tensor *p36_vk_qsa_part = NULL;
 static bool p36_vk_q4_kernels_inited = false;
@@ -52,6 +57,11 @@ static void p36_vk_qwen4_init_kernels_unlocked(void) {
     p36_vk_qsa_attn_sparse = P36_VK_KERNEL("vulkan/qsa_attn_sparse.spv", 6, 48, 1u << 5);
     p36_vk_qsa_attn_pf_gqa8 = P36_VK_KERNEL("vulkan/qsa_attn_pf_gqa8.spv", 6, 48, 1u << 5);
     p36_vk_qsa_attn_dec_gqa8 = P36_VK_KERNEL("vulkan/qsa_attn_dec_gqa8.spv", 6, 48, 1u << 5);
+    p36_vk_qsa_attn_pf_gqa8_seal  = P36_VK_KERNEL("vulkan/qsa_attn_pf_gqa8_seal.spv", 6, 64, 1u << 5);
+    p36_vk_qsa_attn_dec_gqa8_seal = P36_VK_KERNEL("vulkan/qsa_attn_dec_gqa8_seal.spv", 6, 64, 1u << 5);
+    p36_vk_sealkv_store = P36_VK_KERNEL("vulkan/sealkv_store.spv", 4, 16, (1u << 2) | (1u << 3));
+    p36_vk_sealkv_seal4 = P36_VK_KERNEL("vulkan/sealkv_seal4.spv", 1, 24, 1u << 0);
+    p36_vk_sealkv_seal2 = P36_VK_KERNEL("vulkan/sealkv_seal2.spv", 1, 24, 1u << 0);
     p36_vk_q4_mtp_add      = P36_VK_KERNEL("vulkan/qwen4_mtp_add.spv", 2, 8, 1u << 0);
     p36_vk_q4_kernels_inited = true;
 }
@@ -72,6 +82,11 @@ static void p36_vk_qwen4_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_qsa_attn_sparse);
     p36_vk_kernel_destroy(&p36_vk_qsa_attn_pf_gqa8);
     p36_vk_kernel_destroy(&p36_vk_qsa_attn_dec_gqa8);
+    p36_vk_kernel_destroy(&p36_vk_qsa_attn_pf_gqa8_seal);
+    p36_vk_kernel_destroy(&p36_vk_qsa_attn_dec_gqa8_seal);
+    p36_vk_kernel_destroy(&p36_vk_sealkv_store);
+    p36_vk_kernel_destroy(&p36_vk_sealkv_seal4);
+    p36_vk_kernel_destroy(&p36_vk_sealkv_seal2);
     p36_vk_kernel_destroy(&p36_vk_q4_mtp_add);
     if (p36_vk_qsa_part) {
         p36_vk_tensor_free_unlocked(p36_vk_qsa_part);
@@ -323,8 +338,10 @@ int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
                                        uint32_t n_head, uint32_t n_head_kv, uint32_t head_dim,
                                        uint32_t k_cache_type, uint32_t v_cache_type,
                                        uint32_t k_cache_row_bytes, uint32_t v_cache_row_bytes,
-                                       uint32_t split_k) {
+                                       uint32_t split_k, const uint32_t *seal) {
     if (!n_tok || !attn_out || !scores_buf || !sel_blk || !idx_q || !kpool_q8 || !kpool_sc) return 0;
+    /* SealKV (seal = {bound, ring, sink}): only the GQA-8 kernels have a SealKV build. */
+    if (seal && !(head_dim == 256u && n_head == n_head_kv * 8u)) return 0;
     const uint32_t n_blocks_all = (pos0 + n_tok) >> 2u;
     if (n_blocks_all > max_blocks) return 0;
     pthread_mutex_lock(&p36_vk_mu);
@@ -383,16 +400,22 @@ int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
                 struct {
                     uint32_t pos0, n_head, n_head_kv, head_dim, qg_stride;
                     uint32_t n_spans, span_keys, k_type, v_type, k_row_bytes, v_row_bytes, pad;
+                    uint32_t bound, ring, sink, pad2;
                 } apc = {
                     pos0, n_head, n_head_kv, head_dim, qg_stride,
                     n_spans, span_keys, k_cache_type, v_cache_type,
-                    k_cache_row_bytes, v_cache_row_bytes, 0u
+                    k_cache_row_bytes, v_cache_row_bytes, 0u,
+                    seal ? seal[0] : 0u, seal ? seal[1] : 0u, seal ? seal[2] : 0u, 0u
                 };
                 const p36_gpu_tensor *ab[6] = { attn_q, attn_qg, k_cache, v_cache, sel_blk, p36_vk_qsa_part };
-                ok = p36_vk_run_unlocked(use_gqa8 ? "qsa_attn_dec_gqa8" : "qsa_attn_dec",
-                                         use_gqa8 ? &p36_vk_qsa_attn_dec_gqa8 : &p36_vk_qsa_attn_sparse,
-                                         ab, &apc, sizeof(apc),
-                                         use_gqa8 ? n_head_kv : n_head, n_tok, n_spans);
+                if (seal)
+                    ok = p36_vk_run_unlocked("qsa_attn_dec_gqa8_seal", &p36_vk_qsa_attn_dec_gqa8_seal,
+                                             ab, &apc, sizeof(apc), n_head_kv, n_tok, n_spans);
+                else
+                    ok = p36_vk_run_unlocked(use_gqa8 ? "qsa_attn_dec_gqa8" : "qsa_attn_dec",
+                                             use_gqa8 ? &p36_vk_qsa_attn_dec_gqa8 : &p36_vk_qsa_attn_sparse,
+                                             ab, &apc, 48u,
+                                             use_gqa8 ? n_head_kv : n_head, n_tok, n_spans);
             }
             if (ok) {
                 /* attn_combine folds ceil(n_sel_tok / span_keys) spans for every token.  Use
@@ -416,14 +439,20 @@ int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
             struct {
                 uint32_t pos0, n_head, n_head_kv, head_dim, qg_stride;
                 uint32_t n_spans, span_keys, k_type, v_type, k_row_bytes, v_row_bytes, pad;
+                uint32_t bound, ring, sink, pad2;
             } apc = {
                 pos0, n_head, n_head_kv, head_dim, qg_stride,
                 1u, 0u, k_cache_type, v_cache_type,
-                k_cache_row_bytes, v_cache_row_bytes, 0u
+                k_cache_row_bytes, v_cache_row_bytes, 0u,
+                seal ? seal[0] : 0u, seal ? seal[1] : 0u, seal ? seal[2] : 0u, 0u
             };
             const p36_gpu_tensor *ab[6] = { attn_q, attn_qg, k_cache, v_cache, sel_blk, attn_out };
-            ok = p36_vk_run_unlocked("qsa_attn_pf_gqa8", &p36_vk_qsa_attn_pf_gqa8, ab, &apc, sizeof(apc),
-                                     n_head_kv, n_tok, 1u);
+            if (seal)
+                ok = p36_vk_run_unlocked("qsa_attn_pf_gqa8_seal", &p36_vk_qsa_attn_pf_gqa8_seal, ab, &apc,
+                                         sizeof(apc), n_head_kv, n_tok, 1u);
+            else
+                ok = p36_vk_run_unlocked("qsa_attn_pf_gqa8", &p36_vk_qsa_attn_pf_gqa8, ab, &apc, 48u,
+                                         n_head_kv, n_tok, 1u);
         } else {
             struct {
                 uint32_t pos0, n_head, n_head_kv, head_dim, qg_stride;
@@ -437,6 +466,43 @@ int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
             ok = p36_vk_run_unlocked("qsa_attn_pf", &p36_vk_qsa_attn_sparse, ab, &apc, sizeof(apc),
                                      n_head, n_tok, 1u);
         }
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+/* SealKV row store: k_in / v_in are [n_tok][2][256] f32 rows (K after norm + rope); each 128-dim
+ * segment is RHT-rotated and written as f16 into its sink or ring row (vulkan/sealkv_store.comp). */
+int p36_gpu_sealkv_store_tensor(p36_gpu_tensor *k_cache, p36_gpu_tensor *v_cache,
+                                const p36_gpu_tensor *k_in, const p36_gpu_tensor *v_in,
+                                uint32_t pos0, uint32_t n_tok, uint32_t sink, uint32_t ring) {
+    if (!n_tok || !k_cache || !v_cache || !k_in || !v_in || !ring) return 0;
+    struct { uint32_t pos0, n_tok, sink, ring; } pc = { pos0, n_tok, sink, ring };
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk_q4_ready_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[4] = { k_in, v_in, k_cache, v_cache };
+        ok = p36_vk_run_unlocked("sealkv_store", &p36_vk_sealkv_store, b, &pc, sizeof(pc), n_tok, 2u, 2u);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+/* SealKV block seal of blocks [blk0, blk0 + n_blk) of one role (vulkan/sealkv_seal.comp):
+ * one workgroup per (block, segment, row). */
+int p36_gpu_sealkv_seal_tensor(p36_gpu_tensor *cache, uint32_t bits, uint32_t blk0, uint32_t n_blk,
+                               uint32_t sink, uint32_t ring, uint32_t row_w, uint32_t blk_w,
+                               uint32_t blk_off) {
+    if (!n_blk) return 1;
+    if (!cache || (bits != 4u && bits != 2u)) return 0;
+    struct { uint32_t blk0, sink, ring, row_w, blk_w, blk_off; } pc = { blk0, sink, ring, row_w, blk_w, blk_off };
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk_q4_ready_unlocked();
+    if (ok) {
+        const p36_gpu_tensor *b[1] = { cache };
+        ok = p36_vk_run_unlocked(bits == 4u ? "sealkv_seal4" : "sealkv_seal2",
+                                 bits == 4u ? &p36_vk_sealkv_seal4 : &p36_vk_sealkv_seal2,
+                                 b, &pc, sizeof(pc), n_blk, 4u, 16u);
     }
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;

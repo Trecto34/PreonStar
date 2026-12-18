@@ -25,6 +25,10 @@ typedef enum {
     P36_KV_CACHE_F16,
     P36_KV_CACHE_Q8_0,
     P36_KV_CACHE_Q4_0,
+    /* SealKV (arXiv 2612.02036): RHT + 16-token block mean + L=10 trellis codes at 4 or 2
+     * bits/value, Qwen4 Vulkan only, K and V both SealKV (roadmap/sealkv-plan.md). */
+    P36_KV_CACHE_SEALKV4,
+    P36_KV_CACHE_SEALKV2,
 } p36_kv_cache_type;
 
 typedef enum {

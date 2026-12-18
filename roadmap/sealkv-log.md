@@ -33,3 +33,26 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   | V at K=2 | 12.1–15.7 dB | 40.8–44.4 dB (q8) | 17.4–20.3 dB |
   No NaN/inf. Verdict: codec works on real data; K4 beats q4_0 by ~5 dB, but K4V2 is below the
   Q8/Q4 baseline per element (K −19 dB, V −5 dB), so the eval6 KL gate is the real question.
+
+## 2026-12-18T02:29Z — Phase B: Vulkan SealKV (store, seal, fused QSA attention) (HEAD f59989a)
+- New: `vulkan/sealkv_store.comp` (RHT + f16 sink/ring rows), `vulkan/sealkv_seal.comp` (built as
+  seal4 = 64 threads and seal2 = 256 threads; BMS + std + two-pass Viterbi), `QSA_SEALKV=1` builds of
+  `qsa_attn_pf_gqa8.comp` (q RHT by subgroup WHT, in-kernel decode of sealed rows into the LDS tile,
+  output un-RHT before the gate / before the split-K partial). Host: `-ctk/-ctv sealkv4|sealkv2`,
+  geometry helpers (core_01), header (codebook + signs) and allocation (core_12; MTP layer stays
+  q8_0/q4_0; QSA buffers also at ctx <= 2048), stateless seal cadence `p36_sealkv_bound(pos)`
+  (core_15_02), wrappers (vk_15_qwen4). Diagnostics: `P36_SEALKV_DUMP[_POS]`.
+- SPIR-V of the q8/q4 kernels built from the edited source: md5 identical to main
+  (qsa_attn_pf_gqa8 05dc8071…, qsa_attn_dec_gqa8 4aa0593e…).
+- Smoke: `p36-bench BCQ-S ctx 1024 gen 32 -ctk sealkv4 -ctv sealkv2` → 805 t/s prefill, 84.0 t/s decode.
+  Chat recall test (1565-token story, “what happens in the first paragraph”, greedy): Q8/Q4 and K4V2
+  both answer correctly with near-identical wording (`~/q36-runs/sealkv/txt_*.log`).
+- Bug found + fixed: RADV f32 divide is ~1 ulp; `bf16(max|mu|/7)` hit an exact bf16 tie
+  (0x3e2c8000) on layer 7 V, flipping a block's mus (12/2560 rows differed). Added correctly rounded
+  div/sqrt (fma residual step) in sealkv_seal.comp.
+- Parity (`tests/sealkv/parity.py`, K2V2 dump after fix): all 10 layers, K and V: header OK,
+  sealed blocks 40×4 seg: **0/2560 rows with any code diff, 0 mean / mus / scale mismatches**;
+  hp rows ≤ 35/524288 f16 values 1 ulp off (WHT f32 rounding). Verdict PASS.
+- Attention parity (`tests/sealkv/attn_parity.py`, float64 numpy attention over the reference-decoded
+  cache, sealed [128,768)): decode M=1 split-K K4V2 at pos 1024, layers 3/23/39: rel L2 4.3e-5 / 3.8e-5 /
+  2.7e-5. Prefill chunk K2V2 at pos 1024..2047, layers 3/39: rel L2 1.8e-4…2.6e-4. Verdict PASS.

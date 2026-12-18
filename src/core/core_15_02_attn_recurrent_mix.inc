@@ -96,7 +96,11 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                 snprintf(tag, sizeof(tag), "kv_l%u_v_p0_n%u", il, n_tok);
                 p36_vk_layer0_dump(tag, v, (uint64_t)n_tok * P36_N_HEAD_KV * P36_N_VALUE_DIM * sizeof(float));
             }
-            if (!p36_gpu_attn_kv_store_tensor(cache->k, cache->v,
+            if (p36_kv_is_sealkv(cache->type_k)) {
+                /* SealKV: rotated f16 rows into the sink/ring; blocks are sealed after attention */
+                if (!p36_gpu_sealkv_store_tensor(cache->k, cache->v, k, v, pos0, n_tok,
+                                                 P36_SEALKV_SINK, cache->ring)) return false;
+            } else if (!p36_gpu_attn_kv_store_tensor(cache->k, cache->v,
                                               k, v,
                                               pos0, n_tok, cache->cap,
                                               P36_N_HEAD_KV * P36_N_HEAD_DIM,
@@ -107,6 +111,7 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                                               cache->v_row_bytes)) return false;
         }
     }
+    const bool sealkv = p36_kv_is_sealkv(cache->type_k);
     if (rt->clover_preview) p36_gpu_set_attn_bidirectional(true);
     bool qsa_active = (g_p36_shape.variant == P36_VARIANT_QWEN4EXP &&
                        rt->qsa_max_blocks > 0u &&
@@ -126,9 +131,17 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
         qrope_p = &qrope;
     }
     bool attn_ok = true;
+    if (sealkv && !qsa_active && !kv_only) {
+        fprintf(stderr, "p36: SealKV needs the QSA attention path (layer %u: quality, clover preview "
+                        "or a missing indexer weight)\n", il);
+        return false;
+    }
+    /* SealKV: {bound, ring, sink} for the attention kernels (positions [sink, bound) are sealed) */
+    const uint32_t seal_pc[3] = { p36_sealkv_bound(pos0), cache->ring, P36_SEALKV_SINK };
     if (qsa_active) {
         const p36_qwen4_layer *ql = &g_p36_qwen4.layer[il];
-        const bool qsa_need_sparse = (pos0 + n_tok > 2048u);
+        /* SealKV always takes the QSA kernels: below 2048 keys qsa_topk keeps every block. */
+        const bool qsa_need_sparse = (pos0 + n_tok > 2048u) || sealkv;
         const p36_gpu_tensor *q_in = rt->qsa_qk;
         const p36_gpu_tensor *k_in = rt->qsa_qk;
         uint32_t q_stride = 640u, k_stride = 640u, k_off = 512u;
@@ -173,7 +186,7 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                           P36_N_HEAD, P36_N_HEAD_KV, P36_N_HEAD_DIM,
                           cache->type_k, cache->type_v,
                           cache->k_row_bytes, cache->v_row_bytes,
-                          rt->qsa_split_verify ? 1u : 0u) != 0;
+                          rt->qsa_split_verify ? 1u : 0u, sealkv ? seal_pc : NULL) != 0;
         } else if (attn_ok) {
             attn_ok = p36_gpu_attn_decode_tensor(attn_out, q, qg,
                                                  cache->k, cache->v, rt->scores,
@@ -209,6 +222,47 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
     if (rt->clover_preview) p36_gpu_set_attn_bidirectional(false);
     if (!attn_ok) {
         return false;
+    }
+    if (sealkv) {
+        /* Seal the blocks that left the window during this forward: [bound(pos0), bound(end)). */
+        const uint32_t b0 = p36_sealkv_bound(pos0), b1 = p36_sealkv_bound(pos0 + n_tok);
+        if (b1 > b0) {
+            const uint32_t blk0 = (b0 - P36_SEALKV_SINK) / P36_SEALKV_BLOCK;
+            const uint32_t nblk = (b1 - b0) / P36_SEALKV_BLOCK;
+            const uint32_t blk_off = p36_sealkv_blk_off(cache->ring);
+            if (!p36_gpu_sealkv_seal_tensor(cache->k, p36_sealkv_bits(cache->type_k), blk0, nblk,
+                                            P36_SEALKV_SINK, cache->ring,
+                                            p36_sealkv_row_words(cache->type_k),
+                                            p36_sealkv_blk_words(cache->type_k), blk_off) ||
+                !p36_gpu_sealkv_seal_tensor(cache->v, p36_sealkv_bits(cache->type_v), blk0, nblk,
+                                            P36_SEALKV_SINK, cache->ring,
+                                            p36_sealkv_row_words(cache->type_v),
+                                            p36_sealkv_blk_words(cache->type_v), blk_off)) {
+                fprintf(stderr, "p36: SealKV seal failed at layer=%u blocks=[%u,%u)\n", il, blk0, blk0 + nblk);
+                return false;
+            }
+        }
+        /* Diagnostic (P36_SEALKV_DUMP, parity vs tests/sealkv/sealkv_ref.py): the whole cache
+         * tensors of each layer after the first chunk. */
+        const char *dpos = getenv("P36_SEALKV_DUMP_POS");   /* also q, gate, output at that pos0 */
+        const bool at_pos = dpos && dpos[0] && pos0 == (uint32_t)strtoul(dpos, NULL, 10);
+        if ((pos0 == 0u || at_pos) && getenv("P36_SEALKV_DUMP")) {
+            char tag[96];
+            const uint32_t end = pos0 + n_tok;
+            p36_gpu_synchronize();
+            snprintf(tag, sizeof(tag), "cache_l%u_k_%s_r%u_n%u_p%u", il, p36_kv_cache_type_name(cache->type_k), cache->ring, end, pos0);
+            p36_vk_layer0_dump(tag, cache->k, p36_sealkv_bytes(cache->type_k, cache->ring, end));
+            snprintf(tag, sizeof(tag), "cache_l%u_v_%s_r%u_n%u_p%u", il, p36_kv_cache_type_name(cache->type_v), cache->ring, end, pos0);
+            p36_vk_layer0_dump(tag, cache->v, p36_sealkv_bytes(cache->type_v, cache->ring, end));
+            if (at_pos && !kv_only) {
+                snprintf(tag, sizeof(tag), "attn_l%u_q_p%u_n%u", il, pos0, n_tok);
+                p36_vk_layer0_dump(tag, q, (uint64_t)n_tok * P36_N_HEAD * P36_N_HEAD_DIM * sizeof(float));
+                snprintf(tag, sizeof(tag), "attn_l%u_qg_p%u_n%u", il, pos0, n_tok);
+                p36_vk_layer0_dump(tag, qg, (uint64_t)n_tok * P36_N_HEAD * P36_N_HEAD_DIM * 2u * sizeof(float));
+                snprintf(tag, sizeof(tag), "attn_l%u_out_p%u_n%u", il, pos0, n_tok);
+                p36_vk_layer0_dump(tag, attn_out, (uint64_t)n_tok * P36_N_HEAD * P36_N_HEAD_DIM * sizeof(float));
+            }
+        }
     }
     return true;
 }

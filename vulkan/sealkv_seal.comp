@@ -1,0 +1,224 @@
+#version 460
+/* SealKV block seal: compress 16 completed high-precision rows into one sealed block.
+ *
+ * Built twice: SEAL_BITS = 4 (64 threads = 64 trellis states) and SEAL_BITS = 2 (256 threads).
+ * One workgroup per (block, segment g = kvh * 2 + half, row r).  Every workgroup of a block
+ * recomputes the same block mean (fixed summation order, so the 16 rows agree bit for bit);
+ * row 0 also writes the mean record.  Math (tests/sealkv/sealkv_ref.py, the golden model):
+ *   mu      fp32 pairwise tree over the 16 rows, * 1/16
+ *   mus     bf16(max|mu| / 7);  u = clamp(roundEven(mu / mus) + 8, 0, 15);  mu_hat = mus * (u - 8)
+ *   r       x_r - mu_hat;  std = sqrt(mean((r - mean(r))^2)) (halving-tree sums)
+ *   w       f16(r * (2 / std));  scale = bf16(std / 2)
+ *   codes   two-pass tail-biting Viterbi over w (the reference encode.hip), fp16 costs:
+ *           pass 0 from all states over columns 63..0,127..64, backtrack 64 steps to a cut
+ *           state; pass 1 from that state only over columns 127..0, closed at the same state.
+ *
+ * Block layout (words, from blk_off + b * blk_w):
+ *   16 rows of row_w = 16 * SEAL_BITS + 4 words: 4 segments x (4 * SEAL_BITS) code words
+ *     (symbol d at word d / (32 / BITS), bit (d % (32 / BITS)) * BITS), then 4 f32 scales
+ *   record: 4 segments x 16 words of INT4 means (nibble d at word d / 8, bit 4 * (d % 8)),
+ *     then 4 f32 mus. */
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_control_flow_attributes : require
+
+#ifndef SEAL_BITS
+#define SEAL_BITS 4
+#endif
+#define NB  SEAL_BITS
+#define NP  (1u << NB)              /* branches per step */
+#define NS  (1024u >> NB)           /* reduced trellis states = threads */
+#define PER (32u / NB)              /* history steps per packed word */
+
+layout(local_size_x = NS, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer Cache { uint c[]; };
+
+layout(push_constant) uniform Push {
+    uint blk0;      /* first block to seal (block b holds positions sink + 16 b ..) */
+    uint sink;
+    uint ring;
+    uint row_w;
+    uint blk_w;
+    uint blk_off;   /* word offset of block 0 */
+} pc;
+
+shared float sh_mu[128];
+shared float sh_r[128];
+shared float sh_red[64];
+shared uint sh_ured[NS];
+shared float16_t sh_w[128];
+shared float16_t sh_cost[2][NS];
+shared uint sh_hist[(128u / PER) * NS];
+shared uint sh_sym[128];
+shared uint sh_u[128];
+shared uint sh_sel;
+
+float hp_val(uint base, uint d) {
+    const vec2 v = unpackHalf2x16(c[base + (d >> 1u)]);
+    return (d & 1u) != 0u ? v.y : v.x;
+}
+
+float bf16_round(float x) {
+    uint u = floatBitsToUint(x);
+    u = (u + 0x7FFFu + ((u >> 16u) & 1u)) & 0xFFFF0000u;
+    return uintBitsToFloat(u);
+}
+
+/* Correctly rounded a / b and sqrt(v) (RADV's are ~1 ulp): one fma residual step.  Needed
+ * for bit parity with the reference: bf16(max|mu| / 7) sits on a bf16 tie often enough
+ * (seen on real V rows) that a 1-ulp quotient flips the whole block's means. */
+float div_rn(float a, float b) {
+    precise float q0 = a / b;
+    precise float r = fma(-q0, b, a);
+    precise float q = fma(r, 1.0 / b, q0);
+    return q;
+}
+
+float sqrt_rn(float v) {
+    precise float s0 = sqrt(v);
+    precise float e = fma(-s0, s0, v);
+    precise float s1 = fma(e, 0.5 / s0, s0);
+    return v > 0.0 ? s1 : s0;
+}
+
+/* Sum of sh_red[0..63] by a fixed halving tree; result in sh_red[0]. */
+void tree64(uint lid) {
+    [[unroll]] for (uint n = 32u; n > 0u; n >>= 1u) {
+        if (lid < n) sh_red[lid] = sh_red[lid] + sh_red[lid + n];
+        barrier();
+    }
+}
+
+uint hist_at(uint t, uint s) {
+    return (sh_hist[(t / PER) * NS + s] >> ((t % PER) * NB)) & (NP - 1u);
+}
+
+void main(void) {
+    const uint lid = gl_LocalInvocationID.x;
+    const uint b   = pc.blk0 + gl_WorkGroupID.x;
+    const uint g   = gl_WorkGroupID.y;
+    const uint r   = gl_WorkGroupID.z;
+    const uint kvh = g >> 1u, half_ = g & 1u;
+
+    /* hp row base (words) of token j of this block, this segment */
+    #define ROWBASE(j) (1024u + (pc.sink + ((16u * b + (j)) % pc.ring)) * 256u + kvh * 128u + half_ * 64u)
+
+    /* 1. block mean (pairwise tree, the reference block_mean_f32 order) */
+    for (uint d = lid; d < 128u; d += NS) {
+        precise float a[8];
+        [[unroll]] for (uint i = 0u; i < 8u; i++)
+            a[i] = hp_val(ROWBASE(2u * i), d) + hp_val(ROWBASE(2u * i + 1u), d);
+        [[unroll]] for (uint i = 0u; i < 4u; i++) a[i] = a[2u * i] + a[2u * i + 1u];
+        [[unroll]] for (uint i = 0u; i < 2u; i++) a[i] = a[2u * i] + a[2u * i + 1u];
+        precise float mu = (a[0] + a[1]) * 0.0625;
+        sh_mu[d] = mu;
+    }
+    barrier();
+    if (lid < 64u) sh_red[lid] = max(abs(sh_mu[lid]), abs(sh_mu[lid + 64u]));
+    barrier();
+    [[unroll]] for (uint n = 32u; n > 0u; n >>= 1u) {
+        if (lid < n) sh_red[lid] = max(sh_red[lid], sh_red[lid + n]);
+        barrier();
+    }
+    const float mus = bf16_round(div_rn(sh_red[0], 7.0));
+    barrier();
+    for (uint d = lid; d < 128u; d += NS) {
+        const float q = div_rn(sh_mu[d], max(mus, 1e-30));
+        const uint u = uint(clamp(roundEven(q) + 8.0, 0.0, 15.0));
+        sh_u[d] = u;
+        sh_mu[d] = mus * (float(u) - 8.0);
+        sh_r[d] = hp_val(ROWBASE(r), d) - sh_mu[d];
+    }
+    barrier();
+
+    /* 2. per-token std of the residual and the normalised f16 row */
+    if (lid < 64u) sh_red[lid] = sh_r[lid] + sh_r[lid + 64u];
+    barrier();
+    tree64(lid);
+    const float mean = sh_red[0] / 128.0;
+    barrier();
+    if (lid < 64u) {
+        const float e0 = sh_r[lid] - mean, e1 = sh_r[lid + 64u] - mean;
+        precise float sq = e0 * e0 + e1 * e1;   /* no fma: matches the reference bit for bit */
+        sh_red[lid] = sq;
+    }
+    barrier();
+    tree64(lid);
+    const float sd = max(sqrt_rn(sh_red[0] / 128.0), 1e-12);
+    const float inv = div_rn(2.0, sd);
+    for (uint d = lid; d < 128u; d += NS) sh_w[d] = float16_t(sh_r[d] * inv);
+
+    /* 3. two-pass tail-biting Viterbi; thread = reduced state */
+    const uint state = lid;
+    float16_t cbr[NP];
+    [[unroll]] for (uint p = 0u; p < NP; p++) {
+        const uint idx = p * NS + state;
+        const vec2 v = unpackHalf2x16(c[idx >> 1u]);
+        cbr[p] = float16_t((idx & 1u) != 0u ? v.y : v.x);
+    }
+    const float16_t inf16 = float16_t(uintBitsToFloat(0x7f800000u));
+    for (uint pass = 0u; pass < 2u; pass++) {
+        barrier();
+        sh_cost[0][state] = (pass == 0u || sh_sel == state) ? float16_t(0.0) : inf16;
+        barrier();
+        uint hw = 0u;
+        for (uint t = 0u; t < 128u; t++) {
+            const uint col = pass != 0u ? 127u - t : ((63u - t) & 127u);
+            const float16_t x = sh_w[col];
+            const uint cur = t & 1u;
+            uint best = 0xFFFFFFFFu;
+            [[unroll]] for (uint p = 0u; p < NP; p++) {
+                const float16_t delta = x - cbr[p];
+                const float16_t v = fma(delta, delta, sh_cost[cur][(p * NS + state) >> NB]);
+                const uint key = ((packFloat2x16(f16vec2(v, float16_t(0.0))) & 0xFFFFu) << NB) | p;
+                best = min(best, key);
+            }
+            sh_cost[cur ^ 1u][state] = unpackFloat2x16(best >> NB).x;
+            hw |= (best & (NP - 1u)) << ((t % PER) * NB);
+            if (t % PER == PER - 1u) {
+                sh_hist[(t / PER) * NS + state] = hw;
+                hw = 0u;
+            }
+            barrier();
+        }
+        if (pass == 0u) {
+            sh_ured[state] = (packFloat2x16(f16vec2(sh_cost[0][state], float16_t(0.0))) & 0xFFFFu) * NS + state;
+            barrier();
+            for (uint n = NS / 2u; n > 0u; n >>= 1u) {
+                if (lid < n) sh_ured[lid] = min(sh_ured[lid], sh_ured[lid + n]);
+                barrier();
+            }
+            if (lid == 0u) {
+                uint s = sh_ured[0] & (NS - 1u);
+                for (int t = 127; t >= 64; t--) s = (hist_at(uint(t), s) * NS + s) >> NB;
+                sh_sel = s;
+            }
+        } else if (lid == 0u) {
+            uint s = sh_sel;
+            for (uint d = 0u; d < 128u; d++) {
+                sh_sym[d] = s & (NP - 1u);
+                s = (hist_at(127u - d, s) * NS + s) >> NB;
+            }
+        }
+    }
+    barrier();
+
+    /* 4. pack and write */
+    const uint blk = pc.blk_off + b * pc.blk_w;
+    const uint row = blk + r * pc.row_w;
+    if (lid < 4u * NB) {
+        uint w = 0u;
+        [[unroll]] for (uint e = 0u; e < PER; e++) w |= sh_sym[lid * PER + e] << (e * NB);
+        c[row + g * 4u * NB + lid] = w;
+    }
+    if (lid == 0u) c[row + 16u * NB + g] = floatBitsToUint(bf16_round(sd * 0.5));
+    if (r == 0u) {
+        const uint rec = blk + 16u * pc.row_w;
+        if (lid < 16u) {
+            uint w = 0u;
+            [[unroll]] for (uint e = 0u; e < 8u; e++) w |= sh_u[lid * 8u + e] << (4u * e);
+            c[rec + g * 16u + lid] = w;
+        }
+        if (lid == 0u) c[rec + 64u + g] = floatBitsToUint(mus);
+    }
+}

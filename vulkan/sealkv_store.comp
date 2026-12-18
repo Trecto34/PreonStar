@@ -1,0 +1,68 @@
+#version 460
+/* SealKV: rotate new K/V rows and write them, as f16, into the high-precision rows of the cache.
+ *
+ * Cache tensor layout (one per role per layer, see p36_sealkv_* in core_01):
+ *   words [0, 512)          codebook, 1024 f16
+ *   words [512, 528)        RHT signs: (kvh * 2 + seg) * 4 + d / 32, bit d % 32 set = -1
+ *   words [1024, ...)       high-precision rows, 256 words (512 f16) each:
+ *                           slot t for t < sink, sink + (t - sink) % ring otherwise
+ *   then the sealed blocks (written by sealkv_seal.comp).
+ * Rows are stored in the rotated basis x @ H, H = WHT128 / sqrt(128) * diag(s), one H per
+ * (layer, kv head, 128-dim segment); the attention kernel rotates q the same way and
+ * un-rotates its output, so K and V never need un-rotating.
+ *
+ * One workgroup per (token, kv head, role): 64 threads, 4 values each, two 128-point WHTs. */
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer Kin { float kin[]; };
+layout(set = 0, binding = 1) readonly buffer Vin { float vin[]; };
+layout(set = 0, binding = 2) buffer Kc { uint kc[]; };
+layout(set = 0, binding = 3) buffer Vc { uint vc[]; };
+
+layout(push_constant) uniform Push {
+    uint pos0;
+    uint n_tok;
+    uint sink;
+    uint ring;
+} pc;
+
+shared float sh[256];
+
+void main(void) {
+    const uint lid  = gl_LocalInvocationID.x;
+    const uint tok  = gl_WorkGroupID.x;
+    const uint kvh  = gl_WorkGroupID.y;
+    const uint role = gl_WorkGroupID.z;          /* 0 = K, 1 = V */
+    const uint src  = (tok * 2u + kvh) * 256u;
+    for (uint i = lid; i < 256u; i += 64u)
+        sh[i] = role == 0u ? kin[src + i] : vin[src + i];
+    barrier();
+    /* in-place WHT over each 128-value half; thread lid owns butterfly pairs lid and lid + 64 */
+    for (uint h = 1u; h < 128u; h <<= 1u) {
+        for (uint j = lid; j < 128u; j += 64u) {
+            const uint seg = j >> 6u, jj = j & 63u;             /* 64 pairs per segment */
+            const uint lo = seg * 128u + (jj / h) * (2u * h) + (jj % h);
+            const float a = sh[lo], b = sh[lo + h];
+            sh[lo] = a + b;
+            sh[lo + h] = a - b;
+        }
+        barrier();
+    }
+    const uint p = pc.pos0 + tok;
+    const uint slot = p < pc.sink ? p : pc.sink + (p - pc.sink) % pc.ring;
+    const uint dst = 1024u + slot * 256u + kvh * 128u;
+    const float norm = 0.08838834764831845; /* 1 / sqrt(128) */
+    for (uint w = lid; w < 128u; w += 64u) {
+        const uint d0 = 2u * w;                 /* head dim of the low half */
+        const uint seg = d0 >> 7u, dd = d0 & 127u;
+        const uint sw = role == 0u ? kc[512u + (kvh * 2u + seg) * 4u + (dd >> 5u)]
+                                   : vc[512u + (kvh * 2u + seg) * 4u + (dd >> 5u)];
+        const float s0 = ((sw >> (dd & 31u)) & 1u) != 0u ? -norm : norm;
+        const float s1 = ((sw >> ((dd + 1u) & 31u)) & 1u) != 0u ? -norm : norm;
+        /* f16 conversion rounds to nearest even (packHalf2x16 is round-toward-zero on RADV) */
+        const uint word = packFloat2x16(f16vec2(vec2(sh[d0] * s0, sh[d0 + 1u] * s1)));
+        if (role == 0u) kc[dst + w] = word; else vc[dst + w] = word;
+    }
+}

@@ -158,12 +158,22 @@ def block_mean(xblk):
     return u, mus, mu_hat
 
 
+def _tree128(v):
+    """Sum over the last axis (128) by the halving tree the seal kernel uses."""
+    s = v[..., :64] + v[..., 64:]
+    while s.shape[-1] > 1:
+        h = s.shape[-1] // 2
+        s = s[..., :h] + s[..., h:]
+    return s[..., 0]
+
+
 def normalise(r):
-    """r [N,128] fp32 -> (w f16 [N,128], scale fp32(bf16) [N]).  std is mean-then-squares,
-    the order the seal kernel uses."""
+    """r [N,128] fp32 -> (w f16 [N,128], scale fp32(bf16) [N], std fp32 [N]).  Same summation
+    order as sealkv_seal.comp (halving trees), so std is bit-identical."""
     r = r.astype(np.float32)
-    mean = r.sum(axis=-1, dtype=np.float32) / np.float32(T)
-    var = ((r - mean[:, None]) ** 2).sum(axis=-1, dtype=np.float32) / np.float32(T)
+    mean = _tree128(r) / np.float32(T)
+    e = r - mean[:, None]
+    var = _tree128(e * e) / np.float32(T)
     std = np.maximum(np.sqrt(var), np.float32(1e-12))
     w = (r * (np.float32(2.0) / std)[:, None]).astype(np.float16)
     return w, bf16_round(std * np.float32(0.5))

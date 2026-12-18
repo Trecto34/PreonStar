@@ -429,6 +429,11 @@ VULKAN_SHADERS := \
 	vulkan/qsa_attn_sparse.spv \
 	vulkan/qsa_attn_pf_gqa8.spv \
 	vulkan/qsa_attn_dec_gqa8.spv \
+	vulkan/qsa_attn_pf_gqa8_seal.spv \
+	vulkan/qsa_attn_dec_gqa8_seal.spv \
+	vulkan/sealkv_store.spv \
+	vulkan/sealkv_seal4.spv \
+	vulkan/sealkv_seal2.spv \
 	vulkan/recur_norm_gate_sigmoid.spv \
 	vulkan/recur_norm_gate_q8_k_sigmoid.spv \
 	vulkan/bcq_wht32.spv \
@@ -701,6 +706,22 @@ vulkan/qsa_attn_pf_gqa8.spv: vulkan/qsa_attn_pf_gqa8.comp
 
 vulkan/qsa_attn_dec_gqa8.spv: vulkan/qsa_attn_pf_gqa8.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=1 -o $@ $<
+
+# SealKV (-ctk sealkv4|sealkv2): attention over the sealed cache, row store, block seal.
+vulkan/qsa_attn_pf_gqa8_seal.spv: vulkan/qsa_attn_pf_gqa8.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=0 -DQSA_SEALKV=1 -o $@ $<
+
+vulkan/qsa_attn_dec_gqa8_seal.spv: vulkan/qsa_attn_pf_gqa8.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=1 -DQSA_SEALKV=1 -o $@ $<
+
+vulkan/sealkv_store.spv: vulkan/sealkv_store.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
+
+vulkan/sealkv_seal4.spv: vulkan/sealkv_seal.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DSEAL_BITS=4 -o $@ $<
+
+vulkan/sealkv_seal2.spv: vulkan/sealkv_seal.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DSEAL_BITS=2 -o $@ $<
 
 vulkan/recur_norm_gate_sigmoid.spv: vulkan/recur_norm_gate.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_GATE_SIGMOID -o $@ $<

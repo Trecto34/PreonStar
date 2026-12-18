@@ -1762,7 +1762,13 @@ int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
                                        uint32_t n_head, uint32_t n_head_kv, uint32_t head_dim,
                                        uint32_t k_cache_type, uint32_t v_cache_type,
                                        uint32_t k_cache_row_bytes, uint32_t v_cache_row_bytes,
-                                       uint32_t split_k);
+                                       uint32_t split_k, const uint32_t *seal);
+int p36_gpu_sealkv_store_tensor(p36_gpu_tensor *k_cache, p36_gpu_tensor *v_cache,
+                                const p36_gpu_tensor *k_in, const p36_gpu_tensor *v_in,
+                                uint32_t pos0, uint32_t n_tok, uint32_t sink, uint32_t ring);
+int p36_gpu_sealkv_seal_tensor(p36_gpu_tensor *cache, uint32_t bits, uint32_t blk0, uint32_t n_blk,
+                               uint32_t sink, uint32_t ring, uint32_t row_w, uint32_t blk_w,
+                               uint32_t blk_off);
 
 /* ---- BCQ (BC-250-native XCOAL weight format) ---- */
 void p36_gpu_bcq_reset(void);

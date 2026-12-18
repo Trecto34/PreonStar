@@ -35,6 +35,8 @@ const char *p36_kv_cache_type_name(p36_kv_cache_type type) {
     case P36_KV_CACHE_F16: return "f16";
     case P36_KV_CACHE_Q8_0: return "q8_0";
     case P36_KV_CACHE_Q4_0: return "q4_0";
+    case P36_KV_CACHE_SEALKV4: return "sealkv4";
+    case P36_KV_CACHE_SEALKV2: return "sealkv2";
     default: return "unknown";
     }
 }
@@ -69,7 +71,69 @@ bool p36_parse_kv_cache_type(const char *s, p36_kv_cache_type *out) {
         *out = P36_KV_CACHE_Q4_0;
         return true;
     }
+    if (!strcmp(s, "sealkv4")) {
+        *out = P36_KV_CACHE_SEALKV4;
+        return true;
+    }
+    if (!strcmp(s, "sealkv2")) {
+        *out = P36_KV_CACHE_SEALKV2;
+        return true;
+    }
     return false;
+}
+
+/* ---- SealKV cache geometry (vulkan/sealkv_store.comp, sealkv_seal.comp, qsa_attn_*_seal).
+ * One GPU tensor per role per layer, all offsets in 32-bit words:
+ *   [0, 512)      codebook, 1024 f16          [512, 528)  RHT signs (kvh*2+seg)*4 + d/32
+ *   [1024, hp)    high-precision rotated f16 rows, 256 words each: sink rows, then a ring
+ *   [blk_off, ..) sealed blocks of 16 positions: 16 rows of 16*bits+4 words + a 68-word
+ *                 mean record.  Block b holds positions SINK + 16 b .. + 15.
+ * A head of 256 dims is two independent 128-value trellis rows (segments).  Growing the cache
+ * keeps a byte prefix: header and rows are fixed, blocks are appended. */
+enum { P36_SEALKV_SINK = 128, P36_SEALKV_WINDOW = 256, P36_SEALKV_BLOCK = 16,
+       P36_SEALKV_HDR_WORDS = 1024, P36_SEALKV_REC_WORDS = 68 };
+
+static bool p36_kv_is_sealkv(p36_kv_cache_type t) {
+    return t == P36_KV_CACHE_SEALKV4 || t == P36_KV_CACHE_SEALKV2;
+}
+
+static uint32_t p36_sealkv_bits(p36_kv_cache_type t) {
+    return t == P36_KV_CACHE_SEALKV4 ? 4u : 2u;
+}
+
+static uint32_t p36_sealkv_row_words(p36_kv_cache_type t) {
+    return 16u * p36_sealkv_bits(t) + 4u;
+}
+
+static uint32_t p36_sealkv_blk_words(p36_kv_cache_type t) {
+    return P36_SEALKV_BLOCK * p36_sealkv_row_words(t) + P36_SEALKV_REC_WORDS;
+}
+
+/* Ring rows: every position not yet sealed while a forward runs.  Before a forward at pos0 the
+ * unsealed span is < WINDOW + 16 rows (+ up to 16 rejected speculative rows kept for a rewind);
+ * the forward adds at most prefill_cap rows. */
+static uint32_t p36_sealkv_ring(uint32_t prefill_cap) {
+    return (P36_SEALKV_WINDOW + 32u + prefill_cap + 15u) & ~15u;
+}
+
+static uint32_t p36_sealkv_blk_off(uint32_t ring) {
+    return P36_SEALKV_HDR_WORDS + (P36_SEALKV_SINK + ring) * 256u;
+}
+
+static uint64_t p36_sealkv_bytes(p36_kv_cache_type t, uint32_t ring, uint32_t rows) {
+    const uint64_t nblk = rows > P36_SEALKV_SINK ?
+        (rows - P36_SEALKV_SINK + P36_SEALKV_BLOCK - 1u) / P36_SEALKV_BLOCK : 0u;
+    return 4u * ((uint64_t)p36_sealkv_blk_off(ring) + nblk * p36_sealkv_blk_words(t));
+}
+
+/* Positions below this are sealed before a forward that starts at pos: everything older than the
+ * WINDOW most recent positions, in whole blocks past the sink.  A function of pos alone, so a
+ * speculative rewind needs no state: the ring still holds the rows, and resealing a block
+ * rewrites the same bytes. */
+static uint32_t p36_sealkv_bound(uint32_t pos) {
+    if (pos < P36_SEALKV_SINK + P36_SEALKV_WINDOW) return P36_SEALKV_SINK;
+    return P36_SEALKV_SINK +
+           ((pos - P36_SEALKV_WINDOW - P36_SEALKV_SINK) / P36_SEALKV_BLOCK) * P36_SEALKV_BLOCK;
 }
 
 static uint32_t p36_kv_cache_row_bytes(p36_kv_cache_type type, uint32_t n) {
@@ -77,6 +141,9 @@ static uint32_t p36_kv_cache_row_bytes(p36_kv_cache_type type, uint32_t n) {
     case P36_KV_CACHE_F16: return n * (uint32_t)sizeof(uint16_t);
     case P36_KV_CACHE_Q8_0: return p36_q8_0_row_bytes(n);
     case P36_KV_CACHE_Q4_0: return p36_q4_0_row_bytes(n);
+    /* SealKV: the code row only (the tensor is sized by p36_sealkv_bytes) */
+    case P36_KV_CACHE_SEALKV4:
+    case P36_KV_CACHE_SEALKV2: return (n / 128u) * (p36_sealkv_row_words(type) / 4u) * 4u;
     default: return 0;
     }
 }

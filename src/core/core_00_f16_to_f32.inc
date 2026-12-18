@@ -1064,6 +1064,7 @@ typedef struct {
     p36_kv_cache_type type_v;
     uint32_t k_row_bytes;
     uint32_t v_row_bytes;
+    uint32_t ring;          /* SealKV only: ring rows (p36_sealkv_ring); 0 otherwise */
     p36_gpu_tensor *k;
     p36_gpu_tensor *v;
 } p36_vulkan_full_attn_cache;

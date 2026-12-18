@@ -460,6 +460,94 @@ static bool p36_recur_state_f16_select(p36_variant variant, bool quality, bool s
     return p36_recur_state_f16_default(variant);
 }
 
+/* ---- SealKV cache header: the CPTC L=10 codebook and the per-layer RHT signs.
+ * The codebook is rebuilt from its construction (sealkv/codebook.py build_codebook: a 10-bit
+ * state hashes to one of 127 bins, each bin is a Gaussian conditional mean rounded to an
+ * 8-bit E2M5 value); tests/sealkv checks it against the reference SHA-256.  Every entry is
+ * exact in f16.  The signs are balanced (64 of each), Fisher-Yates over splitmix64, seeded per
+ * (layer, kv head, segment): tests/sealkv/sealkv_ref.py signs_for() is the same function. */
+static double p36_sealkv_icdf(double x) {
+    double lo = -32.0, hi = 32.0;
+    while (lo < hi) {
+        const double m = (lo + hi) * 0.5;
+        if (m == lo || m == hi) break;
+        const double mv = 0.5 * erfc(-m * sqrt(0.5));
+        if (mv == x) return m;
+        if (mv < x) lo = m; else hi = m;
+    }
+    return lo;
+}
+
+static double p36_sealkv_pdf(double x) {
+    return 0.39894228040143267793994605993438 * exp(-0.5 * x * x);
+}
+
+static void p36_sealkv_codebook(uint16_t cb[1024]) {
+    double grid[256], lo[127], hi[127];
+    uint32_t cnt[127] = {0}, h[1024], table[64];
+    for (uint32_t w = 0; w < 1024u; w++) {
+        h[w] = (((w * 0x39C0u) & 0xFFFFu) >> 10) + (((w * 0x4E00u) & 0xFFFFu) >> 10);
+        cnt[h[w]]++;
+    }
+    uint32_t below = 0;
+    for (uint32_t i = 0; i < 127u; i++) {
+        lo[i] = below / 1024.0;
+        below += cnt[i];
+        hi[i] = below / 1024.0;
+    }
+    for (uint32_t i = 0; i < 63u; i++) {
+        const uint32_t j = 126u - i;
+        const double nl = (lo[i] + 1.0 - hi[j]) * 0.5, nh = (hi[i] + 1.0 - lo[j]) * 0.5;
+        lo[i] = nl; hi[i] = nh;
+        lo[j] = 1.0 - nh; hi[j] = 1.0 - nl;
+    }
+    for (int i = 0; i < 256; i++) grid[i] = 0.0;
+    for (int i = 32; i < 127; i++) grid[i] = ldexp((double)(32 + (i & 31)), ((i >> 5) & 3) - 1 - 5);
+    for (int i = 0; i < 32; i++) grid[i] = ldexp(grid[32] * i, -5);
+    for (int i = 0; i < 128; i++) grid[128 + i] = -grid[i];
+    for (uint32_t i = 0; i < 64u; i++) {
+        const double v = (p36_sealkv_pdf(p36_sealkv_icdf(lo[i])) -
+                          p36_sealkv_pdf(p36_sealkv_icdf(hi[i]))) / (hi[i] - lo[i]) * 2.0;
+        uint32_t best = 0;
+        for (uint32_t k = 1; k < 256u; k++) {
+            if (k == 127u || k == 255u) continue;           /* NaN entries of the grid */
+            if (fabs(grid[k] - v) < fabs(grid[best] - v)) best = k;
+        }
+        table[i] = best;
+    }
+    for (uint32_t w = 0; w < 1024u; w++) {
+        const double v = h[w] < 64u ? grid[table[h[w]]] : -grid[table[126u - h[w]]];
+        cb[w] = p36_f32_to_f16((float)v);
+    }
+}
+
+static uint64_t p36_sealkv_splitmix(uint64_t *x) {
+    uint64_t z = (*x += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+static bool p36_sealkv_write_header(p36_gpu_tensor *t, uint32_t il) {
+    uint32_t hdr[P36_SEALKV_HDR_WORDS];
+    uint16_t cb[1024];
+    memset(hdr, 0, sizeof(hdr));
+    p36_sealkv_codebook(cb);
+    for (uint32_t i = 0; i < 512u; i++) hdr[i] = (uint32_t)cb[2u * i] | ((uint32_t)cb[2u * i + 1u] << 16);
+    for (uint32_t g = 0; g < 4u; g++) {
+        uint64_t st = 0x5EA1C0DEull ^ ((uint64_t)il << 16) ^ ((uint64_t)(g >> 1) << 8) ^ (g & 1u);
+        int8_t s[128];
+        for (int i = 0; i < 128; i++) s[i] = i < 64 ? 1 : -1;
+        for (int i = 127; i > 0; i--) {
+            const int j = (int)(p36_sealkv_splitmix(&st) % (uint64_t)(i + 1));
+            const int8_t x = s[i]; s[i] = s[j]; s[j] = x;
+        }
+        for (int d = 0; d < 128; d++)
+            if (s[d] < 0) hdr[512u + g * 4u + (uint32_t)d / 32u] |= 1u << (d % 32);
+    }
+    return p36_gpu_tensor_write(t, 0, hdr, sizeof(hdr)) != 0;
+}
+
 static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
                                                      uint32_t prefill_cap,
                                                      bool enable_mtp,
@@ -489,8 +577,30 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
     /* Every stage of a pipeline needs the verify snapshot and replay buffers: the partial accept of
      * a verify (p36_qwen4_stage_commit) runs on each stage, MTP head or not. */
     if (layer_lo != 0u || !last_stage) enable_spec = true;
+    const bool sealkv = p36_kv_is_sealkv(cache_type_k) || p36_kv_is_sealkv(cache_type_v);
+    if (sealkv) {
+        const char *qd = getenv("P36_QSA_DISABLE");
+        const char *why = NULL;
+        if (!p36_kv_is_sealkv(cache_type_k) || !p36_kv_is_sealkv(cache_type_v))
+            why = "K and V must both be sealkv4 or sealkv2";
+        else if (g_p36_shape.variant != P36_VARIANT_QWEN4EXP) why = "only Qwen4 (qwen4exp) models";
+        else if (quality) why = "not with --quality (needs the QSA attention kernels)";
+        else if (ssd_streaming) why = "not with SSD streaming";
+        else if (P36_N_HEAD_DIM != 256u || P36_N_VALUE_DIM != 256u || P36_N_HEAD != P36_N_HEAD_KV * 8u)
+            why = "needs head_dim 256 and GQA-8";
+        else if (qd && qd[0] == '1') why = "needs QSA (unset P36_QSA_DISABLE)";
+        if (why) {
+            fprintf(stderr, "p36: SealKV KV cache: %s\n", why);
+            return NULL;
+        }
+    }
+    /* SealKV covers the trunk full-attention layers only; the MTP layer keeps q8_0/q4_0. */
+    const p36_kv_cache_type mtp_type_k = sealkv ? P36_KV_CACHE_Q8_0 : cache_type_k;
+    const p36_kv_cache_type mtp_type_v = sealkv ? P36_KV_CACHE_Q4_0 : cache_type_v;
     uint32_t k_row_bytes = p36_kv_cache_row_bytes(cache_type_k, P36_N_HEAD_KV * P36_N_HEAD_DIM);
     uint32_t v_row_bytes = p36_kv_cache_row_bytes(cache_type_v, P36_N_HEAD_KV * P36_N_VALUE_DIM);
+    const uint32_t mtp_k_row_bytes = p36_kv_cache_row_bytes(mtp_type_k, P36_N_HEAD_KV * P36_N_HEAD_DIM);
+    const uint32_t mtp_v_row_bytes = p36_kv_cache_row_bytes(mtp_type_v, P36_N_HEAD_KV * P36_N_VALUE_DIM);
     if (!k_row_bytes || !v_row_bytes) return NULL;
     rt = xcalloc(1, sizeof(*rt));
     kv_cap = p36_kv_initial_cap(ctx_size);
@@ -691,7 +801,8 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
         }
 
         const char *qsa_dis = getenv("P36_QSA_DISABLE");
-        if (ctx_size > 2048 && (!qsa_dis || qsa_dis[0] != '1')) {
+        /* SealKV layers always run the QSA kernels (they select every block below 2048 keys). */
+        if ((ctx_size > 2048 || sealkv) && (!qsa_dis || qsa_dis[0] != '1')) {
             const uint32_t max_blk = ((uint32_t)ctx_size + 3u) >> 2u;
             const uint32_t sc_rows = prefill_cap < 64u ? prefill_cap : 64u;
             rt->qsa_max_blocks = max_blk;
@@ -734,12 +845,12 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
     if (!rt->logits || !rt->top2[0] || !rt->top2[1] || !rt->topk8 || !rt->minp_pack) goto fail;
     if (enable_mtp) {
         rt->mtp_full.cap = kv_cap;
-        rt->mtp_full.type_k = cache_type_k;
-        rt->mtp_full.type_v = cache_type_v;
-        rt->mtp_full.k_row_bytes = k_row_bytes;
-        rt->mtp_full.v_row_bytes = v_row_bytes;
-        rt->mtp_full.k = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * k_row_bytes);
-        rt->mtp_full.v = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * v_row_bytes);
+        rt->mtp_full.type_k = mtp_type_k;
+        rt->mtp_full.type_v = mtp_type_v;
+        rt->mtp_full.k_row_bytes = mtp_k_row_bytes;
+        rt->mtp_full.v_row_bytes = mtp_v_row_bytes;
+        rt->mtp_full.k = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * mtp_k_row_bytes);
+        rt->mtp_full.v = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * mtp_v_row_bytes);
         if (!rt->mtp_full.k || !rt->mtp_full.v) goto fail;
         P36_GPU_ALLOC_MTP_F32(mtp_tok_embd, P36_N_EMBD);
         P36_GPU_ALLOC_MTP_F32(mtp_e_norm, P36_N_EMBD);
@@ -763,8 +874,18 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
             rt->full[il].type_v = cache_type_v;
             rt->full[il].k_row_bytes = k_row_bytes;
             rt->full[il].v_row_bytes = v_row_bytes;
-            rt->full[il].k = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * k_row_bytes);
-            rt->full[il].v = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * v_row_bytes);
+            if (sealkv) {
+                const uint32_t ring = p36_sealkv_ring(prefill_cap);
+                rt->full[il].ring = ring;
+                rt->full[il].k = p36_gpu_tensor_alloc_uninitialized(p36_sealkv_bytes(cache_type_k, ring, kv_cap));
+                rt->full[il].v = p36_gpu_tensor_alloc_uninitialized(p36_sealkv_bytes(cache_type_v, ring, kv_cap));
+                if (!rt->full[il].k || !rt->full[il].v ||
+                    !p36_sealkv_write_header(rt->full[il].k, il) ||
+                    !p36_sealkv_write_header(rt->full[il].v, il)) goto fail;
+            } else {
+                rt->full[il].k = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * k_row_bytes);
+                rt->full[il].v = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * v_row_bytes);
+            }
             if (!rt->full[il].k || !rt->full[il].v) goto fail;
         } else {
             rt->recurrent[il].conv = p36_gpu_tensor_alloc(hist_rows * P36_N_SSM_CONV_DIM * sizeof(float));
@@ -804,12 +925,18 @@ static bool p36_vulkan_cache_reserve(p36_vulkan_full_attn_cache *c,
     p36_gpu_tensor *k, *v;
     if (!c || rows > c->cap || cap <= c->cap) return false;
     p36_gpu_trim_scratch();
-    k = p36_gpu_tensor_alloc_uninitialized((uint64_t)cap * c->k_row_bytes);
-    v = p36_gpu_tensor_alloc_uninitialized((uint64_t)cap * c->v_row_bytes);
+    const bool sk = p36_kv_is_sealkv(c->type_k);
+    /* SealKV: header + high-precision rows + the blocks of the first `rows` positions, a prefix */
+    const uint64_t kb = sk ? p36_sealkv_bytes(c->type_k, c->ring, cap) : (uint64_t)cap * c->k_row_bytes;
+    const uint64_t vb = sk ? p36_sealkv_bytes(c->type_v, c->ring, cap) : (uint64_t)cap * c->v_row_bytes;
+    const uint64_t kc = sk ? p36_sealkv_bytes(c->type_k, c->ring, rows) : (uint64_t)rows * c->k_row_bytes;
+    const uint64_t vc = sk ? p36_sealkv_bytes(c->type_v, c->ring, rows) : (uint64_t)rows * c->v_row_bytes;
+    k = p36_gpu_tensor_alloc_uninitialized(kb);
+    v = p36_gpu_tensor_alloc_uninitialized(vb);
     if (!k || !v) goto fail;
-    if (rows &&
-        (!p36_gpu_tensor_copy(k, 0, c->k, 0, (uint64_t)rows * c->k_row_bytes) ||
-         !p36_gpu_tensor_copy(v, 0, c->v, 0, (uint64_t)rows * c->v_row_bytes))) goto fail;
+    if ((rows || sk) &&
+        (!p36_gpu_tensor_copy(k, 0, c->k, 0, kc) ||
+         !p36_gpu_tensor_copy(v, 0, c->v, 0, vc))) goto fail;
     if (!p36_gpu_synchronize()) goto fail;
     p36_gpu_tensor_free(c->k);
     p36_gpu_tensor_free(c->v);

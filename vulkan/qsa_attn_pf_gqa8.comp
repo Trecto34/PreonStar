@@ -11,11 +11,22 @@
 #ifndef QSA_SPLIT_K
 #define QSA_SPLIT_K 0
 #endif
+/* QSA_SEALKV=1 builds the SealKV variant (qsa_attn_{pf,dec}_gqa8_seal.spv): K/V come from the
+ * SealKV cache layout (vulkan/sealkv_store.comp, sealkv_seal.comp) in the RHT-rotated basis, so
+ * q is rotated on load and the output un-rotated before the gate (prefill) or before the split-K
+ * partial is written (decode; attn_combine is linear).  QSA_SEALKV=0 is the q8_0/q4_0/f16 kernel,
+ * unchanged. */
+#ifndef QSA_SEALKV
+#define QSA_SEALKV 0
+#endif
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_control_flow_attributes : require
+#if QSA_SEALKV
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -39,6 +50,12 @@ layout(push_constant) uniform Push {
     uint k_row_bytes;
     uint v_row_bytes;
     uint pad;
+#if QSA_SEALKV
+    uint bound;     /* positions [sink, bound) are sealed blocks; [bound, ..) are ring rows */
+    uint ring;
+    uint sink;
+    uint pad2;
+#endif
 } pc;
 
 #define BK 16u
@@ -116,6 +133,85 @@ void stage_kv_seg(uint key, uint kvh, uint st_seg, uint st_blk, uint st_half, ui
     }
 }
 
+#if QSA_SEALKV
+shared float16_t sh_cb[1024]; /* CPTC L=10 codebook, 2 KiB */
+
+uint rdkv(bool is_k, uint i) { return is_k ? kc[i] : vc[i]; }
+
+void put_kv(bool is_k, uint i, f16vec4 x) {
+    if (is_k) sh_k[i] = x; else sh_v[i] = x;
+}
+
+/* Sealed row decode of 16 dims: state[d] = sym[d] | sym[d+1] << BITS | ... (10 bits, mod 128),
+ * x = cb[state] * scale + mus * (u[d] - 8).  The 16 symbols plus the window tail fit in
+ * 3 words at BITS = 4 and 2 words at BITS = 2; the first symbol is word aligned. */
+#define SEAL_DECODE16(BITS)                                                              \
+    {                                                                                    \
+        const uint nw = 4u * BITS;                                                       \
+        const uint wi = (d0 * BITS) >> 5u;                                               \
+        uint W[3];                                                                       \
+        W[0] = rdkv(is_k, cbase + wi);                                                   \
+        W[1] = rdkv(is_k, cbase + (wi + 1u) % nw);                                       \
+        W[2] = rdkv(is_k, cbase + (wi + 2u) % nw);                                       \
+        [[unroll]] for (uint c4 = 0u; c4 < 4u; c4++) {                                   \
+            vec4 o4;                                                                     \
+            [[unroll]] for (uint j = 0u; j < 4u; j++) {                                  \
+                const uint i = c4 * 4u + j;                                              \
+                const uint ob = i * BITS;                                                \
+                const uint sh = ob & 31u;                                                \
+                uint st = W[ob >> 5u] >> sh;                                             \
+                if (sh != 0u) st |= W[(ob >> 5u) + 1u] << (32u - sh);                    \
+                const uint nib = ((i < 8u ? mw0 : mw1) >> (4u * (i & 7u))) & 15u;        \
+                o4[j] = float(sh_cb[st & 1023u]) * scale + mus * (float(nib) - 8.0);     \
+            }                                                                            \
+            put_kv(is_k, sidx + c4, f16vec4(o4));                                        \
+        }                                                                                \
+    }
+
+void seal_stage(bool is_k, uint bits, uint key, uint kvh, uint st_seg, uint sidx) {
+    if (key < pc.sink || key >= pc.bound) {
+        const uint slot = key < pc.sink ? key : pc.sink + (key - pc.sink) % pc.ring;
+        const uint w0 = 1024u + slot * 256u + kvh * 128u + st_seg * 8u;
+        [[unroll]] for (uint c = 0u; c < 4u; c++)
+            put_kv(is_k, sidx + c, f16vec4(unpackFloat2x16(rdkv(is_k, w0 + 2u * c)),
+                                           unpackFloat2x16(rdkv(is_k, w0 + 2u * c + 1u))));
+        return;
+    }
+    const uint row_w = 16u * bits + 4u;
+    const uint rel = key - pc.sink;
+    const uint blk = 1024u + (pc.sink + pc.ring) * 256u + (rel >> 4u) * (16u * row_w + 68u);
+    const uint row = blk + (rel & 15u) * row_w;
+    const uint rec = blk + 16u * row_w;
+    const uint g = kvh * 2u + (st_seg >> 3u);
+    const uint d0 = (st_seg & 7u) * 16u;
+    const float scale = uintBitsToFloat(rdkv(is_k, row + 16u * bits + g));
+    const float mus = uintBitsToFloat(rdkv(is_k, rec + 64u + g));
+    const uint mw0 = rdkv(is_k, rec + g * 16u + (d0 >> 3u));
+    const uint mw1 = rdkv(is_k, rec + g * 16u + (d0 >> 3u) + 1u);
+    const uint cbase = row + g * 4u * bits;
+    if (bits == 4u) SEAL_DECODE16(4u) else SEAL_DECODE16(2u)
+}
+
+/* Normalised 128-point WHT of a row held 4 values per lane (dims 4 * lane .. + 3) across one
+ * wave32: two in-lane butterfly stages, five shuffle stages.  Stage order = sealkv_store.comp. */
+vec4 wht128(vec4 x, uint lane) {
+    x = vec4(x.x + x.y, x.x - x.y, x.z + x.w, x.z - x.w);
+    x = vec4(x.x + x.z, x.y + x.w, x.x - x.z, x.y - x.w);
+    [[unroll]] for (uint m = 1u; m < 32u; m <<= 1u) {
+        const vec4 o = subgroupShuffleXor(x, m);
+        x = (lane & m) == 0u ? x + o : o - x;
+    }
+    return x * 0.08838834764831845;
+}
+
+/* The RHT signs of (kvh, seg) for dims 4 * lane .. + 3, as +-1. */
+vec4 rht_signs(uint kvh, uint seg, uint lane) {
+    const uint w = kc[512u + (kvh * 2u + seg) * 4u + (lane >> 3u)] >> ((4u * lane) & 31u);
+    return vec4((w & 1u) != 0u ? -1.0 : 1.0, (w & 2u) != 0u ? -1.0 : 1.0,
+                (w & 4u) != 0u ? -1.0 : 1.0, (w & 8u) != 0u ? -1.0 : 1.0);
+}
+#endif
+
 #if QSA_SPLIT_K
 void write_partial(uint tok, uint h, uint span, uint lane, uint d0, uint d1,
                    vec4 acc0, vec4 acc1, float m, float l) {
@@ -166,8 +262,22 @@ void main(void) {
 
     /* 1/sqrt(256) = 1/16 is exact in IEEE-754 */
     const uint q_base = (tok * pc.n_head + h) * 256u;
+#if !QSA_SEALKV
     const vec4 q0 = vec4(q[q_base + d0], q[q_base + d0 + 1u], q[q_base + d0 + 2u], q[q_base + d0 + 3u]) * 0.0625;
+#endif
+#if QSA_SEALKV
+    const vec4 rs0 = rht_signs(kvh, 0u, lane), rs1 = rht_signs(kvh, 1u, lane);
+    const vec4 q0 = wht128(vec4(q[q_base + d0], q[q_base + d0 + 1u], q[q_base + d0 + 2u], q[q_base + d0 + 3u]) * 0.0625, lane) * rs0;
+    const vec4 q1 = wht128(vec4(q[q_base + d1], q[q_base + d1 + 1u], q[q_base + d1 + 2u], q[q_base + d1 + 3u]) * 0.0625, lane) * rs1;
+    for (uint i = lid; i < 512u; i += 256u) {
+        const vec2 cbw = unpackHalf2x16(kc[i]);
+        sh_cb[2u * i] = float16_t(cbw.x);
+        sh_cb[2u * i + 1u] = float16_t(cbw.y);
+    }
+    barrier();
+#else
     const vec4 q1 = vec4(q[q_base + d1], q[q_base + d1 + 1u], q[q_base + d1 + 2u], q[q_base + d1 + 3u]) * 0.0625;
+#endif
 
     vec4 acc0 = vec4(0.0);
     vec4 acc1 = vec4(0.0);
@@ -189,7 +299,12 @@ void main(void) {
             const uint key = (k_idx < blk_toks)
                 ? ((sel_blk[sel_base + (k_idx >> 2u)] << 2u) + (k_idx & 3u))
                 : ((n_full_blk << 2u) + (k_idx - blk_toks));
+#if QSA_SEALKV
+            seal_stage(true,  pc.k_type == 3u ? 4u : 2u, key, kvh, st_seg, sidx);
+            seal_stage(false, pc.v_type == 3u ? 4u : 2u, key, kvh, st_seg, sidx);
+#else
             stage_kv_seg(key, kvh, st_seg, st_blk, st_half, sidx);
+#endif
         } else {
             [[unroll]] for (uint c = 0u; c < 4u; c++) {
                 sh_k[sidx + c] = f16vec4(0.0hf);
@@ -245,6 +360,10 @@ void main(void) {
         barrier();
     }
 
+#if QSA_SEALKV
+    acc0 = wht128(acc0 * rs0, lane);
+    acc1 = wht128(acc1 * rs1, lane);
+#endif
 #if QSA_SPLIT_K
     write_partial(tok, h, span, lane, d0, d1, acc0, acc1, m, l);
 #else
