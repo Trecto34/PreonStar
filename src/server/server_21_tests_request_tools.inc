@@ -1365,8 +1365,20 @@ static void test_json_owned_replacement_is_atomic(void) {
 static void test_answer_loop(void) {
     request r;
     request_init(&r, REQ_CHAT, 128);
-    TEST_ASSERT(!r.repetition_guard);
+    TEST_ASSERT(!answer_guard_enabled(&r));
     r.repetition_guard = true;
+    TEST_ASSERT(answer_guard_enabled(&r));
+    r.json_mode = 1;
+    TEST_ASSERT(!answer_guard_enabled(&r));
+    r.json_mode = 0;
+    r.api = API_RESPONSES;
+    TEST_ASSERT(!answer_guard_enabled(&r));
+    r.api = API_ANTHROPIC;
+    TEST_ASSERT(!answer_guard_enabled(&r));
+    r.api = API_OPENAI;
+    r.kind = REQ_COMPLETION;
+    TEST_ASSERT(!answer_guard_enabled(&r));
+    r.kind = REQ_CHAT;
     TEST_ASSERT(!should_canonicalize_thinking_checkpoint(&r, NULL, "repetition"));
     request_free(&r);
 
@@ -1506,7 +1518,7 @@ static void test_answer_loop(void) {
         TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, 1, false) == (i == 96));
     }
     buf_free(&b);
-    const char *chains[] = {" → 12", "—1234", " – 42", "→1"};
+    const char *chains[] = {" → 12", "—1234", " – 42", "→1", "  →  12345678"};
     for (size_t k = 0; k < sizeof(chains) / sizeof(chains[0]); k++) {
         loop = (struct answer_loop){0};
         for (int i = 1; i <= 16; i++) {
@@ -1519,6 +1531,10 @@ static void test_answer_loop(void) {
         TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, strlen(boundary), false));
         buf_free(&b);
     }
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 17; i++) buf_puts(&b, "→123456789 ");
+    TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, b.len, b.len, false));
+    buf_free(&b);
     const char *different[] = {" → 123 ", " → 12.5 ", " → 12,000 ", " → 12e3 "};
     for (size_t k = 0; k < sizeof(different) / sizeof(different[0]); k++) {
         loop = (struct answer_loop){0};
@@ -1607,12 +1623,12 @@ static void test_answer_loop(void) {
         buf_free(&b);
     }
     loop = (struct answer_loop){0};
-    for (int i = 0; i < 512; i++) buf_putc(&b, 'a');
+    for (int i = 0; i < 512; i++) buf_putc(&b, i % 2 ? 'b' : 'a');
     TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 80, 80, false));
     TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 432, 352, true));
     TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, 512, 80, false));
     /* 사고가 끝난 뒤부터만 세고, 감지 토큰 안의 완성된 문자도 보존한다. */
-    buf_puts(&b, "aaaaaaaaaaaaaaaa끝");
+    buf_puts(&b, "abababababababab끝");
     TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, b.len - 512, false));
     TEST_ASSERT(loop.valid_len == b.len);
     buf_free(&b);
