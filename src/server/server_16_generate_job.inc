@@ -113,12 +113,13 @@ reset:
 }
 
 
-enum { ANSWER_PERIOD = 512 };
+enum { ANSWER_PERIOD = 512, ANSWER_HASH_BYTES = 48 };
 struct answer_loop {
     struct reply_code code;
     struct answer_rows rows;
     size_t valid_len, line_start, prose_start, chars, last_letter, last_mark, anchor;
     unsigned previous, same_chars;
+    uint32_t hash;
     bool skip_line, pending_number;
     /* 각 글자 끝의 바이트 위치와 같은 해시의 직전 글자까지 거리를 보관한다.
      * 512글자 안에서만 차를 사용하므로 16비트 위치가 순환해도 안전하다. */
@@ -140,9 +141,19 @@ static bool answer_number_unit(const char *s, const char *end) {
     return true;
 }
 
-/* 같은 네 바이트로 끝난 위치만 따라가되, 해시 충돌은 반드시 원문으로 검증한다. */
-static bool answer_cycle(struct answer_loop *a, const char *text, size_t end, unsigned cp) {
+/* 두 기준점은 끝에서 두 주기 안에 있다. 96글자 이상이면서 4회 이상인
+ * 반복의 앞 절반(최소 48바이트)은 두 기준점 모두에서 비교할 수 있다.
+ * 192바이트 6회 기준은 128바이트, 정수 사슬은 14×4바이트 이상 남는다. */
+static bool answer_cycle(struct answer_loop *a, const char *text, size_t start, size_t end, unsigned cp) {
     size_t n = ++a->chars;
+    /* 16777619의 48제곱을 32비트로 줄인 값으로 맨 앞 바이트를 뺀다. */
+    uint32_t hash = n == 1 ? 0 : a->hash;
+    for (size_t i = start; i < end; i++) {
+        hash = hash * UINT32_C(16777619) + (unsigned char)text[i];
+        if (i - a->prose_start >= ANSWER_HASH_BYTES)
+            hash -= UINT32_C(3821385409) * (unsigned char)text[i - ANSWER_HASH_BYTES];
+    }
+    a->hash = hash;
     unsigned slot = n % ANSWER_PERIOD;
     if (answer_letter(cp)) a->last_letter = n;
     if (cp == '!' || cp == '?') a->last_mark = n;
@@ -163,10 +174,9 @@ static bool answer_cycle(struct answer_loop *a, const char *text, size_t end, un
         if (n == a->last_letter && a->same_chars >= (cp >= 0x10000 ? 48u : cp >= 0x800 ? 64u : 96u))
             return true;
         if (n == a->last_mark && a->same_chars >= 96) return true;
-    } else if (end >= 4 && (separator || n == a->last_letter || n == a->last_mark)) {
-        uint32_t key;
-        memcpy(&key, text + end - 4, sizeof(key));
-        unsigned h = (key * UINT32_C(2654435761)) >> 23;
+    } else if (end - a->prose_start >= ANSWER_HASH_BYTES &&
+               (separator || n == a->last_letter || n == a->last_mark)) {
+        unsigned h = (hash * UINT32_C(2654435761)) >> 23;
         unsigned gap = (uint16_t)(n - a->last[h]);
         a->anchor = n;
         a->back[n % ANSWER_PERIOD] = gap <= ANSWER_PERIOD ? gap : 0;
@@ -247,7 +257,7 @@ static bool answer_loop_feed(struct answer_loop *a, const char *text, size_t len
             a->pending_number = false;
             a->skip_line = true;
             a->rows = (struct answer_rows){0};
-        } else if (answer_cycle(a, text, i, cp)) {
+        } else if (answer_cycle(a, text, start, i, cp)) {
             return true;
         }
         if (c == '\n') {

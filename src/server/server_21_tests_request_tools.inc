@@ -1480,6 +1480,23 @@ static void test_answer_loop(void) {
         buf_free(&b);
     }
 
+    /* 짧은 접미사가 계속 겹쳐도 번호가 다르면 중단하지 않는다.
+     * 경계 뒤에는 첫 글자만 유효한 24글자 단위도 정확히 네 번에 잡는다. */
+    loop = (struct answer_loop){0};
+    for (int i = 0; i < 80; i++) {
+        for (int j = 0; j < 30; j++) buf_puts(&b, "ab");
+        buf_printf(&b, "%d ", i);
+    }
+    buf_putc(&b, '|');
+    size_t restart = b.len;
+    for (int i = 0; i < 4; i++) {
+        buf_putc(&b, 'X');
+        for (int j = 0; j < 23; j++) buf_putc(&b, ' ');
+    }
+    for (size_t n = 1; n <= b.len; n++)
+        TEST_ASSERT(answer_loop_feed(&loop, b.ptr, n, 1, false) == (n == restart + 96));
+    buf_free(&b);
+
     /* 위치가 순환한 뒤에도 오래된 해시나 코드 앞의 본문을 반복으로 세지 않는다. */
     loop = (struct answer_loop){0};
     for (int i = 0; i < 12000; i++) buf_printf(&b, "%05d ", i);
