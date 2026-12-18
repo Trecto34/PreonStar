@@ -9,6 +9,7 @@ MTPF=$M/mtp.safetensors     # BCQ-S ships no MTP head: both packs use BCQ-M's
 CFGS=${CFGS:-"q8_0:q4_0 q4_0:q4_0 sealkv4:sealkv2 sealkv2:sealkv2"}
 run() { # tag pack ctk ctv ctx gen [args]
   local key=${1%_r[0-9]}
+  grep -q "^$1	" "$OUT/summary.tsv" 2>/dev/null && return   # done before: resume after a crash
   grep -q "^${key}_r[0-9]	KILL" "$OUT/summary.tsv" 2>/dev/null && { echo "skip $1 (guard-killed before)"; return; }
   tests/sealkv/bench1.sh "$OUT" "$@"
 }

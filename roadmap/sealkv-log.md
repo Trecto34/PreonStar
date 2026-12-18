@@ -171,3 +171,14 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 
 ## 2026-12-18T08:58Z — docs/sealkv.md: BCQ-M quality rows filled (HEAD 031171c)
 - Usage examples lowered to -c 147456 (K4V2) and -c 196608 (K2V2) until the BCQ-M ceiling runs confirm more.
+
+## 2026-12-18T14:10Z — short speed gate interrupted by a platform reset (HEAD fec3f2c)
+- The BC-250 hard-reset at 07:36:51 -03 (10:36Z) while running `M_sealkv4sealkv2_c8192_off_r3` (row 112 of 120).
+  The journal ends without a shutdown or kernel error; no OOM and no amdgpu message. The next boot reports
+  "Previous system reset reason [0x40080400]: software wrote 0x6 to reset control register 0xCF9" and
+  "a parity error occurred". Min MemAvailable in the 111 finished rows ≥ 455 MiB.
+- The same configuration passed in reps 1 and 2 (1009 / 1033 t/s prefill). Counted as failure #1 (platform,
+  not reproducible so far). If it happens again, mark the speed gate blocked and stop.
+- Change: `speed_gate.sh` now skips a row that is already in `summary.tsv` (resume). Added
+  `tests/sealkv/speed_table.py` (mean and min..max per configuration).
+- Next: resume PHASE=short (9 rows), then PHASE=131k. GPU governor active after the reboot.
