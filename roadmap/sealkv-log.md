@@ -152,3 +152,19 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   (own .gitignore exceptions for *.log/*.json) and writes sha256 of the binary artifacts kept outside git.
 
 ## 2026-12-18T08:47Z — docs: SealKV paper link at the bottom of README, docs index and docs/sealkv.md (HEAD 08ecfef)
+
+## 2026-12-18T08:57Z — quality gate BCQ-M (HEAD 05efe76; `tests/sealkv/quality_gate.sh`)
+
+| BCQ-M | pass@1 (QA / gen) | WikiText-2 PPL (-c 2048) | Needle ~64K | Needle ~131K (130,834 tok) | min MemAvailable @131K |
+|---|---|---|---|---|---|
+| Q8/Q4 | 1.0 / 1.0 | 6.8092 ± 0.0462 | PASS (477 MiB) | **GUARD KILL** (MemAvailable 82 MiB during prefill) | < 250 MiB |
+| Q4/Q4 | 1.0 / 1.0 | 6.8144 ± 0.0463 | PASS (630 MiB) | (not run) | — |
+| K4V2 | 1.0 / 1.0 | 6.8125 ± 0.0463 | PASS (683 MiB) | PASS | 383 MiB |
+| K2V2 | 1.0 / 1.0 | 6.8252 ± 0.0464 | PASS (813 MiB) | PASS | 568 MiB |
+
+- Server context buffers at ctx 136000: Q8/Q4 1620.87 MiB, SealKV (K4V2) 1153.07 MiB (−467.8 MiB). No MTP head
+  loaded in these runs. The goal's "218 MiB free at 131K" baseline does not hold in this setup: BCQ-M Q8/Q4
+  cannot hold 131K under the 250 MiB guard (one run, not repeated). K4V2 and K2V2 hold it.
+- Needle speeds (single run, server): 131K prefill 839 / 822 t/s, decode 78.9 / 80.6 t/s (K4V2 / K2V2).
+- Correction to the earlier ceiling projection (made from BCQ-S + the 218 MiB figure): from these BCQ-M
+  numbers, K4V2 reaches the 250 MiB guard near ~160K, K2V2 near ~230K. To be measured (ceiling runs).
