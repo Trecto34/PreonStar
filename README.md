@@ -12,7 +12,7 @@
 > PreonStar is a fork of [**q36 (QuarkStar)**](https://github.com/Ninnix/q36) by
 > Ninnix. See [Lineage and acknowledgements](#lineage-and-acknowledgements).
 
-PreonStar is an inference engine in plain C99 that runs a 35B-parameter
+PreonStar is an inference engine in plain C99. It runs a 35B-parameter
 mixture-of-experts model on a $150 AMD BC-250 mini-PC (16 GB unified memory,
 Vulkan/RADV). When a model does not fit in memory, it streams experts from disk.
 
@@ -62,20 +62,20 @@ Sage and Axion use the Qwen3.6-35B-A3B code path, so anything that holds for
 Qwen3.6-35B-A3B holds for them too.
 
 The repository builds a CLI, an HTTP server that speaks the OpenAI and Anthropic
-APIs, a coding agent, a benchmark harness and an evaluation runner. The hot path
-has no Python and no framework, and `make` is the whole build system.
+APIs, a coding agent, a benchmark harness, and an evaluation runner. The hot
+path has no Python and no framework. `make` is the whole build system.
 
 ## Speed on one BC-250
 
 Measured on one AMD BC-250 (16 GB UMA, RADV, GPU governor active) with
-`p36-bench` (2048-token prefill, greedy decode; Qwen4-35B-A3B BCQ v3.0 decode
-measured 2026-12-10, its prefill 2026-12-07 with default `chunk=1024`, Sage from 2026-11-24, Inkling-2-Mini
-refreshed 2026-12-02 with default `Q4_1` KV; `chunk=2048` uses
-`P36_VK_PREFILL_CHUNK_UNSAFE=1`):
+`p36-bench` (2048-token prefill, greedy decode). Qwen4-35B-A3B BCQ v3.0 decode
+was measured 2026-12-10, and its prefill 2026-12-07 with default `chunk=1024`.
+Sage is from 2026-11-24. Inkling-2-Mini was refreshed 2026-12-02 with default
+`Q4_1` KV. `chunk=2048` uses `P36_VK_PREFILL_CHUNK_UNSAFE=1`.
 
 | Model | Prefill (`chunk=1024` / `2048`) | Decode (1-slot) | Decode (MTP / 4× concurrent) |
 |---|---:|---:|---:|
-| **Qwen4-35B-A3B, BCQ v3.0** | **1,222 t/s** *(961 @ 31K)* | **94.2 t/s** | **143.6 t/s** *(MTP 1-slot, 2K; 117–134 @ 24K–31K on v1.0)* |
+| **Qwen4-35B-A3B, BCQ v3.0** | **1,222 t/s** *(961 @ 31K)* | **94.2 t/s** | **143.6 t/s** *(MTP 1-slot, 2K. 117–134 @ 24K–31K on v1.0)* |
 | Sage-A1.5 (Qwen3.6-35B-A3B finetune), APEX-I-NanoPlus | ~1,000 t/s | 118 t/s | — |
 | Inkling-2-Mini, APEX-I-NanoPlus | 799 / **827 t/s** | **85.4 t/s** | **126–127 t/s** *(4× concurrent)* |
 | Inkling-2-Mini, APEX-I-MiniPlus | 775 / **848 t/s** | **83.2 t/s** | — |
@@ -89,17 +89,17 @@ refreshed 2026-12-02 with default `Q4_1` KV; `chunk=2048` uses
 > for a 16 GB board, start there.
 
 On the same board, the `llama.cpp` Inkling-2 fork decodes Inkling-2-Mini at
-47.1 t/s, and PreonStar measured 77.1 t/s under the same `tg128` conditions (see
-[Performance](#performance)). The cost is generality: PreonStar targets one
+47.1 t/s. PreonStar measured 77.1 t/s under the same `tg128` conditions (see
+[Performance](#performance)). The cost is generality. PreonStar targets one
 board and a few model families, with kernels tuned for each.
 
 [Quickstart](#quickstart) | [Documentation](docs/README.md) | [Benchmarks](docs/benchmarks.md) | [Status](#status)
 
 ## What you get
 
-- **Qwen4-35B-A3B** (native Vulkan **BCQ** directory format and GGUF, with
+- **Qwen4-35B-A3B** (native Vulkan **BCQ** directory format and GGUF) with
   GatedDeltaNet + QSA sparse attention, FlashHead, MTP speculative decoding,
-  and vision), **Qwen3.6-35B-A3B** (35B total, ~3B active), dense
+  and vision. Also **Qwen3.6-35B-A3B** (35B total, ~3B active), dense
   **Qwen3.8-27B**, and **Inkling-2-Mini** (`inkling2_loop`, 24 physical and 48
   looped logical layers), resident or streamed from disk.
 - An interactive CLI, an HTTP server with OpenAI and Anthropic wire formats, a
@@ -111,12 +111,12 @@ board and a few model families, with kernels tuned for each.
   reference run (`--kld-save` / `--kld-base`, the llama.cpp method).
 - Kernels tuned and measured on the AMD BC-250 (gfx1013, Vulkan/RADV). Other
   Vulkan 1.1 devices run through generic fallbacks, which are untuned and
-  unvalidated; GPUs with 32-lane subgroups (e.g. NVIDIA) load a separate wave32
+  unvalidated. GPUs with 32-lane subgroups (e.g. NVIDIA) load a separate wave32
   shader set.
 - Experimental distributed inference (`p36-stage`): Inkling-2-Mini split over
   two machines, see [distributed-inference.md](docs/distributed-inference.md).
   Qwen4 BCQ stages are merged but not documented yet. Neither is part of the
-  release gates; a single-board run never touches this code.
+  release gates. A single-board run never touches this code.
 
 ## Supported runtimes
 
@@ -134,18 +134,18 @@ perplexity and KL tool.
 ## Requirements
 
 - Linux, a C99 compiler, GNU `make`.
-- 16 GB of memory to keep the default model resident; 8 GB works with SSD
+- 16 GB of memory to keep the default model resident. 8 GB works with SSD
   streaming.
 - `glslang-tools` (or `glslc`) to compile the Vulkan shaders.
 - A Vulkan driver with shader `float64` and `int64`. The engine probes subgroup
-  arithmetic, 16-bit storage and native `float16` at runtime and falls back
+  arithmetic, 16-bit storage, and native `float16` at runtime and falls back
   when they are missing. See [backends.md](docs/backends.md).
 - On the BC-250: a recent Mesa/RADV, a 512 MB UMA split, and a GPU governor to
   hold clocks. Setup steps are in [docs/hardware/bc250.md](docs/hardware/bc250.md).
 
 ## Quickstart
 
-On Debian/Ubuntu, install the toolchain, build and fetch a model:
+On Debian/Ubuntu, install the toolchain, build, and download a model:
 
 ```sh
 sudo apt-get update && sudo apt-get install -y build-essential glslang-tools libvulkan-dev
@@ -153,12 +153,16 @@ git clone https://github.com/Trecto34/PreonStar.git && cd PreonStar
 make -j"$(nproc)" && ./download_model.sh q2-imatrix
 ```
 
-`make` builds for Vulkan with runtime capability detection; `make vulkan-bc250`
-builds the same code with a BC-250 device check. Arch and Fedora equivalents are
-in [docs/hardware/bc250.md](docs/hardware/bc250.md#1-install-linux-and-radv). The
+`make` builds for Vulkan with runtime capability detection.
+`make vulkan-bc250` builds the same code with a BC-250 device check. Arch and Fedora
+equivalents are in
+[docs/hardware/bc250.md](docs/hardware/bc250.md#1-install-linux-and-radv). The
 default model is Qwen3.6-35B-A3B, about 10 GB.
 
-Downloads with a published SHA-256 (27b, the vision projectors) are checked for exact size and hash, including existing files; a mismatch stops the script and keeps the file for inspection. Other targets print a warning and are not verified. Requires `sha256sum` or `shasum`.
+Downloads with a published SHA-256 (27b, the vision projectors) are checked for
+exact size and hash, including existing files. A mismatch stops the script and
+keeps the file for inspection. Other targets print a warning and are not
+verified. Requires `sha256sum` or `shasum`.
 
 Run it:
 
@@ -176,8 +180,8 @@ Check the build without a model or a GPU:
 make check
 ```
 
-Install system-wide (binaries and shaders go to `$PREFIX/lib/preonstar`, with
-symlinks in `$PREFIX/bin`; build first so nothing compiles as root):
+Install system-wide. The binaries and shaders go to `$PREFIX/lib/preonstar`,
+with symlinks in `$PREFIX/bin`. Build first so nothing compiles as root:
 
 ```sh
 make -j"$(nproc)" all p36-perplexity
@@ -193,19 +197,20 @@ cd packaging/aur/preonstar-git && makepkg -si
 
 ## Configuration
 
-These flags cover most use. The rest are in [configuration.md](docs/configuration.md).
+These flags cover most use. The rest are in
+[configuration.md](docs/configuration.md).
 
 | Flag | Use |
 |---|---|
 | `-m, --model PATH` | Model file (`.gguf`) or BCQ model directory. Defaults to the q2 imatrix download |
 | `--ctx N` | Context window in tokens |
 | `--vision FILE` | Multimodal projector GGUF (e.g. `mmproj-Qwen4-35B-A3B-Q8_0.gguf`) |
-| `--image-max-tokens N` | Server image token cap, 1..16384 (one token = 32x32 px, default 4096). Larger images are downscaled; a request can lower it with `image_max_tokens` |
+| `--image-max-tokens N` | Server image token cap, 1..16384 (one token = 32x32 px, default 4096). Larger images are downscaled. A request can lower it with `image_max_tokens` |
 | `--mtp-draft N` | Qwen4 MTP speculative draft depth (recommended: `5` with `--mtp-margin 1.0`) |
 | `--ssd-streaming` | Stream experts from disk instead of keeping them resident |
 | `-ctk` / `-ctv` | Qwen KV cache types: `f16`, `q8_0`, `q4_0` (GPU default `q8_0` / `q4_0`); `sealkv4` / `sealkv2` for the compressed [SealKV](docs/sealkv.md) cache (Qwen4, Vulkan, set both flags). Inkling-2 defaults to affine `Q4_1` KV (`P36_INK_KV_Q8=1` or `P36_INK_KV_F16=1` to override) |
 | `--backend` | `vulkan` or `cpu` |
-| `P36_POWER_HINT` (env) | BC-250 CPU power hint, `auto` (default), `off`, `listener` or `sysfs`. `listener` sends UDP `ACTIVE <inst> <seq>` / `IDLE <inst>` to 127.0.0.1:47800 (`P36_POWER_HINT_PORT`). `sysfs` sets the cpufreq governor to `performance` while busy and restores it after `P36_POWER_HINT_IDLE_S` (default 60) seconds idle. `auto` uses the listener if one is bound, else does nothing; governors are only written with an explicit `sysfs` |
+| `P36_POWER_HINT` (env) | BC-250 CPU power hint: `auto` (default), `off`, `listener` or `sysfs`. `listener` sends UDP `ACTIVE <inst> <seq>` / `IDLE <inst>` to 127.0.0.1:47800 (`P36_POWER_HINT_PORT`). `sysfs` sets the cpufreq governor to `performance` while busy and restores it after `P36_POWER_HINT_IDLE_S` (default 60) seconds idle. `auto` uses the listener if one is bound, else does nothing. Governors are only written with an explicit `sysfs` |
 | `--kv-disk-dir DIR` | Persist the KV cache so restarts skip prefill |
 
 Hardware-specific flags (prefill chunk width, cache sizing, CU occupancy hints)
@@ -216,19 +221,19 @@ are documented with the backend they affect.
 `make llama-compat` builds `compat/llama-server`, so UIs that run a llama.cpp
 folder (Unsloth Studio and others) can run `p36-server` instead. BCQ models load
 through a small pointer GGUF (`scripts/bcq_gguf_pointer.py`). Setup, the flag
-mapping and the limits are in [docs/llama-compat.md](docs/llama-compat.md).
+mapping, and the limits are in [docs/llama-compat.md](docs/llama-compat.md).
 
 ## Performance
 
 All numbers come from one BC-250 (16 GB UMA, RADV) with greedy decoding and a
 Q8_0 K / Q4_0 V cache unless stated. They need
-`systemctl is-active cyan-skillfish-governor-smu` to print `active`; with the
+`systemctl is-active cyan-skillfish-governor-smu` to print `active`. With the
 governor stopped, the same build reads 20 to 28% slower.
 
 Results from 2026-11-24 (`p36-bench`, 2048-token prefill chunks, 128 generated
 tokens). The figures come from the 2048-token prefill that takes the context
-from 2048 to 4096. In a fresh process the first prefill runs while MoE expert
-pages are still loading from SSD, and on Sage it reads about 450 to 550 t/s.
+from 2048 to 4096. In a fresh process, the first prefill runs while MoE expert
+pages are still loading from SSD. On Sage it reads about 450 to 550 t/s.
 
 | Model (APEX-I quant) | Base | Prefill (warm, 2048 tok) | Decode tg128 @ 4k |
 |---|---|---:|---:|
@@ -237,25 +242,28 @@ pages are still loading from SSD, and on Sage it reads about 450 to 550 t/s.
 | Inkling-2-Mini MiniPlus-V2.1 *(2026-12-02, `Q4_1` KV)* | Inkling-2-Mini | **715 / 815 t/s** *(chunk 1024 / 2048)* | **82.6 t/s** |
 
 Axion-1.0-35B (Qwen3.6-35B-A3B finetune) at ctx 1024, 64 generated tokens,
-decodes at 111.78 t/s, up from about 103.9 at the start of the 2026-11-20
-decode-kernel sprint. Every step was bit-identical (ROADMAP.md; kernel ledger in
-[research/karpathy/AlreadyTried.md](research/karpathy/AlreadyTried.md)).
+decodes at 111.78 t/s. That is up from about 103.9 at the start of the
+2026-11-20 decode-kernel sprint. Every step was bit-identical. See ROADMAP.md and the
+kernel ledger in
+[research/karpathy/AlreadyTried.md](research/karpathy/AlreadyTried.md).
 
 ### Qwen4-35B-A3B (BCQ native format)
 
 **BCQ** (BC-250 quantization) is a mixed-codec weight format built for this
 board, not a GGUF mix. PreonStar runs it with dedicated Vulkan shaders
-(`vulkan/bcq_*.comp`, `src/vulkan/vk_16_bcq.inc`). The Qwen4 BCQ quants are
+(`vulkan/bcq_*.comp`, `src/vulkan/vk_16_bcq.inc`). The first Qwen4 BCQ quant is
 [**Qwen4-35B-A3B-BCQ**](https://huggingface.co/Trecto/Qwen4-35B-A3B-BCQ), now at
-**v3.0** (build `v4a-cal4a-u8-hb995ml995`, needs this repo at `4882b3d`+ / tag
-`bcq-v3.0`; `--revision v2.0` and `v1.0` stay available for older builds),
+**v3.0**. It uses build `v4a-cal4a-u8-hb995ml995` and needs this repo at
+`4882b3d`+ / tag `bcq-v3.0`. `--revision v2.0` and `v1.0` stay available for
+older builds. The other Qwen4 BCQ quants are
 [Qwen4-35B-A3B-Unbound-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-Unbound-BCQ),
 [Swift-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/Swift-Qwen4-35B-A3B-BCQ),
-[ThinkingCap-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/ThinkingCap-Qwen4-35B-A3B-BCQ) and
-[Fable-5-Coding-Distilled-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ);
-sizes and runtime requirements are in [docs/models.md](docs/models.md#bcq-quants).
-The quantizer, its decisions and receipts are in
-[**bcq-quant**](https://github.com/Trecto34/bcq-quant).
+[ThinkingCap-Qwen4-35B-A3B-BCQ](https://huggingface.co/Trecto/ThinkingCap-Qwen4-35B-A3B-BCQ),
+and
+[Fable-5-Coding-Distilled-BCQ](https://huggingface.co/Trecto/Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ).
+Sizes and runtime requirements are in
+[docs/models.md](docs/models.md#bcq-quants). The quantizer, its decisions, and
+its receipts are in [**bcq-quant**](https://github.com/Trecto34/bcq-quant).
 
 | Release | Build | GPU weights | eval6 assistant KL (`p36`) | Decode 2K, MTP off / on |
 |---|---|---:|---:|---:|
@@ -263,44 +271,50 @@ The quantizer, its decisions and receipts are in
 | v2.0 | `v4a-cal4a-u8` (u8 expert scales, cal4a calibration) | 11.98 GiB | 0.0655 | 90.1 / 133.4 t/s |
 | **v3.0** | `…-u8-hb995ml995` (frequency-bucketed `lm_head`) | **11.80 GiB** | **0.0655** | **94.2 / 143.6 t/s** |
 
-The v2.0 and v3.0 decode numbers are one interleaved A/B on the same binary and day. The v1.0 range comes from
-earlier runs, so compare it loosely.
+The v2.0 and v3.0 decode numbers are one interleaved A/B on the same binary and
+day. The v1.0 range comes from earlier runs, so compare it loosely.
 
-Each MoE expert gets a codec by routing importance: cold and warm experts use
-2D pair vector quantization (`pv2` 2.125 bpw, `pv25` 2.625 bpw, decoded straight
-into `f16vec2`), hot experts use `nf4b` (4.125 bpw), and the sensitive trunk
-stays at `q6r` (6.125 bpw, GatedDeltaNet) and `q8r` (8.125 bpw, attention,
-router, shared expert). Experts are Walsh-Hadamard rotated and GPTQ-calibrated,
-and a knapsack allocator spends the bit budget where it lowers KL divergence
-most (routed experts average ~2.7 bpw, u8 group scales with an f16 row
-super-scale since v2.0). Weights are stored in a directory (`bcq.json` manifest +
-`safetensors` payloads) in the wave-coalesced XCOAL layout, next to a
+Each MoE expert gets a codec by routing importance. Cold and warm experts use
+2D pair vector quantization (`pv2` 2.125 bpw, `pv25` 2.625 bpw, decoded
+straight into `f16vec2`). Hot experts use `nf4b` (4.125 bpw). The sensitive
+trunk stays at `q6r` (6.125 bpw, GatedDeltaNet) and `q8r` (8.125 bpw, attention,
+router, shared expert). Experts are Walsh-Hadamard rotated and GPTQ-calibrated.
+A knapsack allocator spends the bit budget where it lowers KL divergence most.
+Routed experts average ~2.7 bpw, with u8 group scales and an f16 row
+super-scale since v2.0. Weights are stored in a directory (`bcq.json` manifest
++ `safetensors` payloads) in the wave-coalesced XCOAL layout. Next to it are a
 CPU-`mmap`'d 10.13 GiB Q4 per-layer n-gram embedding (PLE) table and an optional
-MTP speculative draft head (`11.80 GiB` GPU resident without MTP, `~12.05 GiB`
-with MTP, plus `586 MiB` for `mmproj-Qwen4-35B-A3B-Q8_0.gguf` vision).
+MTP speculative draft head. GPU residency is `11.80 GiB` without MTP and
+`~12.05 GiB` with MTP, plus `586 MiB` for `mmproj-Qwen4-35B-A3B-Q8_0.gguf` vision.
 
-Since v3.0 the output head is **frequency-bucketed**: the 72,700 vocab rows that carry 99.5 % of the
-probability mass on English/code (eval6) and on a 20-language calibration set stay `q8r`, and the other
-175,620 rows are `nf4b`. That cuts the head from 492.6 to 322.0 MiB (−171 MiB), adding +4.5 % to decode
-and +7.7 % with MTP. It does not change eval6 KL. On held-out text in seven languages (pt/es/zh/ja/ru/ar/ko),
-KL vs v2.0 is 0.0021, with 99.2 % top-1 agreement. To keep more rows at 8-bit for heavy CJK use, rebuild
-the head with `gguf-tools/bcq_pack_head_bucket.py` (about 2 minutes; see
+Since v3.0 the output head is **frequency-bucketed**. The 72,700 vocab rows
+that carry 99.5 % of the probability mass on English/code (eval6) and on a
+20-language calibration set stay `q8r`. The other 175,620 rows are `nf4b`.
+That cuts the head from 492.6 to 322.0 MiB (−171 MiB), adding +4.5 % to decode
+and +7.7 % with MTP. It does not change eval6 KL. On held-out text in seven
+languages (pt/es/zh/ja/ru/ar/ko), KL vs v2.0 is 0.0021, with 99.2 % top-1
+agreement. To keep more rows at 8-bit for heavy CJK use, rebuild the head with
+`gguf-tools/bcq_pack_head_bucket.py` (about 2 minutes. See
 [roadmap/bcq-quant.md](roadmap/bcq-quant.md) §8.2).
 
-It is not lossless. On eval6 (six domains, BF16 teacher, top-4096), v3.0's assistant-turn tokens score
-**KL 0.0655, top-1 92.81 %, top-5 99.75 %** in the `p36` runtime. Over all raw text (code, prose and tool
-schemas included), they score KL 0.320 and top-1 86.6 %.
+It is not lossless. On eval6 (six domains, BF16 teacher, top-4096), v3.0's
+assistant-turn tokens score **KL 0.0655, top-1 92.81 %, top-5 99.75 %** in the
+`p36` runtime. Over all raw text (code, prose, and tool schemas included), they
+score KL 0.320 and top-1 86.6 %.
 
-v1.0 (`short-v3`) vs `Qwen4-35B-A3B-VAL-APEX-NanoPlus-V3` GGUF (~12.0 GiB) at the same
-GPU footprint:
+v1.0 (`short-v3`) vs `Qwen4-35B-A3B-VAL-APEX-NanoPlus-V3` GGUF (~12.0 GiB) at
+the same GPU footprint:
+
 - **WikiText-2 PPL:** **6.9547** vs 7.4121 (**-6.2%** better)
 - **`p36-eval --suite hard-smoke`:** **7/12** vs 5/12
-- **Long-context needle retrieval:** verbatim PASS at **31K** (MTP off & on),
+- **Long-context needle retrieval:** verbatim PASS at **31K** (MTP off and on),
   **41K**, and **123K**
 
-Measured 2026-12-07 on v1.0 (`short-v3`) on one BC-250 (default `prefill_chunk=1024`, `Q8_0`/`Q4_0`
-KV, governor active). v3.0 decodes faster at 2K (table above); its longer contexts were not re-measured. Full ledger in [roadmap/bcq-quant.md](roadmap/bcq-quant.md)
-and [tests/bcq_bench/RESULTS.md](tests/bcq_bench/RESULTS.md)):
+Measured 2026-12-07 on v1.0 (`short-v3`) on one BC-250 (default
+`prefill_chunk=1024`, `Q8_0`/`Q4_0` KV, governor active). v3.0 decodes faster at
+2K (table above). Its longer contexts were not re-measured. Full ledger in
+[roadmap/bcq-quant.md](roadmap/bcq-quant.md) and
+[tests/bcq_bench/RESULTS.md](tests/bcq_bench/RESULTS.md):
 
 | Workload | Prefill | Decode (MTP off) | Decode (MTP `--mtp-draft 5 --mtp-margin 1.0`) |
 |---|---:|---:|---:|
@@ -319,8 +333,8 @@ shaders (`vulkan/inkling2_*.comp`). It reads both the APEX-I and the upstream
 `IQ4_NL` MoE down projections. The BCQ pack is
 [**Inkling-2-Mini-BCQ**](https://huggingface.co/Trecto/Inkling-2-Mini-BCQ)
 (11.63 GiB GPU-resident, with the Adaptive-Harmonic Orbit-2 sidecar bundled).
-Earlier measurements on the BC-250 (greedy,
-`p36-bench`, `n=128`, default `prefill_chunk=1024`):
+Earlier measurements on the BC-250 (greedy, `p36-bench`, `n=128`, default
+`prefill_chunk=1024`):
 
 | Model / Engine | GGUF Size | `pp1024` (warm) | `tg128 @ 512` | `tg128 @ 1k` | `tg128 @ 2k` | `6.5K` Needle *(pp / tg)* | Safe Max Context *(14 GiB RAM)* |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -329,20 +343,20 @@ Earlier measurements on the BC-250 (greedy,
 | **PreonStar MiniPlus-V2.1** | 12.09 GiB | **634.3 t/s** | **75.4 t/s** | **75.4 t/s** | **75.1 t/s** | **582.6 / 66.5 t/s** | **~32K** *(32 KiB/tok, F16 KV)* |
 
 Two later November commits (`5c08a39` MoE expert upload re-layout, +4.7%
-MiniPlus decode; `18648e8` long-context attention prefill, +4%) were followed
-by the 2026-12-01..02 Inkling-2-Mini kernel & KV sprint (`c8ac8f8`..`08b0010`):
-specialized `dense_q6k_mmq`/`dense_q6k_decode` and token-packed wave32
-`matmul_q8_0_mm_f16`, affine `Q4_1` KV cache as default (`-41.2%` KV VRAM vs
-`Q8`, `-68.8%` vs `F16`), 32-token contiguous per-head KV blocks (`blk32`) +
-`far_split` + packed-f16 `kvq4_h` + `4.6 KB` LDS + `wave32` decode attention
-(`-27.5%` 32k kernel, marginal 16k→32k bandwidth `158 → 265 GB/s`), and `BQ=16`
-(`512`-thread, `64` VGPR, `1,024` threads/CU) prefill attention (`-7.2%` to
-`-9.1%` kernel).
+MiniPlus decode. `18648e8` long-context attention prefill, +4%) were followed
+by the 2026-12-01..02 Inkling-2-Mini kernel & KV sprint (`c8ac8f8`..`08b0010`).
+The sprint added specialized `dense_q6k_mmq`/`dense_q6k_decode` and token-packed
+wave32 `matmul_q8_0_mm_f16`. It made affine `Q4_1` KV cache the default
+(`-41.2%` KV VRAM vs `Q8`, `-68.8%` vs `F16`). It added 32-token contiguous
+per-head KV blocks (`blk32`), `far_split`, packed-f16 `kvq4_h`, `4.6 KB` LDS,
+and `wave32` decode attention (`-27.5%` 32k kernel, marginal 16k→32k bandwidth
+`158 → 265 GB/s`). It also added `BQ=16` (`512`-thread, `64` VGPR, `1,024`
+threads/CU) prefill attention (`-7.2%` to `-9.1%` kernel).
 
-Measured 2026-12-02 on one BC-250 (`MiniPlus-R2` —
+Measured 2026-12-02 on one BC-250 (`MiniPlus-R2`:
 [Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF](https://huggingface.co/Trecto/Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF),
 12.39 GiB weights, `p36-bench`, `gen=128`, no profiler, default `Q4_1` KV,
-governor active; `chunk=2048` uses `P36_VK_PREFILL_CHUNK_UNSAFE=1`, bit-exact
+governor active. `chunk=2048` uses `P36_VK_PREFILL_CHUNK_UNSAFE=1`, bit-exact
 with `chunk=1024` at all tested frontiers):
 
 | Context | Prefill `chunk=1024` | Prefill `chunk=2048` | Decode (`tg128`) | Total KV VRAM (`Q4_1`) |
@@ -371,23 +385,23 @@ With 3 concurrent image requests + 1 text request (`mmproj-Inkling-2-Mini-Q8_0`,
 `7.51 s` ordered).
 
 40 of the 48 logical layers use sliding-window attention with a fixed window of
-1024 (**50 MiB** total in default `Q4_1` KV; `85 MiB` in `Q8`, `160 MiB` in
-`F16`), so only the 8 full-attention layers grow with context (**`10 KiB/tok`**
-in default `Q4_1`, `17 KiB/tok` in `Q8`, `32 KiB/tok` in `F16`; override with
-`P36_INK_KV_Q8=1` or `P36_INK_KV_F16=1`). On a 16 GB BC-250, `MiniPlus-R2`
-(12.39 GiB weights) now fits **`~128K` safe / `~160K` hard** (up from `~40K`
-safe / `~48K` hard in `F16`). Quality under default `Q4_1` KV passed 17 real
-non-repeating 8k–16k NLL frontiers (`mean_nll = 1.9616`, `0` non-finite) and
-verbatim needle retrieval at 19k tokens (`7391842`) as well as the earlier 6.5k
-(`COBALT-7749`) check.
+1024. The default `Q4_1` KV uses **50 MiB** total. `Q8` uses `85 MiB`. `F16` uses
+`160 MiB`. Only the 8 full-attention layers grow with context:
+**`10 KiB/tok`** in default `Q4_1`, `17 KiB/tok` in `Q8`, `32 KiB/tok` in
+`F16`. Override with `P36_INK_KV_Q8=1` or `P36_INK_KV_F16=1`. `MiniPlus-R2` uses 12.39 GiB of
+weights. On a 16 GB BC-250 it now fits **`~128K` safe / `~160K` hard**. In
+`F16` it fit `~40K` safe / `~48K` hard. Quality under default `Q4_1` KV passed 17 real
+non-repeating 8k–16k NLL frontiers (`mean_nll = 1.9616`, `0` non-finite). It
+also passed verbatim needle retrieval at 19k tokens (`7391842`) and the earlier
+6.5k (`COBALT-7749`) check.
 
 ### Fitting in 16 GB
 
-Engine hard cap: **`1,048,576` (1M) tokens** (`P36_CONTEXT_MAX` in `p36.h`,
-matching Qwen4-35B-A3B and Inkling-2-Mini's native context; Qwen3.6 native
-context is `262,144`). On one BC-250 (`~15.3 GiB` UMA / `~14.7–14.8 GiB`
-practical OOM ceiling, `chunk=1024`, default KV types; `+234 MiB` extra scratch
-if using `chunk=2048` on Inkling):
+The engine hard cap is **`1,048,576` (1M) tokens** (`P36_CONTEXT_MAX` in
+`p36.h`). It matches Qwen4-35B-A3B and Inkling-2-Mini's native context. Qwen3.6
+native context is `262,144`. The figures below come from one BC-250
+(`~15.3 GiB` UMA / `~14.7–14.8 GiB` practical OOM ceiling, `chunk=1024`,
+default KV types). Add `+234 MiB` extra scratch if you use `chunk=2048` on Inkling:
 
 | Model | GPU Weights | 1-slot safe max | 1-slot hard ceiling | Notes / 4-slot safe max |
 |---|---:|---:|---:|---|
@@ -397,13 +411,13 @@ if using `chunk=2048` on Inkling):
 | Qwen4-35B-A3B BCQ-M (MTP off, [SealKV](docs/sealkv.md) K4V2: `-ctk sealkv4 -ctv sealkv2`) | 12.43 GiB | **~160K** *(160.6K needle PASS, 392 MiB free)* | ~175K *(174.5K needle PASS, 291 MiB free)* | Same pack: `Q8`/`Q4` KV does not hold 131K; `Q4`/`Q4` holds 131K but not 160K |
 | Qwen4-35B-A3B BCQ-M (MTP off, [SealKV](docs/sealkv.md) K2V2: `-ctk sealkv2 -ctv sealkv2`) | 12.43 GiB | **~214K** *(214.5K needle PASS, 339 MiB free)* | ~250K *(251.5K needle PASS, 256 MiB free)* | MTP on: 131K fits (`p36-bench`, 283 MiB free); K4V2 + MTP at 131K does not |
 | Inkling-2-Mini `NanoPlus-V2.1` (`Q4_1` KV) | 10.23 GiB | **~320K** *(~13.6 GiB total)* | ~380K | `--batched-session 4`: **~64K–80K** per slot |
-| Inkling-2-Mini `MiniPlus-R2` (`Q4_1` KV) | 12.39 GiB | **~128K** *(~13.9 GiB total; 64K tested)* | ~160K | `--batched-session 4`: **~16K–24K** per slot |
+| Inkling-2-Mini `MiniPlus-R2` (`Q4_1` KV) | 12.39 GiB | **~128K** *(~13.9 GiB total, 64K tested)* | ~160K | `--batched-session 4`: **~16K–24K** per slot |
 | Inkling-2-Mini `MiniPlus-V2.1` (`Q4_1` KV) | 12.09 GiB | **~128K–144K** | ~176K | `--batched-session 4`: **~24K–32K** per slot |
 | Sage-A1.5 / Qwen3.6 `NanoPlus` (`Q8_0`/`Q4_0` KV) | ~10.5 GiB | **~128K–160K** | ~192K | `--batched-session 4`: **~32K** per slot |
 | Any model w/ `--ssd-streaming` | streamed | **256K** *(Qwen3.6)* / **1M** *(Inkling)* | `ctx_train` | depends on stream cache |
 
-The Qwen4 BCQ context limits were measured on v1.0 (`short-v3`). v3.0 frees another 171 MiB, so treat
-them as conservative.
+The Qwen4 BCQ context limits were measured on v1.0 (`short-v3`). v3.0 frees
+another 171 MiB, so treat them as conservative.
 
 The BCQ-M SealKV rows were measured on 2026-12-18 with filled-context `p36-server` needle runs
 (`tests/sealkv/ceiling.sh`, 250 MiB memory guard). SealKV costs some quality (eval6 KL drift 0.012 for K4V2 and
@@ -413,9 +427,9 @@ checkpoints, so `--kv-disk-dir` does nothing with it. Details: [docs/sealkv.md](
 Overriding Inkling-2-Mini KV to `P36_INK_KV_Q8=1` (`17 KiB/tok` + `85 MiB` SWA)
 or `P36_INK_KV_F16=1` (`32 KiB/tok` + `160 MiB` SWA) reduces `MiniPlus-R2`
 1-slot safe max to **~72K** (`Q8`) or **~40K** (`F16`). Full-attention KV grows
-lazily from `2048` rows as prompts get longer; `--ctx` sets the upper bound.
+lazily from `2048` rows as prompts get longer. `--ctx` sets the upper bound.
 
-Recommended `p36-server` launches on a 16 GB BC-250:
+Recommended `p36-server` invocations on a 16 GB BC-250:
 
 ```sh
 # 1. Fastest single-slot Qwen4-35B-A3B BCQ v3.0 (1,222 t/s prefill, ~144 t/s MTP decode at 2K)
@@ -446,31 +460,32 @@ P36_VK_PREFILL_CHUNK_UNSAFE=1 ./p36-server --vulkan \
   --host 0.0.0.0 --port 8000
 ```
 
-*(For `MiniPlus-R2` with `--batched-session 4`, use `--ctx 16384`; for
+*(For `MiniPlus-R2` with `--batched-session 4`, use `--ctx 16384`. For
 single-slot `MiniPlus-R2` up to `~128K`, drop `P36_VK_PREFILL_CHUNK_UNSAFE=1`
 and use `--prefill-chunk 1024`.)*
 
 - Keep `--prefill-chunk` at `1024` (the default on Qwen4 BCQ, Qwen3.6 MoE, and
-  Inkling-2-Mini) unless you want
-  the `+8–14%` Inkling prefill boost of `P36_VK_PREFILL_CHUNK_UNSAFE=1 --prefill-chunk 2048`
-  in single-slot mode (`+234 MiB` scratch). On Qwen3.6 MoE models, `1024` fills
-  the 32-slot expert tiles and prefills about 18% faster than `512` (Axion at
-  16k in `p36-bench`: 759 to 896 t/s; a cold 20.4k-token server prompt: 709 to
-  811 t/s end to end) for about 125 MiB more scratch. Dense (GQA 6) models stay
-  clamped to `256` on this board, where `512` gave +3% prefill for 93 MiB more
-  scratch.
-- `--kv-disk-dir` leaves decode speed unchanged and lets a repeated prompt skip
-  prefill (time to first token 15.88 s to 1.98 s at 10.8k, on an earlier build).
-  If switching Inkling from an older `Q8` disk KV cache to default `Q4_1`, clear
-  `--kv-disk-dir` once so old files are not mixed.
-- After a route change, rebuild every binary (`make -j16`, not only `make p36`).
-  A stale `p36-server` keeps running the old route without an error and reads
-  about 30% slower.
+  Inkling-2-Mini) unless you want the `+8–14%` Inkling prefill boost of
+  `P36_VK_PREFILL_CHUNK_UNSAFE=1 --prefill-chunk 2048` in single-slot mode
+  (`+234 MiB` scratch). On Qwen3.6 MoE models, `1024` fills the 32-slot expert
+  tiles and prefills about 18% faster than `512`. For example, Axion at 16k in
+  `p36-bench` went from 759 to 896 t/s. A cold 20.4k-token server prompt went
+  from 709 to 811 t/s end to end. The cost is about 125 MiB more scratch. Dense (GQA 6) models stay clamped to `256` on
+  this board. There, `512` gave +3% prefill for 93 MiB more scratch.
+- `--kv-disk-dir` leaves decode speed unchanged. Across a server restart it
+  restores the saved prefix. A repeated 10.7k-token prompt then needs about 1 s
+  to the first token, instead of about 12 s for a cold prefill (measured
+  2026-12-16).
+  If you switch Inkling from an older `Q8` disk KV cache to default `Q4_1`,
+  clear `--kv-disk-dir` once so old files are not mixed.
+- After a route change, rebuild every binary (`make -j16`, not only
+  `make p36`). A stale `p36-server` keeps running the old route without an error and
+  reads about 30% slower.
 
 These numbers come from one board. [benchmarks.md](docs/benchmarks.md) explains
-how to measure your own machine, gives the exact harness command and the A/B
-protocol used to accept a performance change, and lists the fields every result
-row must record.
+how to measure your own machine. It gives the exact harness command and the A/B
+protocol used to accept a performance change. It also lists the fields every
+result row must record.
 
 ## Project layout
 
@@ -511,22 +526,22 @@ shaped this way and what each module owns.
 
 ## Status
 
-Alpha. The code changes quickly and may be unstable. Each release goes through a
-full QA run; see [QA_BEFORE_RELEASES.md](QA_BEFORE_RELEASES.md).
+Alpha. The code changes quickly and may be unstable. Each release goes through
+a full QA run. See [QA_BEFORE_RELEASES.md](QA_BEFORE_RELEASES.md).
 
 ## Lineage and acknowledgements
 
 PreonStar started as a fork of [**q36**](https://github.com/Ninnix/q36) (branded
-QuarkStar) by Ninnix. Both projects build on **DwarfStar**, **llama.cpp** and
+QuarkStar) by Ninnix. Both projects build on **DwarfStar**, **llama.cpp**, and
 **GGML**. Thank you to Ninnix, Salvatore Sanfilippo (Antirez), Georgi Gerganov,
 and every contributor to those projects.
 
 ## AI disclosure
 
 Parts of this codebase and its documentation were written with AI assistance. A
-human reviews, builds, tests and benchmarks all of it before release. Claims in
-this repository are backed by code you can read and numbers you can reproduce,
-and unverified claims are marked as such.
+human reviews, builds, tests, and benchmarks all of it before release. Claims
+in this repository are backed by code you can read and numbers you can
+reproduce. Unverified claims are marked as such.
 
 ## License
 
