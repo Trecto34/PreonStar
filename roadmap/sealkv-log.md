@@ -299,3 +299,10 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - `tests/sealkv/collect.sh` → `logs/sealkv-20261218/` (314 text files, 1.5 MB; binary refs/KL dumps/prompts
   listed by sha256 in `binary-artifacts.sha256`, kept in ~/q36-runs/sealkv). Secret scan: clean.
 - Not merged, not pushed.
+
+## 2026-12-19T00:10Z — merge origin/main, smoke test, push to main (owner request)
+- Owner asked to push and merge. `origin/main` had moved 5 commits (STE docs rewrite #43, PR #42 server
+  language code spans, logo). Merged into feat/sealkv (271ef4a); conflicts only in docs/README.md and
+  docs/configuration.md, resolved to the STE wording plus the SealKV lines.
+- `make -j8` rc 0; `make test` rc 0 ("p36 tests: ok").
+- GPU smoke on the merged build (BCQ-S, 2K, gen 64): Q8/Q4 983 / 95.2 t/s, K4V2 938 / 94.0 t/s, both rc 0.
