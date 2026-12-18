@@ -182,3 +182,11 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - Change: `speed_gate.sh` now skips a row that is already in `summary.tsv` (resume). Added
   `tests/sealkv/speed_table.py` (mean and min..max per configuration).
 - Next: resume PHASE=short (9 rows), then PHASE=131k. GPU governor active after the reboot.
+
+## 2026-12-18T14:30Z — speed resumed; BCQ-M ceiling plan
+- `chain2.sh`: PHASE=short resume (9 rows), then PHASE=131k (3 reps × S, M × Q8/Q4, K4V2, K2V2 × MTP off/on).
+- Added `tests/sealkv/ceiling.sh`: one p36-server needle per (cfg, ctx) on BCQ-M, MTP off, prompt = ctx − 5000 tokens.
+  Round 1 (queued after the speed phase, `chain3.sh`): Q4/Q4 at 136000 (comparison), K4V2 at 163840,
+  K2V2 at 229376. Server-buffer math from the 136000 runs: non-KV buffers ≈ 542 MiB; KV Q8/Q4 1079 MiB,
+  Q4/Q4 747 MiB (projected), K4V2 611 MiB, K2V2 ≈ 466 MiB. So K4V2 saves only ~135 MiB over Q4/Q4 at 131K,
+  K2V2 ~280 MiB. The probe on Q4/Q4 checks this.

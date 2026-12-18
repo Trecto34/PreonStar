@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# ceiling.sh OUT "CFG:CTX ..." - BCQ-M context ceiling through p36-server needles (MTP off), one run each.
+# Prompt ~= CTX - 5000 tokens at 3.08 chars/token (measured: 403000 chars = 130834 tokens).
+set -u
+cd "$(dirname "$0")/../.." || exit 1
+OUT=$1; M=~/bcq-models/qwen4-35b-bcq-m
+for p in $2; do c=${p%:*} ctx=${p#*:} k=${c%%,*} v=${c#*,}
+  o=$OUT/ceil_M_${k}${v}_c$ctx
+  [ -s "$o.txt" ] && grep -q "NEEDLE\|GUARD KILL" "$o.txt" && continue
+  tests/sealkv/needle.sh "$o" "$M" "$k" "$v" $(( (ctx - 5000) * 308 / 100 )) "$ctx"
+  tail -3 "$o.txt"
+done
