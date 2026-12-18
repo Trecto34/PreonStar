@@ -82,3 +82,15 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - `p36-bench BCQ-S --ctx 32768 --gen-tokens 64` (one rep each, functional, not the speed gate):
   q8_0/q4_0: raw KV 260.52 MiB, prefill 1065.18 t/s, decode 83.93 t/s, min MemAvailable 1231 MiB.
   sealkv4/sealkv2: raw KV 168.62 MiB, prefill 933.98 t/s, decode 84.79 t/s, min MemAvailable 1338 MiB. rc 0.
+
+## 2026-12-18T02:52Z — validation harness (HEAD 2f5121b)
+- No BF16 teacher reference on the BC-250 (built on the PC, which this task must not use): the eval6
+  reference is each pack's own Q8/Q4 (`--write-ref --ref-k 512`). KL = drift from the shipping cache;
+  `tests/sealkv/paired_ci.py` adds dNLL vs Q8/Q4 with a 95% CI over chunk means (all / assistant).
+- 2-chunk harness check on BCQ-S (tool chunks, PPL ≈ 118): Q8/Q4 against its own ref KL 0.000000 / top-1
+  100% (harness sane); Q4/Q4 KL 0.365; K4V2 0.405; K2V2 0.446. Raw tool text is very sensitive; the
+  gate number is the assistant-token KL over 120 chunks.
+- Scripts: `eval6_gate.sh` (running detached since 23:48 local), `quality_gate.sh` (pass@1 bcq-pass1-v1
+  via p36-server, WikiText-2 at -c 2048 so sealed blocks are scored, needles at ~63K/~132K tokens via
+  `needle.sh`), `speed_gate.sh`/`bench1.sh` (3 interleaved reps; BCQ-S has no MTP head, so MTP rows
+  use BCQ-M's `mtp.safetensors` on both packs). Needle filler: 3.05 chars/token (tokenizer count).
