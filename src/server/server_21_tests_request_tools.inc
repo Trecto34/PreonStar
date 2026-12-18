@@ -1370,7 +1370,7 @@ static void test_answer_loop(void) {
     TEST_ASSERT(!should_canonicalize_thinking_checkpoint(&r, NULL, "repetition"));
     request_free(&r);
 
-    /* 각 문자를 여러 토큰으로 쪼개도 완전한 UTF-8 경계에서만 중단한다. */
+    /* 각 문자를 여러 토큰으로 쪼개도 탐지 시점과 유효한 본문 끝을 구분한다. */
     const char *phrases[] = {"again ", "반복", "同じ", "повтор ", "تكرار ", "दोबारा ", "a"};
     for (size_t k = 0; k < sizeof(phrases) / sizeof(phrases[0]); k++) {
         buf b = {0};
@@ -1380,19 +1380,65 @@ static void test_answer_loop(void) {
         for (n = 1; n <= b.len; n++) {
             if (answer_loop_feed(&loop, b.ptr, n, 1, false)) break;
         }
-        TEST_ASSERT(n >= 192 && n <= 195);
-        TEST_ASSERT(n <= b.len && utf8_stream_safe_len(b.ptr, 0, n, false) == n);
+        TEST_ASSERT(n <= b.len);
+        TEST_ASSERT(loop.valid_len >= 192 && loop.valid_len <= 195);
+        TEST_ASSERT(loop.valid_len <= n && n <= loop.valid_len + 3);
+        TEST_ASSERT(utf8_stream_safe_len(b.ptr, 0, loop.valid_len, false) == loop.valid_len);
         buf_free(&b);
     }
 
     buf b = {0};
     struct answer_loop loop = {0};
+
+    /* 모든 토큰이 글자 도중에 끝나도 완성된 접두부에서 반복을 찾는다. */
+    const char *units[] = {"λ", "가", "𠀀"};
+    for (size_t k = 0; k < sizeof(units) / sizeof(units[0]); k++) {
+        size_t width = strlen(units[k]);
+        for (int i = 0; i < 128; i++) buf_puts(&b, units[k]);
+        for (size_t phase = 0; phase < width; phase++) {
+            loop = (struct answer_loop){0};
+            size_t prev = 0, hit_len = 0;
+            for (size_t n = width + phase; n < b.len; n += width) {
+                if (answer_loop_feed(&loop, b.ptr, n, n - prev, false)) {
+                    hit_len = n;
+                    break;
+                }
+                prev = n;
+            }
+            TEST_ASSERT(hit_len == 192 + phase);
+            TEST_ASSERT(loop.valid_len == 192);
+            TEST_ASSERT(utf8_stream_safe_len(b.ptr, 0, hit_len, false) == loop.valid_len);
+        }
+        buf_free(&b);
+    }
+
+    /* 코드 안의 연속 한글은 본문 반복으로 이어 붙이지 않는다. */
+    loop = (struct answer_loop){0};
+    buf_puts(&b, "```\n");
+    for (int i = 0; i < 96; i++) buf_puts(&b, "가");
+    for (size_t n = 1; n <= b.len; n++)
+        TEST_ASSERT(!answer_loop_feed(&loop, b.ptr, n, 1, false));
+    buf_free(&b);
+    loop = (struct answer_loop){0};
     const char *line = "This deliberately longer sentence repeats itself.\n";
     for (int i = 1; i <= 6; i++) {
         buf_puts(&b, line);
         TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, strlen(line), false) == (i == 6));
     }
     buf_free(&b);
+
+    /* 매 토큰 끝의 공백 192바이트가 더 긴 주기의 문자를 가리지 않아야 한다. */
+    for (size_t period = 193; period <= 256; period += 63) {
+        char padded[256];
+        memset(padded, ' ', sizeof(padded));
+        padded[0] = 'A';
+        loop = (struct answer_loop){0};
+        for (int i = 1; i <= 6; i++) {
+            buf_append(&b, padded, period);
+            TEST_ASSERT(answer_loop_feed(&loop, b.ptr, b.len, period, false) == (i == 6));
+        }
+        buf_free(&b);
+    }
 
     /* 구분선, 표, 코드, 값이 달라지는 목록과 제외 구간은 이어 붙이지 않는다. */
     const char *ordinary[] = {"-", "123 ", "─", "| value | value |\n", "ok `x` "};

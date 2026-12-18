@@ -537,7 +537,11 @@ All fields are optional and ignored unless sent:
 - `repetition_guard` (boolean, default `false`, Chat Completions only):
   Set this to `true` to stop an exact loop in the answer. The server keeps
   the partial answer and reports `finish_reason: "repetition"` in the
-  response or the last streaming chunk. It does not retry or remove text.
+  response or the last streaming chunk. This is a server-specific finish
+  reason. Enable it only if the client can handle that value. The server
+  does not retry or retract streamed text. It checks the complete UTF-8
+  prefix even when a token ends partway through a character. On a hit it
+  discards only the incomplete trailing bytes held back from the stream.
   The check looks for at least six consecutive copies of a pattern of
   1 to 256 bytes that span at least 192 bytes in total and contain a letter.
   It skips reasoning, tool calls, JSON mode and code spans recognized by

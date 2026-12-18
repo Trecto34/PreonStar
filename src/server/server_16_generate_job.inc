@@ -19,6 +19,7 @@ static int server_default_thinking_budget(int max_tokens) {
 struct answer_loop {
     struct reply_code code;
     size_t prose;
+    size_t valid_len;
 };
 
 /* 코드와 표 구분자를 건너뛴다. 이미 쌓인 답변에서 연속한 본문만 참조한다. */
@@ -34,12 +35,19 @@ static bool answer_loop_feed(struct answer_loop *loop, const char *text, size_t 
         else
             loop->prose++;
     }
-    if (loop->prose < 192 || utf8_stream_safe_len(text, 0, len, false) != len) return false;
+
+    /* 미완성 UTF-8 꼬리는 검사 길이에서 빼고 마지막 완성 지점까지만 본다. */
+    if (loop->prose < 192) return false;
+    size_t valid_len = utf8_stream_safe_len(text, 0, len, false);
+    size_t tail = len - valid_len;
+    size_t prose = loop->prose > tail ? loop->prose - tail : 0;
+    loop->valid_len = valid_len;
+    if (prose < 192) return false;
 
     /* 꼬리 네 바이트가 같은 후보만 대조한다. 한 주기만큼 어긋난 두 구간이
      * 같으면 그 구간 전체가 반복이다. 토큰 분할과 관계없이 바이트로 센다. */
-    const char *end = text + len;
-    for (size_t period = 1; period <= 256 && period * 6 <= loop->prose; period++) {
+    const char *end = text + valid_len;
+    for (size_t period = 1; period <= 256 && period * 6 <= prose; period++) {
         if (memcmp(end - 4, end - 4 - period, 4)) continue;
         size_t run = period * 6;
         if (run < 192) run = 192;
@@ -56,7 +64,11 @@ static bool answer_loop_feed(struct answer_loop *loop, const char *text, size_t 
             if ((cp >= 0xc0 && cp <= 0x2af) || reply_script_of(cp) || reply_other_script(cp))
                 return true;
         }
-        return false;
+        /* 일치 구간에 문자가 없어도 그보다 긴 주기에 문자가 있을 수 있다.
+         * 같은 패턴이 최대 주기 전체를 덮을 때만 검사를 끝낸다. */
+        if (run >= 256 || prose / 6 <= run ||
+            !memcmp(end - 256, end - 256 + period, 256 - run)) return false;
+        period = run;
     }
     return false;
 }
@@ -1164,6 +1176,16 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                     was_thinking || thinking.inside || saw_tool_start ||
                     qwen_tool_decode_state_is_tool(qwen_tool_tracker.decode))) {
                 finish = "repetition";
+                if (answer_loop.valid_len < text.len) {
+                    /* 미완성 꼬리는 토큰 중간을 잘라내므로 세션을 재사용하지 않는다. */
+                    text.len = answer_loop.valid_len;
+                    text.ptr[text.len] = '\0';
+                    pthread_mutex_lock(&s->inference_mu);
+                    p36_session_invalidate(slot->session);
+                    pthread_mutex_unlock(&s->inference_mu);
+                    session_dropped = true;
+                    text_stop = true;
+                }
                 stop_decode = true;
                 trace_event(s, trace_id, "answer loop after %d generated tokens", completion);
                 break;
