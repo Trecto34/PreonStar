@@ -86,6 +86,16 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                                                P36_N_HEAD_DIM, P36_N_HEAD_KV,
                                                rope_pos0, n_tok, positions,
                                                quality)) return false;
+            /* Diagnostic (SealKV codec check): the first prefill chunk's K (normed + roped) and
+             * V rows of every layer, as [n_tok][n_kv][256] f32, into P36_VK_DUMP_DIR. */
+            if (pos0 == 0u && n_tok >= 64u && getenv("P36_SEALKV_DUMP")) {
+                char tag[64];
+                p36_gpu_synchronize();
+                snprintf(tag, sizeof(tag), "kv_l%u_k_p0_n%u", il, n_tok);
+                p36_vk_layer0_dump(tag, k, (uint64_t)n_tok * P36_N_HEAD_KV * P36_N_HEAD_DIM * sizeof(float));
+                snprintf(tag, sizeof(tag), "kv_l%u_v_p0_n%u", il, n_tok);
+                p36_vk_layer0_dump(tag, v, (uint64_t)n_tok * P36_N_HEAD_KV * P36_N_VALUE_DIM * sizeof(float));
+            }
             if (!p36_gpu_attn_kv_store_tensor(cache->k, cache->v,
                                               k, v,
                                               pos0, n_tok, cache->cap,
