@@ -22,7 +22,7 @@ for pn in S M; do P=$S; [ $pn = M ] && P=$M
     fi
     if [ "${SKIP_WIKI:-0}" != 1 ] && ! grep -q "Final estimate" "$OUT/wiki_$t.log" 2>/dev/null; then
       tests/sealkv/guard.sh "$OUT/wiki_$t.log" -- ./p36-perplexity -m $P -f /home/server/data/wikitext/wiki.test.raw \
-        -c 2048 -ctk $k -ctv $v > /dev/null 2>&1
+        -c 2048 --prefill-chunk 256 -ctk $k -ctv $v > /dev/null 2>&1
       echo "wiki $t $(grep 'Final estimate' "$OUT/wiki_$t.log") $(grep '^=== done' "$OUT/wiki_$t.log")" | tee -a "$OUT/summary.txt"
     fi
   done

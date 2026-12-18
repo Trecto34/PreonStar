@@ -110,3 +110,23 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - Reading: no BF16 teacher on the BC-250 for these packs (only the Fable-distill and mini12 refs in
   ~/scratch/quarantine, wrong model), so "KL delta vs Q8/Q4" is measured as drift from Q8/Q4. K4V2 drifts
   +0.0012 more than Q4/Q4 on assistant tokens; NLL on the real tokens does not degrade (-0.0047 ± 0.0034).
+
+## 2026-12-18T06:52Z — eval6 complete (both packs); WikiText harness OOM + fix (HEAD 5eafaff)
+- eval6 (120 chunks, `paired_ci.py`, ref = same pack's Q8/Q4; all 8 runs rc 0, min MemAvailable ≥ 769 MiB):
+
+| Pack | Config | KL all | KL assistant | Top-1 asst | dNLL asst vs Q8/Q4 (95% CI) |
+|---|---|---|---|---|---|
+| BCQ-S | Q4/Q4 | 0.12353 | 0.00944 | 97.59% | -0.00494 ± 0.00336 |
+| BCQ-S | K4V2 | 0.13780 | 0.01065 | 97.19% | -0.00465 ± 0.00343 |
+| BCQ-S | K2V2 | 0.17156 | 0.01538 | 96.61% | -0.00137 ± 0.00435 |
+| BCQ-M | Q4/Q4 | 0.12478 | 0.01104 | 97.48% | -0.00035 ± 0.00261 |
+| BCQ-M | K4V2 | 0.14424 | 0.01176 | 97.18% | -0.00786 ± 0.00400 |
+| BCQ-M | K2V2 | 0.17890 | 0.01695 | 96.59% | -0.00130 ± 0.00508 |
+
+  K4V2 drift over Q4/Q4 on assistant tokens: +0.0012 (S), +0.0007 (M); K2V2: +0.0059 (S), +0.0059 (M).
+  No config raises NLL on real assistant tokens (all CIs include or sit below 0).
+- quality_gate pass@1 (bcq-pass1-v1): BCQ-S Q8/Q4 QA 1.0, pass@1 1.0, 0 loops; BCQ-S Q4/Q4 QA 1.0, pass@1 1.0.
+- WikiText `-c 2048` was guard-killed twice (S Q8/Q4 and S Q4/Q4: MemAvailable 86 / 99 MiB after 23 s).
+  Cause, harness only: batched scoring allocates prefill_cap × vocab f32 on GPU plus the same on host
+  (2 × 2 GB at width 2048; 2 × 0.5 GB at 512 still killed on BCQ-M). Chain stopped (no third repeat).
+  Fix: `--prefill-chunk 256` (2 × 254 MB). Check: BCQ-M K4V2, 3 chunks → PPL 7.5172, rc 0, min MemAvailable 732 MiB.
