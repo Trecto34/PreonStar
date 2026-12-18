@@ -238,3 +238,21 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   both packs (+27-30% decode over MTP off). On BCQ-M, K4V2 + MTP misses the 250 MiB guard by 4 MiB.
 - Each guard kill above is a single run of that configuration; none repeated (the skip rule held).
 - Pending (needs the box without the outside agent): 4 r3 rows and the BCQ-M ceiling probes.
+
+## 2026-12-18T21:45Z — 131K r3 rows done; BCQ-M ceiling round 1 (HEAD b8a150d)
+- Box owner approved stopping the outside p36-agent; chain4 resumed. 131K r3 rows (prefill / decode, min MiB):
+  S K2V2 off 851 / 70.5 (420; low decode and memory vs reps 1-2, flagged noisy), S K2V2 MTP 797 / 88.2 (787),
+  M K4V2 off 790 / 81.4 (524), M K2V2 off 800 / 82.3 (686), M K2V2 MTP 776 / 105.9 (283).
+- Ceiling round 1 (`tests/sealkv/ceiling.sh`, p36-server needle, MTP off, BCQ-M):
+
+| Cache | -c | Prompt tokens | Server ctx buffers | Needle | Prefill / decode | min MemAvailable |
+|---|---|---|---|---|---|---|
+| Q4/Q4 | 136000 | 131041 | 1288.8 MiB | PASS | 811 / 77.6 | 383 MiB |
+| K4V2 | 163840 | 160578 | 1320.9 MiB | PASS | 722 / 76.7 | 392 MiB |
+| K2V2 | 229376 | (too long) | 1451.3 MiB | HTTP 400 context_length_exceeded | — | 1156 MiB |
+
+- K2V2 probe: harness error, the 693267-char prompt was above 229376 tokens (denser repo files). Fix:
+  ceiling.sh uses 2.85 chars/token; needle.sh records the HTTP error body. Moved to `ceiling/bad-prompt/`.
+- min MemAvailable does not follow the server buffers linearly (page cache of the 20 GiB PLE mmap is part of
+  MemAvailable), so the ceiling is probed, not projected.
+- Round 2: K4V2 180224, K2V2 229376; then K2V2 262144 if 229376 passes, or 196608 if it is killed.

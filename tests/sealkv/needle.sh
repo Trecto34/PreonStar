@@ -19,12 +19,15 @@ for i in $(seq 240); do
   kill -0 $sp 2>/dev/null || break; sleep 1
 done
 python3 - "$OUT.prompt" $PORT > "$OUT.resp.json" 2>&1 <<'PY' &
-import json, sys, urllib.request
+import json, sys, urllib.error, urllib.request
 p, port = open(sys.argv[1]).read(), sys.argv[2]
 req = {"messages": [{"role": "user", "content": p}], "temperature": 0, "max_tokens": 200}
 r = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", json.dumps(req).encode(),
                            {"Content-Type": "application/json"})
-print(urllib.request.urlopen(r, timeout=3600).read().decode())
+try:
+    print(urllib.request.urlopen(r, timeout=3600).read().decode())
+except urllib.error.HTTPError as e:
+    print(f"HTTP {e.code}:", e.read().decode()[:500])
 PY
 cp=$!
 while kill -0 $cp 2>/dev/null; do
