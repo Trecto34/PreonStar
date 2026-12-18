@@ -168,3 +168,6 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - Needle speeds (single run, server): 131K prefill 839 / 822 t/s, decode 78.9 / 80.6 t/s (K4V2 / K2V2).
 - Correction to the earlier ceiling projection (made from BCQ-S + the 218 MiB figure): from these BCQ-M
   numbers, K4V2 reaches the 250 MiB guard near ~160K, K2V2 near ~230K. To be measured (ceiling runs).
+
+## 2026-12-18T08:58Z — docs/sealkv.md: BCQ-M quality rows filled (HEAD 031171c)
+- Usage examples lowered to -c 147456 (K4V2) and -c 196608 (K2V2) until the BCQ-M ceiling runs confirm more.

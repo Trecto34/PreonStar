@@ -31,10 +31,10 @@ Set both cache types. The key and value types must both be SealKV types.
 
 ```sh
 # K4V2: 4-bit keys, 2-bit values
-./p36-server --vulkan -m ~/bcq-models/qwen4-35b-bcq-m -c 196608 -ctk sealkv4 -ctv sealkv2
+./p36-server --vulkan -m ~/bcq-models/qwen4-35b-bcq-m -c 147456 -ctk sealkv4 -ctv sealkv2
 
 # K2V2: 2-bit keys, 2-bit values
-./p36-server --vulkan -m ~/bcq-models/qwen4-35b-bcq-m -c 262144 -ctk sealkv2 -ctv sealkv2
+./p36-server --vulkan -m ~/bcq-models/qwen4-35b-bcq-m -c 196608 -ctk sealkv2 -ctv sealkv2
 ```
 
 The same flags work with `p36`, `p36-bench`, `p36-perplexity`, and `p36-eval`.
@@ -121,7 +121,7 @@ over chunks.
 | BCQ-M | Q8/Q4 | 0 (reference) | 100% | 0 | 6.8092 |
 | BCQ-M | Q4/Q4 | 0.0110 | 97.48% | -0.0004 ± 0.0026 | 6.8144 |
 | BCQ-M | K4V2 | 0.0118 | 97.18% | -0.0079 ± 0.0040 | 6.8125 |
-| BCQ-M | K2V2 | 0.0170 | 96.59% | -0.0013 ± 0.0051 | BCQM_K2_WIKI |
+| BCQ-M | K2V2 | 0.0170 | 96.59% | -0.0013 ± 0.0051 | 6.8252 |
 
 pass@1 (`bcq-pass1-v1`: 6 QA, 5 code, 5 tool tasks) is 1.0 / 1.0 for all
 caches on both packs. The needle test puts a phrase at 40% depth in repo
@@ -132,7 +132,14 @@ documentation and asks for it at the end.
 | BCQ-S | Q8/Q4 | PASS | PASS | 464 MiB |
 | BCQ-S | K4V2 | PASS | PASS | 915 MiB |
 | BCQ-S | K2V2 | PASS | PASS | 1078 MiB |
-BCQM_NEEDLE_ROWS
+| BCQ-M | Q8/Q4 | PASS | killed by the 250 MiB memory guard | below 250 MiB |
+| BCQ-M | K4V2 | PASS | PASS | 383 MiB |
+| BCQ-M | K2V2 | PASS | PASS | 568 MiB |
+
+On BCQ-M, the default cache cannot hold 131K tokens: free memory fell to
+82 MiB during prefill. K4V2 and K2V2 hold 131K tokens. At a 136,000-token
+context, the server context buffers are 1620.9 MiB with `q8_0`/`q4_0` and
+1153.1 MiB with K4V2.
 
 ### Speed and context
 
