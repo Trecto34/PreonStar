@@ -34,6 +34,11 @@ LLAMA_LDLIBS := -lstdc++ -fopenmp
 SRC_INCS := -I. -Isrc/core -Isrc/server -Isrc/agent -Isrc/vulkan
 CPU_CFLAGS := $(filter-out -ffast-math,$(CFLAGS)) -D_GNU_SOURCE -fno-finite-math-only -DP36_NO_GPU $(SRC_INCS)
 GPU_CFLAGS := $(CFLAGS) -D_GNU_SOURCE -fno-finite-math-only $(SRC_INCS)
+# `PROG --version` prints this. ponytail: objects are not rebuilt when only the version changes; release builds
+# start clean, so only a local incremental build can show an older string.
+P36_VERSION ?= $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null || echo unknown)
+CPU_CFLAGS += -DP36_VERSION='"$(P36_VERSION)"'
+GPU_CFLAGS += -DP36_VERSION='"$(P36_VERSION)"'
 VULKAN_CFLAGS ?=
 LDLIBS ?= -lm -pthread
 GPU_LDLIBS := $(LDLIBS) -ldl -lvulkan
@@ -1326,7 +1331,7 @@ EVAL_INCS := $(wildcard src/eval/*.inc)
 AGENT_INCS := $(wildcard src/agent/*.inc)
 VK_INCS := $(wildcard src/vulkan/*.inc)
 
-.PHONY: llama-compat test-llama-compat install test-rpc test-distributed test-state-machine test-quality test-cli all help cpu gpu vulkan vulkan-generic vulkan-bc250 p36-quality-score test test-qwen27b-vulkan-parity test-qwen27b-llama-parity test-quick test-all test-unit test-vulkan test-streaming test-mtp test-model test-session-batch test-server-live test-server-batching test-release release-build-check benchmark-gate benchmark-session-batch benchmark-qwen27b benchmark-qwen27b-gate benchmark-qwen27b-vulkan benchmark-qwen27b-llama test-reference test-reference-local test-vectors-local reference-openrouter test-llama test-llama-long test-llama-batch test-llama-all clean
+.PHONY: dist llama-compat test-llama-compat install test-rpc test-distributed test-state-machine test-quality test-cli all help cpu gpu vulkan vulkan-generic vulkan-bc250 p36-quality-score test test-qwen27b-vulkan-parity test-qwen27b-llama-parity test-quick test-all test-unit test-vulkan test-streaming test-mtp test-model test-session-batch test-server-live test-server-batching test-release release-build-check benchmark-gate benchmark-session-batch benchmark-qwen27b benchmark-qwen27b-gate benchmark-qwen27b-vulkan benchmark-qwen27b-llama test-reference test-reference-local test-vectors-local reference-openrouter test-llama test-llama-long test-llama-batch test-llama-all clean
 
 all: p36 p36-server p36-bench p36-agent p36-eval p36_test p36-stage
 
@@ -1396,7 +1401,8 @@ p36-eval: p36_eval.o p36_eval_cases.o p36_help.o p36_ssd.o p36_prompt_prefix.o $
 p36_kld.o: p36_kld.c p36_kld.h
 	$(CC) -O3 -Wall -Wextra -std=c99 -D_GNU_SOURCE -c -o $@ p36_kld.c
 
-p36_perplexity.o: p36_perplexity.c p36.h p36_kld.h
+p36_perplexity.o: p36_perplexity.c p36.h p36_kld.h p36_cli_args.h
+p36_perplexity.o: CFLAGS += -DP36_VERSION='"$(P36_VERSION)"'
 
 p36-perplexity: p36_perplexity.o p36_kld.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ p36_perplexity.o p36_kld.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
@@ -1420,7 +1426,7 @@ tests/test_payload_roundtrip: tests/test_payload_roundtrip.c p36_ssd.o p36_promp
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_payload_roundtrip.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
 # Pipeline-stage worker and test coordinator (docs/distributed-inference.md).
-p36_stage.o: p36_stage.c p36_stage_qwen4.inc src/core/p36_q4snap_fmt.h p36_qstage_proto.h p36_qstage_sample.h p36_qstage_pick.h p36.h p36_rpc.h p36_ckpt.h p36_ckpt_rep.h src/core/p36_rpc_boundary.h
+p36_stage.o: p36_stage.c p36_cli_args.h p36_stage_qwen4.inc src/core/p36_q4snap_fmt.h p36_qstage_proto.h p36_qstage_sample.h p36_qstage_pick.h p36.h p36_rpc.h p36_ckpt.h p36_ckpt_rep.h src/core/p36_rpc_boundary.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 p36-stage: p36_stage.o p36_ckpt_rep.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -2103,6 +2109,19 @@ install: $(INSTALL_BINS) $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS)
 	install -m644 $(VULKAN_SHADERS) $(DESTDIR)$(P36_LIBDIR)/vulkan/
 	install -m644 $(VULKAN_W32_SHADERS) $(DESTDIR)$(P36_LIBDIR)/vulkan_w32/
 	for b in $(INSTALL_BINS); do ln -sf $(P36_LIBDIR)/$$b $(DESTDIR)$(BINDIR)/$$b; done
+
+# Release tarball: the binaries find vulkan/ next to themselves, so the folder runs from anywhere.
+# Portable builds: make dist NATIVE_CPU_FLAG=-march=x86-64-v3 (the default -march=native is host-only).
+DIST_NAME ?= preonstar-$(P36_VERSION)-linux-x86_64
+dist: $(INSTALL_BINS) $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS)
+	rm -rf dist/$(DIST_NAME) && install -d dist/$(DIST_NAME)/vulkan dist/$(DIST_NAME)/vulkan_w32
+	install -m755 $(INSTALL_BINS) dist/$(DIST_NAME)/
+	install -m644 $(VULKAN_SHADERS) dist/$(DIST_NAME)/vulkan/
+	install -m644 $(VULKAN_W32_SHADERS) dist/$(DIST_NAME)/vulkan_w32/
+	install -m644 LICENSE README.md dist/$(DIST_NAME)/
+	cd dist/$(DIST_NAME) && sha256sum $(INSTALL_BINS) vulkan/*.spv vulkan_w32/*.spv > SHA256SUMS
+	tar -C dist -czf dist/$(DIST_NAME).tar.gz $(DIST_NAME)
+	cd dist && sha256sum $(DIST_NAME).tar.gz > $(DIST_NAME).tar.gz.sha256
 
 clean:
 	rm -f p36 p36-server compat/llama-server tests/test_llama_compat p36-perplexity p36-stage tests/test_rpc_boundary_codec tests/test_rpc_transport tests/test_ckpt_store tests/test_ckpt_rep tests/test_inkling2_stage_split tests/test_inkling2_stage_split.o tests/test_ckpt_stage tests/test_ckpt_stage.o tests/test_qwen4_stage_split tests/test_qwen4_stage_split.o tests/test_qs_pick tests/test_qs_sample tests/test_qs_batch tests/test_qwen4_stage_batch tests/test_qwen4_stage_batch.o tests/test_q4snap_fmt tests/test_qwen4_stage_snap tests/test_qwen4_stage_snap.o p36-bench p36-agent p36-eval p36_test p36_reference_test p36_llama_test p36_agent_test $(SAMPLING_TEST) tests/test_sampling.o tests/test_prompt_prefix tests/test_quality_api tests/test_json_mode tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_bcq_ple_check tests/test_ple_hint tests/test_inkling2_batch_kernels tests/test_inkling2_batch_kernels.o gguf-tools/quality-testing/score_openrouter gguf-tools/quality-testing/score_openrouter.o *.o $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS) tests/test_qs_json tests/test_mtp_load tests/test_vk_pipeline_cache

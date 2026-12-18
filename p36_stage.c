@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "p36.h"
+#include "p36_cli_args.h"
 #include "p36_ckpt.h"
 #include "p36_ckpt_rep.h"
 #include "p36_rpc.h"
@@ -1631,6 +1632,7 @@ static int run_coordinator_pool(p36_engine *e, const char *ip, int port, const c
 #include "p36_stage_qwen4.inc"   /* --qwen4: Qwen4 BCQ stages */
 
 int main(int argc, char **argv) {
+    p36_cli_version(argc, argv, "p36-stage");
     setvbuf(stdout, NULL, _IOLBF, 0);   /* progress lines (POOL attached, TOKENS) must show up in a redirected log while the run is going */
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--qwen4")) return q4_main(argc, argv);

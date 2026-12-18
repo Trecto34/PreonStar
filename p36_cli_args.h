@@ -42,8 +42,21 @@ static inline int p36_cli_require_no_arguments(int argc, char **argv,
  * structs retain pointers into argv, so freeing it immediately after parsing
  * would make those pointers unsafe.
  */
+#ifndef P36_VERSION
+#define P36_VERSION "unknown"
+#endif
+
+/* `PROG --version` (the only argument): print the build version and exit. */
+static inline void p36_cli_version(int argc, char **argv, const char *program) {
+    if (argc == 2 && argv[1] && !strcmp(argv[1], "--version")) {
+        printf("%s %s\n", program, P36_VERSION);
+        exit(0);
+    }
+}
+
 static inline void p36_cli_expand_long_equals(int *argc, char ***argv,
                                               const char *program) {
+    p36_cli_version(*argc, *argv, program);
     int old_argc = *argc;
     char **old_argv = *argv;
     char **expanded = calloc((size_t)old_argc * 2u + 1u, sizeof(*expanded));

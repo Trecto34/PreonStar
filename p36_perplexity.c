@@ -20,6 +20,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "p36.h"
+#include "p36_cli_args.h"
 #include "p36_kld.h"
 
 #include <math.h>
@@ -168,6 +169,7 @@ static void usage(void) {
 }
 
 int main(int argc, char **argv) {
+    p36_cli_version(argc, argv, "p36-perplexity");
     const char *model = NULL, *file = NULL, *dump = NULL, *kld_save = NULL, *kld_base = NULL;
     const char *tokfile = NULL, *wref = NULL, *klref = NULL, *klout = NULL;
     int ref_k = 1024, tok_first = 0;

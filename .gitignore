@@ -148,3 +148,4 @@ __pycache__/
 /tests/test_qwen4_stage_batch
 /compat/llama-server
 /tests/test_llama_compat
+/dist/
