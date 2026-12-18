@@ -1995,6 +1995,10 @@ int p36_session_stage_payload(p36_session *s, p36_session_payload_file *out,
         return 1;
     }
     memset(out, 0, sizeof(*out));
+    if (s && s->engine && p36_kv_is_sealkv(s->engine->cache_type_k)) {
+        p36_payload_set_err(err, errlen, "SealKV KV caches have no disk checkpoint format");
+        return 1;
+    }
     if (p36_session_is_qwen4_stage(s)) {
         p36_payload_set_err(err, errlen, "a Qwen4 stage session has no full-model payload");
         return 1;
@@ -2065,6 +2069,10 @@ int p36_session_save_payload(p36_session *s, FILE *fp, char *err, size_t errlen)
         return 1;
     }
     if (s->engine && s->engine->qpool) return q4pool_payload_save(s, fp, err, errlen) == 0 ? 0 : 1;   /* pool payload */
+    if (s->engine && p36_kv_is_sealkv(s->engine->cache_type_k)) {
+        p36_payload_set_err(err, errlen, "SealKV KV caches have no disk checkpoint format");
+        return 1;
+    }
     if (p36_session_is_qwen4_stage(s)) {
         p36_payload_set_err(err, errlen, "a Qwen4 stage session has no full-model payload");
         return 1;

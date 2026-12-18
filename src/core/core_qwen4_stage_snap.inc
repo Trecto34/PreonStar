@@ -35,6 +35,10 @@ static int q4w_check(p36_session *s, uint32_t lo, uint32_t hi, p36_vulkan_runtim
         if (err && errlen) snprintf(err, errlen, "qwen4 stage ckpt: no session");
         return -EINVAL;
     }
+    if (p36_kv_is_sealkv(s->engine->cache_type_k)) {
+        if (err && errlen) snprintf(err, errlen, "qwen4 stage ckpt: not with a SealKV KV cache");
+        return -ENOTSUP;
+    }
     return q4s_check(s->engine, s, lo, hi, rt_out, err, errlen);
 }
 
@@ -276,6 +280,12 @@ static bool q4w_whole_range(p36_session *s, uint32_t *lo, uint32_t *hi) {
 int p36_session_mark(p36_session *s, char *err, size_t errlen) {
     uint32_t lo = 0, hi = 0;
     if (err && errlen) err[0] = '\0';
+    /* SealKV: a mark does not snapshot the ring rows, and a rollback longer than the ring would
+     * read rows a later position overwrote.  No marks: the caller rebuilds instead. */
+    if (s && s->engine && p36_kv_is_sealkv(s->engine->cache_type_k)) {
+        if (err && errlen) snprintf(err, errlen, "session mark: not with a SealKV KV cache");
+        return -ENOTSUP;
+    }
     if (!s || !s->engine || s->engine->variant != P36_VARIANT_QWEN4EXP || !q4w_whole_range(s, &lo, &hi)) {
         if (err && errlen) snprintf(err, errlen, "session mark: needs a whole local Qwen4 engine");
         return -ENOTSUP;

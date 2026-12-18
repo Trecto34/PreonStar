@@ -128,6 +128,11 @@ p36_context_memory p36_context_memory_estimate_configured(
             uint64_t v_row = p36_kv_cache_row_bytes(cache_type_v,
                                                     P36_N_HEAD_KV * P36_N_VALUE_DIM);
             m.raw_bytes = full_layers * (uint64_t)ctx_size * (k_row + v_row);
+            if (p36_kv_is_sealkv(cache_type_k) && p36_kv_is_sealkv(cache_type_v)) {
+                const uint32_t ring = p36_sealkv_ring(m.prefill_cap);
+                m.raw_bytes = full_layers * (p36_sealkv_bytes(cache_type_k, ring, (uint32_t)ctx_size) +
+                                             p36_sealkv_bytes(cache_type_v, ring, (uint32_t)ctx_size));
+            }
             m.compressed_bytes = recurrent_layers *
                                  ((uint64_t)(P36_N_SSM_CONV - 1u) *
                                       P36_N_SSM_CONV_DIM * sizeof(float) +

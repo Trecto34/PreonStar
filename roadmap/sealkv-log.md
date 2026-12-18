@@ -56,3 +56,20 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - Attention parity (`tests/sealkv/attn_parity.py`, float64 numpy attention over the reference-decoded
   cache, sealed [128,768)): decode M=1 split-K K4V2 at pos 1024, layers 3/23/39: rel L2 4.3e-5 / 3.8e-5 /
   2.7e-5. Prefill chunk K2V2 at pos 1024..2047, layers 3/39: rel L2 1.8e-4…2.6e-4. Verdict PASS.
+
+## 2026-12-18T02:38Z — Guards + help text; Phase C (q8_0/q4_0 identity vs main) (HEAD 9abf603)
+- Guards: disk checkpoints (`p36_session_save_payload`, `p36_session_stage_payload`), Qwen4 stage
+  checkpoints (`q4w_check`) and session marks (`p36_session_mark`) refuse SealKV: a mark does not keep
+  the ring rows, and a rollback longer than the ring would read overwritten rows; callers rebuild
+  instead. The bench snapshot is token-only (it re-prefills), so it is safe. The multi-session batched
+  decode is non-Qwen4 only, and SealKV is refused there at engine creation. Context memory estimate
+  uses `p36_sealkv_bytes`. -ctk/-ctv help text lists sealkv4/sealkv2 (cli, bench, help, server).
+- Reference: `git archive main` built at `~/q36-runs/sealkv/mainref` (same compiler, same flags).
+- SPIR-V: all 528 main shaders byte-identical in this branch (5 new SealKV-only .spv).
+- Frontier logits, BCQ-S, q8_0/q4_0, `p36-bench --dump-frontier-logits-dir -n 8`: main vs feat/sealkv
+  **byte-identical** at ctx 2048 (dense) and 8192 (QSA sparse).
+- `tests/qsa_determinism.sh BCQ-S 8192`: **PASS** (two runs byte-identical).
+- `p36 --vulkan -m BCQ-M -p <1565-token story> -n 160 --temp 0 -c 4096`: main == main == feat/sealkv
+  byte-identical (timing line removed). Note: raw `-p` completion on BCQ-M is degenerate in main too
+  (not caused by this branch).
+- Verdict: Phase C PASS — the default q8_0/q4_0 path is unchanged.
