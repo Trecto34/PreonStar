@@ -94,3 +94,19 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   via p36-server, WikiText-2 at -c 2048 so sealed blocks are scored, needles at ~63K/~132K tokens via
   `needle.sh`), `speed_gate.sh`/`bench1.sh` (3 interleaved reps; BCQ-S has no MTP head, so MTP rows
   use BCQ-M's `mtp.safetensors` on both packs). Needle filler: 3.05 chars/token (tokenizer count).
+
+## 2026-12-18T04:23Z — eval6 BCQ-S: Q4/Q4 and K4V2 vs Q8/Q4 (HEAD a09a135)
+- Command: `tests/sealkv/eval6_gate.sh ~/q36-runs/sealkv/eval6 BCQ-S BCQ-M` (120 chunks, ctx 2048,
+  1024 scored per chunk, per-token decode; ref = BCQ-S Q8/Q4, K=512). All rc 0, min MemAvailable ≥ 1279 MiB.
+- `paired_ci.py` (meta copy with the local tokenizer: the shipped meta points to a PC path):
+
+| Config | Set | Tokens | KL vs Q8/Q4 | Top-1 agree | dNLL vs Q8/Q4 (95% CI) |
+|---|---|---|---|---|---|
+| Q4/Q4 | all | 122,880 | 0.12353 | 93.51% | -0.00078 ± 0.00832 |
+| Q4/Q4 | assistant | 47,398 | 0.00944 | 97.59% | -0.00494 ± 0.00336 |
+| K4V2 | all | 122,880 | 0.13780 | 93.10% | +0.00375 ± 0.00852 |
+| K4V2 | assistant | 47,398 | 0.01065 | 97.19% | -0.00465 ± 0.00343 |
+
+- Reading: no BF16 teacher on the BC-250 for these packs (only the Fable-distill and mini12 refs in
+  ~/scratch/quarantine, wrong model), so "KL delta vs Q8/Q4" is measured as drift from Q8/Q4. K4V2 drifts
+  +0.0012 more than Q4/Q4 on assistant tokens; NLL on the real tokens does not degrade (-0.0047 ± 0.0034).
