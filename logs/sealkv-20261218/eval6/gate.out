@@ -1,0 +1,7 @@
+receipt head=2f5121b pwd=/home/server/q36/.worktrees/sealkv
+qwen4-35b-bcq-v4a-cal4a-u8.q4_0.q4_0: KL = 0.123530  top1 = 93.5075%  teacher-in-student-top5 = 98.9689%  student-in-teacher-top5 = 98.9445%  mean p_tail = 2.121e-02  mean q_tail = 2.444e-02  (K=512, n=122880)
+qwen4-35b-bcq-v4a-cal4a-u8.sealkv4.sealkv2: KL = 0.137800  top1 = 93.1022%  teacher-in-student-top5 = 98.8835%  student-in-teacher-top5 = 98.8387%  mean p_tail = 2.121e-02  mean q_tail = 2.447e-02  (K=512, n=122880)
+qwen4-35b-bcq-v4a-cal4a-u8.sealkv2.sealkv2: KL = 0.171555  top1 = 92.1273%  teacher-in-student-top5 = 98.5767%  student-in-teacher-top5 = 98.6019%  mean p_tail = 2.121e-02  mean q_tail = 2.530e-02  (K=512, n=122880)
+qwen4-35b-bcq-m.q4_0.q4_0: KL = 0.124777  top1 = 93.5116%  teacher-in-student-top5 = 98.9754%  student-in-teacher-top5 = 98.9876%  mean p_tail = 2.135e-02  mean q_tail = 2.424e-02  (K=512, n=122880)
+qwen4-35b-bcq-m.sealkv4.sealkv2: KL = 0.144242  top1 = 93.0339%  teacher-in-student-top5 = 98.7703%  student-in-teacher-top5 = 98.7809%  mean p_tail = 2.135e-02  mean q_tail = 2.455e-02  (K=512, n=122880)
+qwen4-35b-bcq-m.sealkv2.sealkv2: KL = 0.178902  top1 = 91.9727%  teacher-in-student-top5 = 98.4969%  student-in-teacher-top5 = 98.5197%  mean p_tail = 2.135e-02  mean q_tail = 2.553e-02  (K=512, n=122880)

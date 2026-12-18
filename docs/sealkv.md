@@ -17,24 +17,26 @@ build without SealKV.
 | You need | Use |
 |---|---|
 | The fastest prefill, and the context fits | the default `-ctk q8_0 -ctv q4_0` |
-| More context on BCQ-M, small quality cost | `-ctk sealkv4 -ctv sealkv2` (K4V2) |
-| The most context, larger quality cost | `-ctk sealkv2 -ctv sealkv2` (K2V2) |
+| More context on BCQ-M (up to about 175K), small quality cost | `-ctk sealkv4 -ctv sealkv2` (K4V2) |
+| The most context (up to about 250K), or 131K with MTP, larger quality cost | `-ctk sealkv2 -ctv sealkv2` (K2V2) |
 
-SealKV does not make decode faster. Decode speed stays the same. Prefill is
-6 to 12 percent slower, because p36 encodes each 16-token block. The memory
-that SealKV releases can hold an MTP head at long context. That gives the
-largest decode speedup at long context (see [Results](#results)).
+SealKV does not make decode faster at short context. Decode speed is the same
+at 2K to 8K and at 131K, and 3 to 9 percent faster at 32K. Prefill is 0 to 9
+percent slower, because p36 encodes each 16-token block. The memory that
+SealKV releases can hold an MTP head at long context: at 131K on BCQ-M, only
+K2V2 fits with MTP, and MTP raises decode from 82 to 104 tokens per second
+(see [Results](#results)).
 
 ## Usage
 
 Set both cache types. The key and value types must both be SealKV types.
 
 ```sh
-# K4V2: 4-bit keys, 2-bit values
-./p36-server --vulkan -m ~/bcq-models/qwen4-35b-bcq-m -c 147456 -ctk sealkv4 -ctv sealkv2
+# K4V2: 4-bit keys, 2-bit values (160K filled: 392 MiB free)
+./p36-server --vulkan -m ~/bcq-models/qwen4-35b-bcq-m -c 163840 -ctk sealkv4 -ctv sealkv2
 
-# K2V2: 2-bit keys, 2-bit values
-./p36-server --vulkan -m ~/bcq-models/qwen4-35b-bcq-m -c 196608 -ctk sealkv2 -ctv sealkv2
+# K2V2: 2-bit keys, 2-bit values (214K filled: 339 MiB free; 262144 is the edge, 256 MiB free at 251K)
+./p36-server --vulkan -m ~/bcq-models/qwen4-35b-bcq-m -c 229376 -ctk sealkv2 -ctv sealkv2
 ```
 
 The same flags work with `p36`, `p36-bench`, `p36-perplexity`, and `p36-eval`.
@@ -130,9 +132,11 @@ documentation and asks for it at the end.
 | Pack | Cache | Needle, 64K | Needle, 131K | min MemAvailable at 131K |
 |---|---|---|---|---|
 | BCQ-S | Q8/Q4 | PASS | PASS | 464 MiB |
+| BCQ-S | Q4/Q4 | PASS | not run | — |
 | BCQ-S | K4V2 | PASS | PASS | 915 MiB |
 | BCQ-S | K2V2 | PASS | PASS | 1078 MiB |
 | BCQ-M | Q8/Q4 | PASS | killed by the 250 MiB memory guard | below 250 MiB |
+| BCQ-M | Q4/Q4 | PASS | PASS | 383 MiB |
 | BCQ-M | K4V2 | PASS | PASS | 383 MiB |
 | BCQ-M | K2V2 | PASS | PASS | 568 MiB |
 
@@ -143,7 +147,42 @@ context, the server context buffers are 1620.9 MiB with `q8_0`/`q4_0` and
 
 ### Speed and context
 
-SPEED_AND_CONTEXT
+`p36-bench`, 3 interleaved reps, mean. Each cell is prefill / decode in tokens
+per second. MTP uses `--mtp-draft 5 --mtp-margin 1.0` with the BCQ-M MTP head on
+both packs. "Killed" means the 250 MiB memory guard stopped the run.
+
+| Pack | Cache | 2K | 32K | 131K | 2K, MTP | 32K, MTP | 131K, MTP |
+|---|---|---|---|---|---|---|---|
+| BCQ-S | Q8/Q4 | 866 / 95.6 | 997 / 79.8 | 883 / 79.8 | 821 / 140.0 | 1003 / 127.1 | killed |
+| BCQ-S | Q4/Q4 | 821 / 91.7 | 972 / 78.7 | — | 793 / 138.4 | 877 / 126.1 | — |
+| BCQ-S | K4V2 | 1003 / 94.3 | 967 / 81.9 | 808 / 79.3 | 952 / 119.8 | 884 / 131.0 | 815 / 101.8 |
+| BCQ-S | K2V2 | 977 / 95.0 | 969 / 81.6 | 832 / 75.6 | 944 / 119.6 | 936 / 125.7 | 816 / 90.8 |
+| BCQ-M | Q8/Q4 | 1007 / 99.2 | 1040 / 81.9 | killed | 895 / 123.6 | 975 / 133.8 | not run |
+| BCQ-M | Q4/Q4 | 812 / 94.7 | 1021 / 83.8 | — | 790 / 148.4 | 956 / 126.6 | — |
+| BCQ-M | K4V2 | 975 / 98.3 | 984 / 87.1 | 783 / 80.1 | 910 / 156.6 | 922 / 132.6 | killed |
+| BCQ-M | K2V2 | 954 / 82.0 | 975 / 89.5 | 829 / 82.3 | 924 / 122.6 | 908 / 138.1 | 784 / 104.5 |
+
+The BCQ-M K2V2 2K decode mean includes one slow run (52.2); the other two are
+96.7 and 97.0. MTP decode changes by up to 15 percent between caches, because
+draft acceptance changes. It has no consistent direction. The 8K column and the
+spread of each cell are in [roadmap/sealkv-results.md](../roadmap/sealkv-results.md).
+
+Context ceiling on BCQ-M (12.43 GiB), MTP off. Each row is one `p36-server`
+needle run with the context filled:
+
+| Cache | Filled tokens | Needle | min MemAvailable | Decode t/s |
+|---|---|---|---|---|
+| Q8/Q4 | 130,834 | killed | 82 MiB | — |
+| Q4/Q4 | 131,041 | PASS | 383 MiB | 77.6 |
+| Q4/Q4 | about 160,800 | killed | 213 MiB | — |
+| K4V2 | 160,578 | PASS | 392 MiB | 76.7 |
+| K4V2 | 174,468 | PASS | 291 MiB | 75.2 |
+| K2V2 | 214,490 | PASS | 339 MiB | 72.8 |
+| K2V2 | 251,499 | PASS | 256 MiB | 66.3 |
+
+On BCQ-M, K4V2 holds about 175K tokens and K2V2 about 250K. The default cache
+does not hold 131K, and Q4/Q4 does not hold 160K. At 251K, K2V2 is only 6 MiB
+above the memory guard. Use `-c 229376` or less for a margin.
 
 ## Reproduce
 

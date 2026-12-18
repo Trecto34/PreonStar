@@ -1,0 +1,17 @@
+=== receipt: head=5eafaff pwd=/home/server/q36/.worktrees/sealkv date=2026-12-18T06:20:38Z
+=== cmd: ./p36-perplexity -m /home/server/bcq-models/qwen4-35b-bcq-m --tokens /home/server/bcq-runs/fable/eval6.tokens.bin --kl-ref /home/server/q36-runs/sealkv/eval6/qwen4-35b-bcq-m.ref --kl-out /home/server/q36-runs/sealkv/eval6/qwen4-35b-bcq-m.sealkv2.sealkv2.kl -ctk sealkv2 -ctv sealkv2
+p36: timestamps period_ns=10.000000 computeAndGraphics=1 valid_bits=64 queue_family=0 (graphics fallback) ace=0
+p36: Vulkan device AMD BC-250 (RADV GFX1013), 15.34 GiB UMA
+p36: Vulkan generic backend, BC-250 fast path, subgroup 64
+p36: accumulate: q6k=f16 q8mm=f16 moe_gu=f16 moe_down=f16 kquant=f16 iq3xxs=f16 iq3s=f16 iq4xs=f16 extra=f16 q8out32=f16 ink_gemm=f16 ink_gate=f16
+p36: Vulkan queue family 0: graphics fallback (1 queue exposed)
+p36: BCQ bucketed lm_head: 72700 hot q8r + 175620 cold nf4b rows
+p36: BCQ PLE n-gram table mapped (q8_0): 160003584 rows (20.27 GiB, CPU mmap)
+p36: BCQ model loaded: qwen4-35b-bcq-m (12.43 GiB GPU weights + 6.5 MiB raw arena in 20.17s)
+p36-perplexity: 245760 tokens, 120 chunks of 2048, 1024 scored/chunk, bos=-1, mode=decode
+p36: clamping prefill chunk 2048 -> 1024 on GFX1013 (GQA 8); a larger chunk can exceed the 10 s amdgpu watchdog and destroy the GPU context. Set P36_VK_PREFILL_CHUNK_UNSAFE=1 to override.
+p36: GDN recurrent state f16 (default)
+[1]26.8407,[2]127.9837,[3]152.1297,[4]140.7769,[5]145.7942,[6]145.4683,[7]164.4302,[8]166.9084,[9]153.4683,[10]111.7749,[11]97.0805,[12]120.3859,[13]123.7148,[14]134.8380,[15]135.6570,[16]146.0021,[17]144.4730,[18]139.9921,[19]141.0465,[20]141.7560,[21]134.0538,[22]126.1078,[23]113.6655,[24]108.0023,[25]107.9384,[26]103.8147,[27]99.3134,[28]94.1973,[29]90.3007,[30]88.4278,[31]86.3321,[32]84.5203,[33]82.2572,[34]82.2315,[35]79.2696,[36]79.4428,[37]78.4624,[38]76.7731,[39]76.2615,[40]75.7290,[41]69.9213,[42]64.5821,[43]59.6575,[44]54.5910,[45]50.8474,[46]47.1321,[47]44.5702,[48]41.1869,[49]39.0880,[50]37.0924,[51]34.8712,[52]33.4359,[53]31.4468,[54]30.1687,[55]28.5370,[56]27.1317,[57]25.7998,[58]24.8738,[59]23.6571,[60]22.6034,[61]22.4278,[62]21.9723,[63]21.3181,[64]20.6483,[65]20.3034,[66]19.8035,[67]19.4262,[68]18.7884,[69]18.4569,[70]18.0366,[71]17.6619,[72]17.5388,[73]17.1583,[74]16.9018,[75]16.4531,[76]16.2216,[77]15.9069,[78]15.5595,[79]15.2805,[80]15.0653,[81]14.9559,[82]14.8084,[83]14.7165,[84]14.5721,[85]14.4561,[86]14.3131,[87]14.1422,[88]13.9694,[89]14.0203,[90]13.8680,[91]13.7982,[92]13.7298,[93]13.5605,[94]13.3976,[95]13.3523,[96]13.2021,[97]13.0683,[98]13.0117,[99]12.8839,[100]12.7407,[101]12.6540,[102]12.6034,[103]12.5480,[104]12.4695,[105]12.3971,[106]12.2245,[107]12.0661,[108]11.9804,[109]11.9502,[110]11.9018,[111]11.8452,[112]11.8300,[113]11.7815,[114]11.7365,[115]11.6866,[116]11.6823,[117]11.6422,[118]11.6190,[119]11.5517,[120]11.4584,
+Final estimate: PPL = 11.4584 +/- 0.13930  (tokens=122880, 1648.0s)
+KL = 0.178902  top1 = 91.9727%  teacher-in-student-top5 = 98.4969%  student-in-teacher-top5 = 98.5197%  mean p_tail = 2.135e-02  mean q_tail = 2.553e-02  (K=512, n=122880)
+=== done: rc=0 killed=0 wall=1668.6s min_MemAvailable=952MiB peak_rss=1894MiB

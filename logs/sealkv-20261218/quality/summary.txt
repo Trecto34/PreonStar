@@ -1,0 +1,30 @@
+pass1 S_q8_0q4_0 qa 1.0 pass@1 1.0 loops 0
+pass1 S_q4_0q4_0 qa 1.0 pass@1 1.0 loops 0
+wiki S_q8_0q4_0 Final estimate: PPL = 6.8502 +/- 0.04664  (tokens=148335, 625.6s) === done: rc=0 killed=0 wall=645.9s min_MemAvailable=1247MiB peak_rss=1864MiB
+wiki S_q4_0q4_0 Final estimate: PPL = 6.8500 +/- 0.04664  (tokens=148335, 705.2s) === done: rc=0 killed=0 wall=725.4s min_MemAvailable=1274MiB peak_rss=1874MiB
+pass1 S_sealkv4sealkv2 qa 1.0 pass@1 1.0 loops 0
+wiki S_sealkv4sealkv2 Final estimate: PPL = 6.8479 +/- 0.04665  (tokens=148335, 682.5s) === done: rc=0 killed=0 wall=702.3s min_MemAvailable=1285MiB peak_rss=1935MiB
+pass1 S_sealkv2sealkv2 qa 1.0 pass@1 1.0 loops 0
+wiki S_sealkv2sealkv2 Final estimate: PPL = 6.8626 +/- 0.04680  (tokens=148335, 641.4s) === done: rc=0 killed=0 wall=661.4s min_MemAvailable=1273MiB peak_rss=1920MiB
+needle64k S_q8_0q4_0 prompt_tokens=64130 completion=200 prefill=966.6 t/s decode=85.7 t/s NEEDLE PASS min_MemAvailable=1006MiB peak_rss=1063MiB 
+needle131k S_q8_0q4_0 prompt_tokens=130195 completion=200 prefill=897.2 t/s decode=79.6 t/s NEEDLE PASS min_MemAvailable=464MiB peak_rss=446MiB 
+needle64k S_q4_0q4_0 prompt_tokens=64130 completion=200 prefill=946.2 t/s decode=82.8 t/s NEEDLE PASS min_MemAvailable=1176MiB peak_rss=1158MiB 
+needle64k S_sealkv4sealkv2 prompt_tokens=64130 completion=200 prefill=904.2 t/s decode=85.7 t/s NEEDLE PASS min_MemAvailable=1210MiB peak_rss=1204MiB 
+needle131k S_sealkv4sealkv2 prompt_tokens=130195 completion=198 prefill=841.2 t/s decode=79.8 t/s NEEDLE PASS min_MemAvailable=915MiB peak_rss=870MiB 
+needle64k S_sealkv2sealkv2 prompt_tokens=64130 completion=200 prefill=893.9 t/s decode=85.0 t/s NEEDLE PASS min_MemAvailable=1316MiB peak_rss=1272MiB 
+needle131k S_sealkv2sealkv2 prompt_tokens=130195 completion=187 prefill=816.9 t/s decode=80.3 t/s NEEDLE PASS min_MemAvailable=1078MiB peak_rss=1023MiB 
+pass1 M_q8_0q4_0 qa 1.0 pass@1 1.0 loops 0
+wiki M_q8_0q4_0 Final estimate: PPL = 6.8092 +/- 0.04621  (tokens=148335, 689.3s) === done: rc=0 killed=0 wall=709.8s min_MemAvailable=782MiB peak_rss=1925MiB
+pass1 M_q4_0q4_0 qa 1.0 pass@1 1.0 loops 0
+wiki M_q4_0q4_0 Final estimate: PPL = 6.8144 +/- 0.04626  (tokens=148335, 728.5s) === done: rc=0 killed=0 wall=749.1s min_MemAvailable=785MiB peak_rss=1918MiB
+pass1 M_sealkv4sealkv2 qa 1.0 pass@1 1.0 loops 0
+wiki M_sealkv4sealkv2 Final estimate: PPL = 6.8125 +/- 0.04625  (tokens=148335, 666.7s) === done: rc=0 killed=0 wall=687.2s min_MemAvailable=783MiB peak_rss=1924MiB
+pass1 M_sealkv2sealkv2 qa 1.0 pass@1 1.0 loops 0
+wiki M_sealkv2sealkv2 Final estimate: PPL = 6.8252 +/- 0.04637  (tokens=148335, 667.5s) === done: rc=0 killed=0 wall=688.2s min_MemAvailable=785MiB peak_rss=1898MiB
+needle64k M_q8_0q4_0 prompt_tokens=64135 completion=192 prefill=963.1 t/s decode=83.7 t/s NEEDLE PASS min_MemAvailable=477MiB peak_rss=366MiB 
+needle131k M_q8_0q4_0 GUARD KILL MemAvailable=82MiB NEEDLE FAIL (no response):                      ~~~~~~~~~~~~~~~~~^^ min_MemAvailable=82MiB peak_rss=99MiB 
+needle64k M_q4_0q4_0 prompt_tokens=64135 completion=200 prefill=951.1 t/s decode=85.2 t/s NEEDLE PASS min_MemAvailable=630MiB peak_rss=711MiB 
+needle64k M_sealkv4sealkv2 prompt_tokens=64135 completion=200 prefill=869.3 t/s decode=88.7 t/s NEEDLE PASS min_MemAvailable=683MiB peak_rss=591MiB 
+needle131k M_sealkv4sealkv2 prompt_tokens=130834 completion=200 prefill=839.3 t/s decode=78.9 t/s NEEDLE PASS min_MemAvailable=383MiB peak_rss=365MiB 
+needle64k M_sealkv2sealkv2 prompt_tokens=64202 completion=200 prefill=889.3 t/s decode=87.6 t/s NEEDLE PASS min_MemAvailable=813MiB peak_rss=772MiB 
+needle131k M_sealkv2sealkv2 prompt_tokens=130834 completion=182 prefill=822.0 t/s decode=80.6 t/s NEEDLE PASS min_MemAvailable=568MiB peak_rss=513MiB 

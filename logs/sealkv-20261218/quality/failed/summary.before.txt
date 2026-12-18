@@ -1,0 +1,4 @@
+pass1 S_q8_0q4_0 qa 1.0 pass@1 1.0 loops 0
+wiki S_q8_0q4_0  === done: rc=137 killed=1 wall=23.3s min_MemAvailable=86MiB peak_rss=1873MiB
+pass1 S_q4_0q4_0 qa 1.0 pass@1 1.0 loops 0
+wiki S_q4_0q4_0  === done: rc=137 killed=1 wall=24.5s min_MemAvailable=99MiB peak_rss=1783MiB

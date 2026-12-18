@@ -1,0 +1,5 @@
+=== receipt: head=05efe76 pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv2 ctv=sealkv2 ctx=65536 args=
+prompt_tokens=64202 completion=200 prefill=889.3 t/s decode=87.6 t/s
+answer: **Vault access phrase:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar**, a C99/Vulkan inference engine optimized for running 35B-parameter mix
+NEEDLE PASS
+min_MemAvailable=813MiB peak_rss=772MiB

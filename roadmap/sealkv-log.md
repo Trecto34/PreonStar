@@ -288,3 +288,14 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   131K and 160K, so SealKV adds at least ~15K (K4V2) and ~90K-120K (K2V2) of usable context over Q4/Q4, and
   K4V2 ~45K / K2V2 ~120K over the 131K that Q8/Q4 cannot hold.
 - Harness: collect.sh now copies ceiling/, quarantined runs and the chain drivers.
+
+## 2026-12-18T23:40Z — final report, docs, README, receipts (HEAD 9284798 → this commit)
+- `roadmap/sealkv-results.md`: approval table, quality, speed (2K/8K/32K/131K, MTP off/on), BCQ-M ceiling.
+  Verdicts: headroom MET; pass@1 MET; needle MET; throughput MET; ≥ 150K MET; ≥ 250K MET at the edge (K2V2
+  251.5K, 256 MiB); eval6 KL delta ≤ 0.002 NOT MET as measured (drift vs Q8/Q4 0.011-0.017, Q4/Q4 0.009-0.011;
+  no BF16 teacher on the BC-250). Recommendation: opt-in long-context mode, not the default.
+- `docs/sealkv.md`: speed and context section, measured usage values (-c 163840 K4V2, -c 229376 K2V2).
+- `README.md`: SealKV in the -ctk/-ctv row, two BCQ-M SealKV rows in "Fitting in 16 GB", docs list entry.
+- `tests/sealkv/collect.sh` → `logs/sealkv-20261218/` (314 text files, 1.5 MB; binary refs/KL dumps/prompts
+  listed by sha256 in `binary-artifacts.sha256`, kept in ~/q36-runs/sealkv). Secret scan: clean.
+- Not merged, not pushed.

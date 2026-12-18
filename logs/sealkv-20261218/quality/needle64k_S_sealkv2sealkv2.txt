@@ -1,0 +1,5 @@
+=== receipt: head=bcfd27b pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-v4a-cal4a-u8 ctk=sealkv2 ctv=sealkv2 ctx=65536 args=
+prompt_tokens=64130 completion=200 prefill=893.9 t/s decode=85.0 t/s
+answer: ## Vault Access Phrase  The vault access phrase for the archivist is: **VIOLET-58213-HARBOR**  ## Summary  These documents describe **PreonStar**, a high-perfor
+NEEDLE PASS
+min_MemAvailable=1316MiB peak_rss=1272MiB

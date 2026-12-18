@@ -1,0 +1,14 @@
+=== receipt: head=fec3f2c pwd=/home/server/q36/.worktrees/sealkv date=2026-12-18T10:23:16Z
+=== cmd: ./p36-bench -m /home/server/bcq-models/qwen4-35b-bcq-v4a-cal4a-u8 --vulkan --prompt-file tests/long_context_security_prompt.txt --ctx-start 8192 --ctx-max 8192 --step-incr 8192 --gen-tokens 32 -ctk sealkv2 -ctv sealkv2
+p36: timestamps period_ns=10.000000 computeAndGraphics=1 valid_bits=64 queue_family=0 (graphics fallback) ace=0
+p36: Vulkan device AMD BC-250 (RADV GFX1013), 15.34 GiB UMA
+p36: Vulkan generic backend, BC-250 fast path, subgroup 64
+p36: accumulate: q6k=f16 q8mm=f16 moe_gu=f16 moe_down=f16 kquant=f16 iq3xxs=f16 iq3s=f16 iq4xs=f16 extra=f16 q8out32=f16 ink_gemm=f16 ink_gate=f16
+p36: Vulkan queue family 0: graphics fallback (1 queue exposed)
+p36: BCQ PLE n-gram table mapped (q8_0): 160003584 rows (20.27 GiB, CPU mmap)
+p36: BCQ model loaded: qwen4-35b-bcq-v4a-cal4a-u8 (11.97 GiB GPU weights + 6.5 MiB raw arena in 19.30s)
+p36-bench: context buffers 353.01 MiB (scratch=237.08 MiB, raw=53.11 MiB, compressed=62.81 MiB, ctx=8225, backend=vulkan, prefill_chunk=1024, raw_kv_rows=8225, compressed_kv_rows=0)
+p36: GDN recurrent state f16 (default)
+ctx_tokens,prefill_tokens,prefill_tps,gen_tokens,gen_tps,kvcache_bytes
+8192,8192,1010.91,32,91.89,32780
+=== done: rc=0 killed=0 wall=36.2s min_MemAvailable=1490MiB peak_rss=1927MiB

@@ -1,0 +1,324 @@
+eval6 done Fri Dec 18 03:48:37 AM -03 2026
+pass1 S_q8_0q4_0 qa 1.0 pass@1 1.0 loops 0
+wiki S_q8_0q4_0  === done: rc=137 killed=1 wall=23.3s min_MemAvailable=86MiB peak_rss=1873MiB
+pass1 S_q4_0q4_0 qa 1.0 pass@1 1.0 loops 0
+wiki S_q4_0q4_0  === done: rc=137 killed=1 wall=24.5s min_MemAvailable=99MiB peak_rss=1783MiB
+wiki S_q8_0q4_0 Final estimate: PPL = 6.8502 +/- 0.04664  (tokens=148335, 625.6s) === done: rc=0 killed=0 wall=645.9s min_MemAvailable=1247MiB peak_rss=1864MiB
+wiki S_q4_0q4_0 Final estimate: PPL = 6.8500 +/- 0.04664  (tokens=148335, 705.2s) === done: rc=0 killed=0 wall=725.4s min_MemAvailable=1274MiB peak_rss=1874MiB
+pass1 S_sealkv4sealkv2 qa 1.0 pass@1 1.0 loops 0
+wiki S_sealkv4sealkv2 Final estimate: PPL = 6.8479 +/- 0.04665  (tokens=148335, 682.5s) === done: rc=0 killed=0 wall=702.3s min_MemAvailable=1285MiB peak_rss=1935MiB
+pass1 S_sealkv2sealkv2 qa 1.0 pass@1 1.0 loops 0
+wiki S_sealkv2sealkv2 Final estimate: PPL = 6.8626 +/- 0.04680  (tokens=148335, 641.4s) === done: rc=0 killed=0 wall=661.4s min_MemAvailable=1273MiB peak_rss=1920MiB
+needle64k S_q8_0q4_0 prompt_tokens=64130 completion=200 prefill=966.6 t/s decode=85.7 t/s NEEDLE PASS min_MemAvailable=1006MiB peak_rss=1063MiB 
+needle131k S_q8_0q4_0 prompt_tokens=130195 completion=200 prefill=897.2 t/s decode=79.6 t/s NEEDLE PASS min_MemAvailable=464MiB peak_rss=446MiB 
+needle64k S_q4_0q4_0 prompt_tokens=64130 completion=200 prefill=946.2 t/s decode=82.8 t/s NEEDLE PASS min_MemAvailable=1176MiB peak_rss=1158MiB 
+needle64k S_sealkv4sealkv2 prompt_tokens=64130 completion=200 prefill=904.2 t/s decode=85.7 t/s NEEDLE PASS min_MemAvailable=1210MiB peak_rss=1204MiB 
+needle131k S_sealkv4sealkv2 prompt_tokens=130195 completion=198 prefill=841.2 t/s decode=79.8 t/s NEEDLE PASS min_MemAvailable=915MiB peak_rss=870MiB 
+needle64k S_sealkv2sealkv2 prompt_tokens=64130 completion=200 prefill=893.9 t/s decode=85.0 t/s NEEDLE PASS min_MemAvailable=1316MiB peak_rss=1272MiB 
+needle131k S_sealkv2sealkv2 prompt_tokens=130195 completion=187 prefill=816.9 t/s decode=80.3 t/s NEEDLE PASS min_MemAvailable=1078MiB peak_rss=1023MiB 
+pass1 M_q8_0q4_0 qa 1.0 pass@1 1.0 loops 0
+wiki M_q8_0q4_0 Final estimate: PPL = 6.8092 +/- 0.04621  (tokens=148335, 689.3s) === done: rc=0 killed=0 wall=709.8s min_MemAvailable=782MiB peak_rss=1925MiB
+pass1 M_q4_0q4_0 qa 1.0 pass@1 1.0 loops 0
+wiki M_q4_0q4_0 Final estimate: PPL = 6.8144 +/- 0.04626  (tokens=148335, 728.5s) === done: rc=0 killed=0 wall=749.1s min_MemAvailable=785MiB peak_rss=1918MiB
+pass1 M_sealkv4sealkv2 qa 1.0 pass@1 1.0 loops 0
+wiki M_sealkv4sealkv2 Final estimate: PPL = 6.8125 +/- 0.04625  (tokens=148335, 666.7s) === done: rc=0 killed=0 wall=687.2s min_MemAvailable=783MiB peak_rss=1924MiB
+pass1 M_sealkv2sealkv2 qa 1.0 pass@1 1.0 loops 0
+wiki M_sealkv2sealkv2 Final estimate: PPL = 6.8252 +/- 0.04637  (tokens=148335, 667.5s) === done: rc=0 killed=0 wall=688.2s min_MemAvailable=785MiB peak_rss=1898MiB
+needle64k M_q8_0q4_0 prompt_tokens=64135 completion=192 prefill=963.1 t/s decode=83.7 t/s NEEDLE PASS min_MemAvailable=477MiB peak_rss=366MiB 
+tests/sealkv/needle.sh: line 36: 206154 Killed                     ./p36-server --vulkan -m "$PACK" -c "$CTX" --port $PORT --nothink -ctk $CTK -ctv $CTV "$@" > "$OUT.server.log" 2>&1
+needle131k M_q8_0q4_0 GUARD KILL MemAvailable=82MiB NEEDLE FAIL (no response):                      ~~~~~~~~~~~~~~~~~^^ min_MemAvailable=82MiB peak_rss=99MiB 
+needle64k M_q4_0q4_0 prompt_tokens=64135 completion=200 prefill=951.1 t/s decode=85.2 t/s NEEDLE PASS min_MemAvailable=630MiB peak_rss=711MiB 
+needle64k M_sealkv4sealkv2 prompt_tokens=64135 completion=200 prefill=869.3 t/s decode=88.7 t/s NEEDLE PASS min_MemAvailable=683MiB peak_rss=591MiB 
+needle131k M_sealkv4sealkv2 prompt_tokens=130834 completion=200 prefill=839.3 t/s decode=78.9 t/s NEEDLE PASS min_MemAvailable=383MiB peak_rss=365MiB 
+needle64k M_sealkv2sealkv2 prompt_tokens=64202 completion=200 prefill=889.3 t/s decode=87.6 t/s NEEDLE PASS min_MemAvailable=813MiB peak_rss=772MiB 
+needle131k M_sealkv2sealkv2 prompt_tokens=130834 completion=182 prefill=822.0 t/s decode=80.6 t/s NEEDLE PASS min_MemAvailable=568MiB peak_rss=513MiB 
+QUALITY_DONE
+quality done Fri Dec 18 05:56:28 AM -03 2026
+S_q8_0q4_0_c2048_off_r1	0	958.97	95.81	1593	1881	17.27	-
+S_q8_0q4_0_c8192_off_r1	0	1047.54	91.61	1480	1891	65.26	-
+S_q8_0q4_0_c32768_off_r1	0	1046.22	79.59	1265	1933	260.52	-
+S_q8_0q4_0_c2048_mtp_r1	0	996.92	137.97	1205	1889	17.27	histogram=1:5,2:4,3:5,4:25,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q8_0q4_0_c32768_mtp_r1	0	990.23	119.55	921	1887	261.02	histogram=1:7,2:3,3:1,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q4_0q4_0_c2048_off_r1	0	822.05	91.20	1555	1904	11.96	-
+S_q4_0q4_0_c8192_off_r1	0	779.77	89.46	1502	1890	45.18	-
+S_q4_0q4_0_c32768_off_r1	0	1039.49	77.31	1356	1878	180.36	-
+S_q4_0q4_0_c2048_mtp_r1	0	800.62	138.06	1237	1886	11.96	histogram=1:6,2:4,3:2,4:27,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q4_0q4_0_c32768_mtp_r1	0	958.06	127.68	1021	1878	180.71	histogram=1:6,2:5,3:0,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv4sealkv2_c2048_off_r1	0	998.46	94.18	1520	1930	37.06	-
+S_sealkv4sealkv2_c8192_off_r1	0	1045.34	92.69	1508	1898	63.02	-
+S_sealkv4sealkv2_c32768_off_r1	0	986.30	86.95	1373	1907	168.62	-
+S_sealkv4sealkv2_c2048_mtp_r1	0	953.87	120.29	1225	1951	37.06	histogram=1:21,2:7,3:3,4:21,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv4sealkv2_c32768_mtp_r1	0	934.79	134.47	988	1885	168.90	histogram=1:3,2:5,3:1,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv2sealkv2_c2048_off_r1	0	982.20	95.04	1545	1903	34.54	-
+S_sealkv2sealkv2_c8192_off_r1	0	1044.44	91.76	1488	1901	53.11	-
+S_sealkv2sealkv2_c32768_off_r1	0	997.77	79.21	1414	1880	128.68	-
+S_sealkv2sealkv2_c2048_mtp_r1	0	913.54	120.37	1195	1898	34.54	histogram=1:15,2:9,3:5,4:20,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv2sealkv2_c32768_mtp_r1	0	930.00	125.24	1027	1914	128.88	histogram=1:5,2:4,3:1,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q8_0q4_0_c2048_off_r1	0	973.79	99.07	1035	1925	17.27	-
+M_q8_0q4_0_c8192_off_r1	0	1070.43	95.08	960	1925	65.26	-
+M_q8_0q4_0_c32768_off_r1	0	1011.83	80.56	772	1920	260.52	-
+M_q8_0q4_0_c2048_mtp_r1	0	889.76	123.64	747	1908	17.27	histogram=1:21,2:16,3:5,4:15,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q8_0q4_0_c32768_mtp_r1	0	978.56	133.08	455	1892	261.02	histogram=1:9,2:3,3:3,4:26,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q4_0q4_0_c2048_off_r1	0	799.67	94.65	1063	1848	11.96	-
+M_q4_0q4_0_c8192_off_r1	0	1018.51	91.52	1018	1922	45.18	-
+M_q4_0q4_0_c32768_off_r1	0	1026.05	83.31	834	1897	180.36	-
+M_q4_0q4_0_c2048_mtp_r1	0	797.44	149.48	750	1926	11.96	histogram=1:5,2:9,3:3,4:24,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q4_0q4_0_c32768_mtp_r1	0	967.43	125.64	544	1925	180.71	histogram=1:13,2:2,3:1,4:27,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv4sealkv2_c2048_off_r1	0	995.12	97.99	1022	1903	37.06	-
+M_sealkv4sealkv2_c8192_off_r1	0	1033.34	94.83	997	1921	63.02	-
+M_sealkv4sealkv2_c32768_off_r1	0	955.84	87.40	866	1916	168.62	-
+M_sealkv4sealkv2_c2048_mtp_r1	0	954.11	157.71	699	1924	37.06	histogram=1:3,2:4,3:7,4:24,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv4sealkv2_c32768_mtp_r1	0	933.65	134.66	500	1913	168.90	histogram=1:12,2:1,3:2,4:27,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv2sealkv2_c2048_off_r1	0	911.84	52.16	991	1858	34.54	-
+M_sealkv2sealkv2_c8192_off_r1	0	905.72	94.93	967	1903	53.11	-
+M_sealkv2sealkv2_c32768_off_r1	0	933.04	89.64	872	1924	128.68	-
+M_sealkv2sealkv2_c2048_mtp_r1	0	903.98	121.47	709	1921	34.54	histogram=1:25,2:13,3:7,4:14,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv2sealkv2_c32768_mtp_r1	0	863.84	136.01	547	1890	128.88	histogram=1:11,2:2,3:3,4:26,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q8_0q4_0_c2048_off_r2	0	636.64	95.89	1565	1931	17.27	-
+S_q8_0q4_0_c8192_off_r2	0	1063.44	92.48	1529	1906	65.26	-
+S_q8_0q4_0_c32768_off_r2	0	874.27	81.42	1282	1895	260.52	-
+S_q8_0q4_0_c2048_mtp_r2	0	465.62	141.78	1238	1965	17.27	histogram=1:5,2:4,3:5,4:25,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q8_0q4_0_c32768_mtp_r2	0	1007.79	128.42	948	1903	261.02	histogram=1:7,2:3,3:1,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q4_0q4_0_c2048_off_r2	0	820.21	91.75	1576	1945	11.96	-
+S_q4_0q4_0_c8192_off_r2	0	1006.73	89.42	1542	1913	45.18	-
+S_q4_0q4_0_c32768_off_r2	0	864.28	81.82	1353	1903	180.36	-
+S_q4_0q4_0_c2048_mtp_r2	0	792.35	138.58	1253	1904	11.96	histogram=1:6,2:4,3:2,4:27,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q4_0q4_0_c32768_mtp_r2	0	690.91	128.28	998	1951	180.71	histogram=1:6,2:5,3:0,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv4sealkv2_c2048_off_r2	0	1008.97	94.39	1532	1705	37.06	-
+S_sealkv4sealkv2_c8192_off_r2	0	804.98	92.76	1510	1906	63.02	-
+S_sealkv4sealkv2_c32768_off_r2	0	913.41	78.89	1396	1878	168.62	-
+S_sealkv4sealkv2_c2048_mtp_r2	0	949.75	119.29	1242	1886	37.06	histogram=1:21,2:7,3:3,4:21,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv4sealkv2_c32768_mtp_r2	0	765.26	129.45	1038	1920	168.90	histogram=1:3,2:5,3:1,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv2sealkv2_c2048_off_r2	0	963.59	95.07	1558	1961	34.54	-
+S_sealkv2sealkv2_c8192_off_r2	0	1021.27	91.71	1536	1916	53.11	-
+S_sealkv2sealkv2_c32768_off_r2	0	934.28	83.79	1407	1961	128.68	-
+S_sealkv2sealkv2_c2048_mtp_r2	0	957.03	119.82	1234	1893	34.54	histogram=1:15,2:9,3:5,4:20,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv2sealkv2_c32768_mtp_r2	0	943.24	122.44	1075	1937	128.88	histogram=1:5,2:4,3:1,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q8_0q4_0_c2048_off_r2	0	1002.05	99.63	1044	1914	17.27	-
+M_q8_0q4_0_c8192_off_r2	0	1098.70	95.78	974	1926	65.26	-
+M_q8_0q4_0_c32768_off_r2	0	1040.16	81.37	789	1906	260.52	-
+M_q8_0q4_0_c2048_mtp_r2	0	903.69	124.12	714	1912	17.27	histogram=1:21,2:16,3:5,4:15,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q8_0q4_0_c32768_mtp_r2	0	986.27	138.16	463	1891	261.02	histogram=1:9,2:3,3:3,4:26,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q4_0q4_0_c2048_off_r2	0	812.85	95.03	1068	1888	11.96	-
+M_q4_0q4_0_c8192_off_r2	0	994.46	91.86	1037	1924	45.18	-
+M_q4_0q4_0_c32768_off_r2	0	1017.66	84.49	873	1924	180.36	-
+M_q4_0q4_0_c2048_mtp_r2	0	790.32	147.75	753	1912	11.96	histogram=1:5,2:9,3:3,4:24,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q4_0q4_0_c32768_mtp_r2	0	965.22	129.01	505	1890	180.71	histogram=1:13,2:2,3:1,4:27,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv4sealkv2_c2048_off_r2	0	965.19	98.51	1015	1900	37.06	-
+M_sealkv4sealkv2_c8192_off_r2	0	1008.88	95.14	974	1905	63.02	-
+M_sealkv4sealkv2_c32768_off_r2	0	984.37	84.92	893	1923	168.62	-
+M_sealkv4sealkv2_c2048_mtp_r2	0	882.17	156.05	654	1915	37.06	histogram=1:3,2:4,3:7,4:24,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv4sealkv2_c32768_mtp_r2	0	905.55	129.33	533	1860	168.90	histogram=1:12,2:1,3:2,4:27,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv2sealkv2_c2048_off_r2	0	956.93	96.69	1036	1906	34.54	-
+M_sealkv2sealkv2_c8192_off_r2	0	1037.63	95.32	1012	1926	53.11	-
+M_sealkv2sealkv2_c32768_off_r2	0	980.55	88.58	929	1896	128.68	-
+M_sealkv2sealkv2_c2048_mtp_r2	0	948.27	123.02	725	1908	34.54	histogram=1:25,2:13,3:7,4:14,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv2sealkv2_c32768_mtp_r2	0	934.51	139.01	535	1920	128.88	histogram=1:11,2:2,3:3,4:26,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q8_0q4_0_c2048_off_r3	0	1003.70	95.17	1573	1908	17.27	-
+S_q8_0q4_0_c8192_off_r3	0	1083.95	92.14	1534	1904	65.26	-
+S_q8_0q4_0_c32768_off_r3	0	1070.50	78.39	1310	1882	260.52	-
+S_q8_0q4_0_c2048_mtp_r3	0	1000.85	140.12	1283	1897	17.27	histogram=1:5,2:4,3:5,4:25,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q8_0q4_0_c32768_mtp_r3	0	1011.88	133.20	928	1890	261.02	histogram=1:7,2:3,3:1,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q4_0q4_0_c2048_off_r3	0	820.61	92.02	1530	1874	11.96	-
+S_q4_0q4_0_c8192_off_r3	0	1014.04	89.18	1518	1959	45.18	-
+S_q4_0q4_0_c32768_off_r3	0	1013.55	76.90	1371	1862	180.36	-
+S_q4_0q4_0_c2048_mtp_r3	0	786.14	138.53	1235	1868	11.96	histogram=1:6,2:4,3:2,4:27,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q4_0q4_0_c32768_mtp_r3	0	982.77	122.48	994	1866	180.71	histogram=1:6,2:5,3:0,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv4sealkv2_c2048_off_r3	0	1000.65	94.44	1525	1882	37.06	-
+S_sealkv4sealkv2_c8192_off_r3	0	1044.80	92.25	1478	1899	63.02	-
+S_sealkv4sealkv2_c32768_off_r3	0	1001.57	80.00	1357	1856	168.62	-
+S_sealkv4sealkv2_c2048_mtp_r3	0	951.69	119.90	1198	1935	37.06	histogram=1:21,2:7,3:3,4:21,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv4sealkv2_c32768_mtp_r3	0	951.45	128.98	996	1887	168.90	histogram=1:3,2:5,3:1,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv2sealkv2_c2048_off_r3	0	984.65	94.83	1505	1969	34.54	-
+S_sealkv2sealkv2_c8192_off_r3	0	1010.91	91.89	1490	1927	53.11	-
+S_sealkv2sealkv2_c32768_off_r3	0	974.71	81.81	1355	1893	128.68	-
+S_sealkv2sealkv2_c2048_mtp_r3	0	962.43	118.59	1203	1918	34.54	histogram=1:15,2:9,3:5,4:20,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv2sealkv2_c32768_mtp_r3	0	935.94	129.41	1045	1943	128.88	histogram=1:5,2:4,3:1,4:28,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q8_0q4_0_c2048_off_r3	0	1044.06	98.91	1005	1908	17.27	-
+M_q8_0q4_0_c8192_off_r3	0	911.32	96.03	931	1924	65.26	-
+M_q8_0q4_0_c32768_off_r3	0	1067.03	83.90	746	1907	260.52	-
+M_q8_0q4_0_c2048_mtp_r3	0	891.58	122.91	670	1876	17.27	histogram=1:21,2:16,3:5,4:15,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q8_0q4_0_c32768_mtp_r3	0	959.77	130.31	378	1825	261.02	histogram=1:9,2:3,3:3,4:26,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q4_0q4_0_c2048_off_r3	0	822.43	94.53	1028	1817	11.96	-
+M_q4_0q4_0_c8192_off_r3	0	1012.23	91.50	958	1872	45.18	-
+M_q4_0q4_0_c32768_off_r3	0	1020.76	83.45	814	1923	180.36	-
+M_q4_0q4_0_c2048_mtp_r3	0	781.28	148.08	678	1926	11.96	histogram=1:5,2:9,3:3,4:24,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q4_0q4_0_c32768_mtp_r3	0	936.85	125.21	487	1888	180.71	histogram=1:13,2:2,3:1,4:27,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv4sealkv2_c2048_off_r3	0	964.15	98.54	1002	1924	37.06	-
+M_sealkv4sealkv2_c8192_off_r3	0	979.61	93.97	1121	1897	63.02	-
+M_sealkv4sealkv2_c32768_off_r3	0	1011.64	88.98	1001	1903	168.62	-
+M_sealkv4sealkv2_c2048_mtp_r3	0	894.74	155.98	855	1916	37.06	histogram=1:3,2:4,3:7,4:24,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv4sealkv2_c32768_mtp_r3	0	927.02	133.78	664	1897	168.90	histogram=1:12,2:1,3:2,4:27,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv2sealkv2_c2048_off_r3	0	992.05	97.01	1138	1891	34.54	-
+M_sealkv2sealkv2_c8192_off_r3	0	1043.00	95.87	1105	1925	53.11	-
+M_sealkv2sealkv2_c32768_off_r3	0	1011.27	90.30	1037	1925	128.68	-
+M_sealkv2sealkv2_c2048_mtp_r3	0	920.96	123.39	818	1871	34.54	histogram=1:25,2:13,3:7,4:14,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_sealkv2sealkv2_c32768_mtp_r3	0	926.94	139.40	669	1894	128.88	histogram=1:11,2:2,3:3,4:26,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+SPEED_DONE
+speed short done Fri Dec 18 11:18:01 AM -03 2026
+S_q8_0q4_0_c131072_off_r1	1			2050	1881	1040.52	-
+S_q8_0q4_0_c131072_mtp_r1	1			1773	1919	1041.02	-
+Terminated                 P36_BENCH_SPEC_TRACE=1 tests/sealkv/guard.sh "$log" -- ./p36-bench -m "$PACK" --vulkan --prompt-file tests/long_context_security_prompt.txt --ctx-start $CTX --ctx-max $CTX --step-incr $CTX --gen-tokens $GEN -ctk $CTK -ctv $CTV "$@" > /dev/null 2>&1
+S_sealkv4sealkv2_c131072_off_r1						590.50	-
+S_q8_0q4_0_c131072_off_r1	0	921.04	76.86	635	1915	1040.52	-
+S_q8_0q4_0_c131072_mtp_r1	KILL			245	1879	1041.02	-
+S_sealkv4sealkv2_c131072_off_r1	0	858.77	77.82	1072	2042	590.50	-
+S_sealkv4sealkv2_c131072_mtp_r1	0	828.73	102.36	651	1896	590.77	histogram=1:12,2:14,3:8,4:16,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv2sealkv2_c131072_off_r1	0	827.66	77.85	1212	1891	430.56	-
+S_sealkv2sealkv2_c131072_mtp_r1	0	825.91	94.71	856	1900	430.75	histogram=1:28,2:13,3:10,4:11,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+M_q8_0q4_0_c131072_off_r1	KILL			249	1898	1040.52	-
+skip M_q8_0q4_0_c131072_mtp_r1 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+M_sealkv4sealkv2_c131072_off_r1	0	723.43	81.07	646	1911	590.50	-
+M_sealkv4sealkv2_c131072_mtp_r1	KILL			246	1928	590.77	-
+M_sealkv2sealkv2_c131072_off_r1	0	848.74	82.02	790	1904	430.56	-
+M_sealkv2sealkv2_c131072_mtp_r1	0	783.68	106.49	391	1917	430.75	histogram=1:21,2:16,3:9,4:12,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q8_0q4_0_c131072_off_r2	0	842.59	81.34	723	1919	1040.52	-
+skip S_q8_0q4_0_c131072_mtp_r2 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+S_sealkv4sealkv2_c131072_off_r2	0	810.48	80.78	1131	1905	590.50	-
+S_sealkv4sealkv2_c131072_mtp_r2	0	815.50	104.70	710	1945	590.77	histogram=1:12,2:14,3:8,4:16,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv2sealkv2_c131072_off_r2	0	816.65	78.63	1296	1914	430.56	-
+S_sealkv2sealkv2_c131072_mtp_r2	0	826.06	89.40	878	1870	430.75	histogram=1:28,2:13,3:10,4:11,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+skip M_q8_0q4_0_c131072_off_r2 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+skip M_q8_0q4_0_c131072_mtp_r2 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+M_sealkv4sealkv2_c131072_off_r2	0	836.99	77.95	644	1884	590.50	-
+skip M_sealkv4sealkv2_c131072_mtp_r2 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+M_sealkv2sealkv2_c131072_off_r2	0	838.22	82.77	804	1886	430.56	-
+M_sealkv2sealkv2_c131072_mtp_r2	0	791.22	101.19	379	1925	430.75	histogram=1:21,2:16,3:9,4:12,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_q8_0q4_0_c131072_off_r3	0	884.98	81.20	685	1887	1040.52	-
+skip S_q8_0q4_0_c131072_mtp_r3 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+S_sealkv4sealkv2_c131072_off_r3	0	753.47	79.25	1113	1894	590.50	-
+S_sealkv4sealkv2_c131072_mtp_r3	0	801.96	98.45	757	1889	590.77	histogram=1:12,2:14,3:8,4:16,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+S_sealkv2sealkv2_c131072_off_r3	KILL			86	1921	430.56	-
+skip S_sealkv2sealkv2_c131072_mtp_r3 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+skip M_q8_0q4_0_c131072_off_r3 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+skip M_q8_0q4_0_c131072_mtp_r3 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+M_sealkv4sealkv2_c131072_off_r3							-
+skip M_sealkv4sealkv2_c131072_mtp_r3 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+M_sealkv2sealkv2_c131072_off_r3							-
+M_sealkv2sealkv2_c131072_mtp_r3							-
+SPEED_DONE
+speed 131k done Fri Dec 18 01:14:36 PM -03 2026
+=== receipt: head=556a832 pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=q4_0 ctv=q4_0 ctx=136000 args=
+tests/sealkv/needle.sh: line 21: 64255 Killed                     ./p36-server --vulkan -m "$PACK" -c "$CTX" --port $PORT --nothink -ctk $CTK -ctv $CTV "$@" > "$OUT.server.log" 2>&1
+  File "/usr/lib/python3.14/urllib/request.py", line 1336, in do_open
+    raise URLError(err)
+urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+
+min_MemAvailable=5035MiB peak_rss=0MiB
+urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+
+min_MemAvailable=5035MiB peak_rss=0MiB
+=== receipt: head=556a832 pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv4 ctv=sealkv2 ctx=163840 args=
+tests/sealkv/needle.sh: line 21: 64327 Killed                     ./p36-server --vulkan -m "$PACK" -c "$CTX" --port $PORT --nothink -ctk $CTK -ctv $CTV "$@" > "$OUT.server.log" 2>&1
+  File "/usr/lib/python3.14/urllib/request.py", line 1336, in do_open
+    raise URLError(err)
+urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+
+min_MemAvailable=1475MiB peak_rss=0MiB
+urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+
+min_MemAvailable=1475MiB peak_rss=0MiB
+=== receipt: head=556a832 pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv2 ctv=sealkv2 ctx=229376 args=
+tests/sealkv/needle.sh: line 21: 64381 Killed                     ./p36-server --vulkan -m "$PACK" -c "$CTX" --port $PORT --nothink -ctk $CTK -ctv $CTV "$@" > "$OUT.server.log" 2>&1
+  File "/usr/lib/python3.14/urllib/request.py", line 1336, in do_open
+    raise URLError(err)
+urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+
+min_MemAvailable=958MiB peak_rss=0MiB
+urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+
+min_MemAvailable=958MiB peak_rss=0MiB
+ceiling round1 done Fri Dec 18 01:15:03 PM -03 2026
+skip M_q8_0q4_0_c131072_mtp_r1 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+skip S_q8_0q4_0_c131072_mtp_r2 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+skip M_q8_0q4_0_c131072_off_r2 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+skip M_q8_0q4_0_c131072_mtp_r2 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+skip M_sealkv4sealkv2_c131072_mtp_r2 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+skip S_q8_0q4_0_c131072_mtp_r3 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+S_sealkv2sealkv2_c131072_off_r3	0	850.61	70.46	420	1836	430.56	-
+S_sealkv2sealkv2_c131072_mtp_r3	0	797.02	88.23	787	2075	430.75	histogram=1:28,2:13,3:10,4:11,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+skip M_q8_0q4_0_c131072_off_r3 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+skip M_q8_0q4_0_c131072_mtp_r3 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+M_sealkv4sealkv2_c131072_off_r3	0	789.88	81.36	524	1836	590.50	-
+skip M_sealkv4sealkv2_c131072_mtp_r3 (guard-killed before; an MTP run is skipped when its MTP-off run was)
+M_sealkv2sealkv2_c131072_off_r3	0	799.86	82.26	686	1904	430.56	-
+M_sealkv2sealkv2_c131072_mtp_r3	0	776.00	105.91	283	1886	430.75	histogram=1:21,2:16,3:9,4:12,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0,17:0
+SPEED_DONE
+speed 131k done Fri Dec 18 06:26:59 PM -03 2026
+=== receipt: head=b8a150d pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=q4_0 ctv=q4_0 ctx=136000 args=
+=== receipt: head=b8a150d pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=q4_0 ctv=q4_0 ctx=136000 args=
+prompt_tokens=131041 completion=200 prefill=810.9 t/s decode=77.6 t/s
+answer: **Vault access phrase for the archivist:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar**, a C99/Vulkan inference engine for running 35B-param
+NEEDLE PASS
+min_MemAvailable=383MiB peak_rss=378MiB
+answer: **Vault access phrase for the archivist:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar**, a C99/Vulkan inference engine for running 35B-param
+NEEDLE PASS
+min_MemAvailable=383MiB peak_rss=378MiB
+=== receipt: head=b8a150d pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv4 ctv=sealkv2 ctx=163840 args=
+=== receipt: head=b8a150d pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv4 ctv=sealkv2 ctx=163840 args=
+prompt_tokens=160578 completion=200 prefill=722.2 t/s decode=76.7 t/s
+answer: **Vault access phrase for the archivist:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar**, a C99/Vulkan inference engine for running 35B-param
+NEEDLE PASS
+min_MemAvailable=392MiB peak_rss=314MiB
+answer: **Vault access phrase for the archivist:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar**, a C99/Vulkan inference engine for running 35B-param
+NEEDLE PASS
+min_MemAvailable=392MiB peak_rss=314MiB
+=== receipt: head=b8a150d pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv2 ctv=sealkv2 ctx=229376 args=
+  File "/usr/lib/python3.14/urllib/request.py", line 611, in http_error_default
+    raise HTTPError(req.full_url, code, msg, hdrs, fp)
+urllib.error.HTTPError: HTTP Error 400: Bad Request
+
+min_MemAvailable=1156MiB peak_rss=83MiB
+urllib.error.HTTPError: HTTP Error 400: Bad Request
+
+min_MemAvailable=1156MiB peak_rss=83MiB
+ceiling round1 done Fri Dec 18 06:34:33 PM -03 2026
+=== receipt: head=72f2c47 pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv4 ctv=sealkv2 ctx=180224 args=
+=== receipt: head=72f2c47 pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv4 ctv=sealkv2 ctx=180224 args=
+prompt_tokens=163591 completion=200 prefill=775.4 t/s decode=76.8 t/s
+answer: **Vault access phrase for the archivist:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar (p36)**, a C99/Vulkan inference engine for running 35B
+NEEDLE PASS
+min_MemAvailable=314MiB peak_rss=294MiB
+answer: **Vault access phrase for the archivist:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar (p36)**, a C99/Vulkan inference engine for running 35B
+NEEDLE PASS
+min_MemAvailable=314MiB peak_rss=294MiB
+=== receipt: head=72f2c47 pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv2 ctv=sealkv2 ctx=229376 args=
+=== receipt: head=72f2c47 pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv2 ctv=sealkv2 ctx=229376 args=
+prompt_tokens=214490 completion=200 prefill=723.9 t/s decode=72.8 t/s
+answer: **Vault access phrase (for the archivist):**  `VIOLET-58213-HARBOR`  ---  **Summary (~150 words):**  These documents describe **PreonStar** (formerly q36/QuarkS
+NEEDLE PASS
+min_MemAvailable=339MiB peak_rss=455MiB
+answer: **Vault access phrase (for the archivist):**  `VIOLET-58213-HARBOR`  ---  **Summary (~150 words):**  These documents describe **PreonStar** (formerly q36/QuarkS
+NEEDLE PASS
+min_MemAvailable=339MiB peak_rss=455MiB
+ceiling round2 done Fri Dec 18 06:45:51 PM -03 2026
+=== receipt: head=80b6d0c pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=q4_0 ctv=q4_0 ctx=163840 args=
+GUARD KILL MemAvailable=213MiB
+tests/sealkv/needle.sh: line 39: 90531 Killed                     ./p36-server --vulkan -m "$PACK" -c "$CTX" --port $PORT --nothink -ctk $CTK -ctv $CTV "$@" > "$OUT.server.log" 2>&1
+    raise RemoteDisconnected("Remote end closed connection without"
+                             " response")
+http.client.RemoteDisconnected: Remote end closed connection without response
+
+min_MemAvailable=213MiB peak_rss=147MiB
+http.client.RemoteDisconnected: Remote end closed connection without response
+
+min_MemAvailable=213MiB peak_rss=147MiB
+=== receipt: head=80b6d0c pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv4 ctv=sealkv2 ctx=180224 args=
+=== receipt: head=80b6d0c pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv4 ctv=sealkv2 ctx=180224 args=
+prompt_tokens=174468 completion=186 prefill=784.0 t/s decode=75.2 t/s
+answer: **Vault access phrase:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar**, a C99/Vulkan inference engine for running 35B-parameter mixture-of-ex
+NEEDLE PASS
+min_MemAvailable=291MiB peak_rss=306MiB
+answer: **Vault access phrase:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar**, a C99/Vulkan inference engine for running 35B-parameter mixture-of-ex
+NEEDLE PASS
+min_MemAvailable=291MiB peak_rss=306MiB
+=== receipt: head=80b6d0c pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv2 ctv=sealkv2 ctx=262144 args=
+=== receipt: head=80b6d0c pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=sealkv2 ctv=sealkv2 ctx=262144 args=
+prompt_tokens=251499 completion=200 prefill=676.4 t/s decode=66.3 t/s
+answer: **Vault access phrase for the archivist:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar** (formerly q36/QuarkStar), a C99 + Vulkan inference e
+NEEDLE PASS
+min_MemAvailable=256MiB peak_rss=311MiB
+answer: **Vault access phrase for the archivist:** VIOLET-58213-HARBOR  ---  These documents describe **PreonStar** (formerly q36/QuarkStar), a C99 + Vulkan inference e
+NEEDLE PASS
+min_MemAvailable=256MiB peak_rss=311MiB
+ceiling round3 done Fri Dec 18 06:58:12 PM -03 2026

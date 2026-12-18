@@ -1,0 +1,9 @@
+=== receipt: head=80b6d0c pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-m ctk=q4_0 ctv=q4_0 ctx=163840 args=
+GUARD KILL MemAvailable=213MiB
+NEEDLE FAIL (no response):                      ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/client.py", line 312, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+                             " response")
+http.client.RemoteDisconnected: Remote end closed connection without response
+
+min_MemAvailable=213MiB peak_rss=147MiB

@@ -1,0 +1,5 @@
+=== receipt: head=bcfd27b pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-v4a-cal4a-u8 ctk=sealkv4 ctv=sealkv2 ctx=136000 args=
+prompt_tokens=130195 completion=198 prefill=841.2 t/s decode=79.8 t/s
+answer: VIOLET-58213-HARBOR  These documents describe **PreonStar**, a C99/Vulkan inference engine for running 35B mixture-of-experts models on a $150 AMD BC-250 board 
+NEEDLE PASS
+min_MemAvailable=915MiB peak_rss=870MiB

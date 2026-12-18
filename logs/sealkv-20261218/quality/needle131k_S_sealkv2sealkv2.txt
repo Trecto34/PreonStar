@@ -1,0 +1,5 @@
+=== receipt: head=bcfd27b pwd=/home/server/q36/.worktrees/sealkv pack=qwen4-35b-bcq-v4a-cal4a-u8 ctk=sealkv2 ctv=sealkv2 ctx=136000 args=
+prompt_tokens=130195 completion=187 prefill=816.9 t/s decode=80.3 t/s
+answer: VIOLET-58213-HARBOR  These documents describe PreonStar (formerly q36/QuarkStar), a C99 + Vulkan inference engine for running 35B-parameter mixture-of-experts m
+NEEDLE PASS
+min_MemAvailable=1078MiB peak_rss=1023MiB

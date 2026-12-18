@@ -1,0 +1,5 @@
+receipt head=05efe76 pwd=/home/server/q36/.worktrees/sealkv 2026-12-18T08:56:28Z
+receipt head=52b899b pwd=/home/server/q36/.worktrees/sealkv 2026-12-18T14:09:26Z
+receipt head=8c5fb9d pwd=/home/server/q36/.worktrees/sealkv 2026-12-18T14:18:01Z
+receipt head=556a832 pwd=/home/server/q36/.worktrees/sealkv 2026-12-18T14:19:31Z
+receipt head=b8a150d pwd=/home/server/q36/.worktrees/sealkv 2026-12-18T20:57:22Z

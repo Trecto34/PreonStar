@@ -1,0 +1,15 @@
+=== receipt: head=2f5121b pwd=/home/server/q36/.worktrees/sealkv date=2026-12-18T02:48:21Z
+=== cmd: ./p36-perplexity -m /home/server/bcq-models/qwen4-35b-bcq-v4a-cal4a-u8 --tokens /home/server/bcq-runs/fable/eval6.tokens.bin --write-ref /home/server/q36-runs/sealkv/eval6/qwen4-35b-bcq-v4a-cal4a-u8.ref --ref-k 512
+p36: timestamps period_ns=10.000000 computeAndGraphics=1 valid_bits=64 queue_family=0 (graphics fallback) ace=0
+p36: Vulkan device AMD BC-250 (RADV GFX1013), 15.34 GiB UMA
+p36: Vulkan generic backend, BC-250 fast path, subgroup 64
+p36: accumulate: q6k=f16 q8mm=f16 moe_gu=f16 moe_down=f16 kquant=f16 iq3xxs=f16 iq3s=f16 iq4xs=f16 extra=f16 q8out32=f16 ink_gemm=f16 ink_gate=f16
+p36: Vulkan queue family 0: graphics fallback (1 queue exposed)
+p36: BCQ PLE n-gram table mapped (q8_0): 160003584 rows (20.27 GiB, CPU mmap)
+p36: BCQ model loaded: qwen4-35b-bcq-v4a-cal4a-u8 (11.97 GiB GPU weights + 6.5 MiB raw arena in 19.63s)
+p36-perplexity: 245760 tokens, 120 chunks of 2048, 1024 scored/chunk, bos=-1, mode=decode
+p36: clamping prefill chunk 2048 -> 1024 on GFX1013 (GQA 8); a larger chunk can exceed the 10 s amdgpu watchdog and destroy the GPU context. Set P36_VK_PREFILL_CHUNK_UNSAFE=1 to override.
+p36: GDN recurrent state f16 (default)
+[1]24.3669,[2]117.9828,[3]148.2619,[4]137.4696,[5]133.1142,[6]134.8664,[7]152.1831,[8]154.0724,[9]143.4002,[10]104.0850,[11]90.5011,[12]114.4651,[13]116.7269,[14]125.1709,[15]125.8682,[16]133.0271,[17]131.6082,[18]128.4785,[19]130.0678,[20]129.6516,[21]121.6726,[22]114.7273,[23]104.0873,[24]99.0056,[25]98.2972,[26]94.7450,[27]90.7042,[28]86.5234,[29]83.0265,[30]81.7346,[31]80.2097,[32]79.4078,[33]77.5550,[34]77.8100,[35]75.5368,[36]75.7527,[37]75.3295,[38]74.3938,[39]74.0665,[40]73.7330,[41]68.1577,[42]63.0139,[43]58.2253,[44]53.3149,[45]49.6906,[46]46.1088,[47]43.6864,[48]40.3854,[49]38.3393,[50]36.4085,[51]34.2744,[52]32.8783,[53]30.9172,[54]29.6704,[55]28.0890,[56]26.7187,[57]25.4266,[58]24.5335,[59]23.3373,[60]22.3061,[61]22.1113,[62]21.6696,[63]21.0244,[64]20.3751,[65]20.0224,[66]19.5381,[67]19.1584,[68]18.5340,[69]18.2233,[70]17.8150,[71]17.4359,[72]17.2876,[73]16.9121,[74]16.6619,[75]16.2210,[76]15.9783,[77]15.6740,[78]15.3207,[79]15.0418,[80]14.8303,[81]14.7151,[82]14.5749,[83]14.4836,[84]14.3362,[85]14.2262,[86]14.0883,[87]13.9277,[88]13.7606,[89]13.8111,[90]13.6652,[91]13.6005,[92]13.5338,[93]13.3653,[94]13.2098,[95]13.1709,[96]13.0241,[97]12.8952,[98]12.8433,[99]12.7201,[100]12.5812,[101]12.4946,[102]12.4469,[103]12.3925,[104]12.3191,[105]12.2498,[106]12.0829,[107]11.9251,[108]11.8425,[109]11.8196,[110]11.7748,[111]11.7172,[112]11.7065,[113]11.6566,[114]11.6115,[115]11.5686,[116]11.5632,[117]11.5287,[118]11.5073,[119]11.4395,[120]11.3498,
+Final estimate: PPL = 11.3498 +/- 0.13730  (tokens=122880, 1926.7s)
+=== done: rc=0 killed=0 wall=1946.7s min_MemAvailable=1279MiB peak_rss=1868MiB

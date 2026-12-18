@@ -1,0 +1,2 @@
+gate: 9abf603 /home/server/q36/.worktrees/sealkv ./p36-bench mtp=0
+PASS ctx=8192: two runs byte-identical (frontier_008192.logits.json)
