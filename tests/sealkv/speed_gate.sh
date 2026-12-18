@@ -10,7 +10,8 @@ CFGS=${CFGS:-"q8_0:q4_0 q4_0:q4_0 sealkv4:sealkv2 sealkv2:sealkv2"}
 run() { # tag pack ctk ctv ctx gen [args]
   local key=${1%_r[0-9]}
   grep -q "^$1	" "$OUT/summary.tsv" 2>/dev/null && return   # done before: resume after a crash
-  grep -q "^${key}_r[0-9]	KILL" "$OUT/summary.tsv" 2>/dev/null && { echo "skip $1 (guard-killed before)"; return; }
+  grep -qE "^(${key}|${key/_mtp/_off})_r[0-9]	KILL" "$OUT/summary.tsv" 2>/dev/null &&
+    { echo "skip $1 (guard-killed before; an MTP run is skipped when its MTP-off run was)"; return; }
   tests/sealkv/bench1.sh "$OUT" "$@"
 }
 echo "receipt head=$(git rev-parse --short HEAD) pwd=$PWD $(date -u +%FT%TZ)" >> "$OUT/receipt.txt"
