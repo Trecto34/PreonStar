@@ -213,3 +213,28 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - 131K bug: `tests/long_context_security_prompt.txt` has 37,110 tokens; p36-bench refused ctx 131072 (rc 1, no
   memory issue). Two rc-1 rows removed and moved to `bad131k/`. Fix: `bench1.sh` takes `PROMPT`; the 131K
   phase generates `prompt-140k.txt` (mkprompt.py, 440000 chars, ~143K tokens).
+
+## 2026-12-18T21:00Z — 131K speed phase (HEAD 556a832): results + contamination by an outside p36-agent
+- Command: `chain4.sh` → `PHASE=131k tests/sealkv/speed_gate.sh ~/q36-runs/sealkv/speed` (prompt-140k.txt), then
+  `ceiling.sh` round 1.
+- At 13:14:34 -03 an interactive `p36-agent` (Fable BCQ-M, -c 131000, MTP) was started on pts/0 by the box
+  owner. It still runs (idle, holds GPU memory; MemAvailable 661 MiB with it alone). Effects, quarantined to
+  `speed/contaminated/` and `ceiling/contaminated/`: S K2V2 131K off r3 guard-killed at 86 MiB (other reps
+  ≥ 1212 MiB), three r3 rows refused by guard.sh ("another p36 process is running"), and all three ceiling
+  probes failed to start (connection refused). Not SealKV failures.
+- Valid 131K rows (prefill t/s / decode t/s, mean; min MemAvailable over reps):
+
+| Pack | Cache | MTP off | MTP on |
+|---|---|---|---|
+| S | Q8/Q4 | 883 / 79.8 (3 reps, 635 MiB) | GUARD KILL (245 MiB, r1; not repeated) |
+| S | K4V2 | 808 / 79.3 (3, 1072 MiB) | 815 / 101.8 (3, 651 MiB) |
+| S | K2V2 | 822 / 78.2 (2, 1212 MiB) | 826 / 92.1 (2, 856 MiB) |
+| M | Q8/Q4 | GUARD KILL (249 MiB, r1) | skipped (off run killed) |
+| M | K4V2 | 780 / 79.5 (2, 644 MiB) | GUARD KILL (246 MiB, r1; not repeated) |
+| M | K2V2 | 843 / 82.4 (2, 790 MiB) | 787 / 103.8 (2, 379 MiB) |
+
+- Verdict: at 131K, MTP-off decode is the same for all caches (78-82 t/s); SealKV prefill is 4-9% slower than
+  Q8/Q4 on BCQ-S. Context gain: Q8/Q4 cannot run 131K + MTP on either pack; K4V2 can on BCQ-S, K2V2 can on
+  both packs (+27-30% decode over MTP off). On BCQ-M, K4V2 + MTP misses the 250 MiB guard by 4 MiB.
+- Each guard kill above is a single run of that configuration; none repeated (the skip rule held).
+- Pending (needs the box without the outside agent): 4 r3 rows and the BCQ-M ceiling probes.
