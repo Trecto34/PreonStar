@@ -164,3 +164,8 @@ python3 tests/sealkv/attn_parity.py DIR 3 1024    # attention output vs float64 
 
 The receipts, summaries and reports of the validation runs are in
 [logs/sealkv-20261218/](../logs/sealkv-20261218/).
+
+## References
+
+- SealKV paper: [arXiv:2612.02036](https://arxiv.org/abs/2612.02036).
+- SealKV reference code: [Dao-AILab/sealkv-kv-quant-inference](https://github.com/Dao-AILab/sealkv-kv-quant-inference).

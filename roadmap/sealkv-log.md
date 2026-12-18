@@ -150,3 +150,5 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - `docs/README.md` index row; `docs/configuration.md` KV section points to it.
 - `tests/sealkv/collect.sh`: copies run receipts/summaries/reports into `logs/sealkv-20261218/`
   (own .gitignore exceptions for *.log/*.json) and writes sha256 of the binary artifacts kept outside git.
+
+## 2026-12-18T08:47Z — docs: SealKV paper link at the bottom of README, docs index and docs/sealkv.md (HEAD 08ecfef)

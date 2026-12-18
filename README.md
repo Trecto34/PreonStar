@@ -523,3 +523,7 @@ and unverified claims are marked as such.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## References
+
+- **SealKV** KV cache compression: paper [arXiv:2612.02036](https://arxiv.org/abs/2612.02036), reference code [Dao-AILab/sealkv-kv-quant-inference](https://github.com/Dao-AILab/sealkv-kv-quant-inference). p36 implementation: [docs/sealkv.md](docs/sealkv.md).

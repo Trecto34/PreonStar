@@ -46,3 +46,7 @@ on and is documented as a **reference configuration**, not a requirement.
 
 See [backends.md](backends.md) for the capability list and
 [hardware/bc250.md](hardware/bc250.md) for the board-specific steps.
+
+## References
+
+- **SealKV** KV cache compression: paper [arXiv:2612.02036](https://arxiv.org/abs/2612.02036), reference code [Dao-AILab/sealkv-kv-quant-inference](https://github.com/Dao-AILab/sealkv-kv-quant-inference). p36 implementation: [docs/sealkv.md](sealkv.md).
