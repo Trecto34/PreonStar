@@ -560,9 +560,10 @@ reproduce. Unverified claims are marked as such.
 
 PreonStar is licensed under the [GNU AGPL v3.0](LICENSE) (`AGPL-3.0-only`) with
 one additional term (section 7(b)): a fork, modified version or product that
-contains PreonStar must show "Based on PreonStar by Trecto" with a link at the
-top of its README. [NOTICE](NOTICE) has the exact text and the MIT notice that
-still covers the code inherited from q36, ds4.c and ggml.
+contains PreonStar must show "Based on PreonStar by Trecto" (or "by Adan de
+Oliveira", or both names) with a link at the top of its README.
+[NOTICE](NOTICE) has the exact text and the MIT notice that still covers the
+code inherited from q36, ds4.c and ggml.
 
 Releases up to commit `393480d` were published under MIT and remain available
 under it. To use PreonStar under other terms, [open an

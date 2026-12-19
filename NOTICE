@@ -24,12 +24,15 @@ you must:
    the conveyed work (or of its main page or description, if it has no
    README), before any content other than its title, logo and badges:
 
-     Based on PreonStar by Trecto (Adan De Oliveira Ferreira):
+     Based on PreonStar by Trecto (Adan de Oliveira):
      https://github.com/Trecto34/PreonStar
 
+   The author may be named "Trecto", "Adan de Oliveira", or both, as above.
+
    If the conveyed work includes the BCQ loader or the BCQ quantizer, the same
-   line must also say: "BCQ quant format and quantizer by Trecto:
-   https://github.com/Trecto34/bcq-quant".
+   line must also say: "BCQ quant format and quantizer by Trecto (Adan de
+   Oliveira): https://github.com/Trecto34/bcq-quant", with the same choice of
+   name.
 
 
 THIRD-PARTY CODE UNDER THE MIT LICENSE
