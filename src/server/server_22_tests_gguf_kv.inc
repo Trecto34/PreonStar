@@ -281,6 +281,9 @@ static void test_system_boundary_tokens(void) {
     int nested[] = {START, SYS, NL, X, START, USER, END, NL, X};
     t.v = nested; t.len = 9;
     TEST_ASSERT(system_boundary_tokens(&t, START, SYS, END, NL) == 0);   /* malformed: new turn before end */
+    int two_sys[] = {START, SYS, NL, X, END, NL, START, SYS, NL, X, X, END, NL, START, USER, NL, X};
+    t.v = two_sys; t.len = 17;
+    TEST_ASSERT(system_boundary_tokens(&t, START, SYS, END, NL) == 13);  /* Qwen4: its own turn, then the request's */
 }
 
 static void test_kv_cache_store_len_uses_configured_boundary(void) {

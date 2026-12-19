@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Server: the system checkpoint works on Qwen4
+
+- `--kv-system-checkpoint` stored nothing on Qwen4, or only the first 1,024 tokens when the request
+  had tools. The Qwen4 template writes its own system turn ("Reasoning effort is set to ...", plus
+  the tools) before the request's system messages, and the boundary stopped at the end of that first
+  turn. It now runs to the end of the last leading system turn. fable BCQ-M, 18.4K-token system
+  prompt with tools, a new chat: 17,920 tokens cached instead of 16,384 (the cold-store boundary),
+  TTFT 2.7-2.9 s -> 1.2-1.4 s (`q8_0`/`q4_0`).
+
 ### Optional repetition guard for chat answers
 
 - Set `repetition_guard` to `true` in Chat Completions to stop an answer

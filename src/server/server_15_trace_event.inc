@@ -1675,14 +1675,21 @@ static void slot_remember_vision_tools(server *s, server_slot *slot,
  * Tools are rendered inside this turn, so it is the stable system+tools prefix.
  * Every delimiter is a special token, so the prefix tokenizes identically on
  * its own and inside any longer prompt. */
+/* End of the leading system turns, "<|im_end|>\n" included.  Qwen4 renders its own system turn
+ * ("Reasoning effort is set to ...", plus the tools) before the request's system messages, so the
+ * shared prefix runs to the end of the last consecutive system turn.  0 if a turn is malformed or
+ * nothing follows. */
 static int system_boundary_tokens(const p36_tokens *t, int im_start, int system_word,
                                   int im_end, int newline) {
-    if (!t || t->len < 6 || t->v[0] != im_start || t->v[1] != system_word) return 0;
-    for (int i = 2; i + 2 < t->len; i++) {
-        if (t->v[i] == im_end) return t->v[i + 1] == newline ? i + 2 : 0;
-        if (t->v[i] == im_start) return 0;
+    int i = 0;
+    if (!t) return 0;
+    while (i + 1 < t->len && t->v[i] == im_start && t->v[i + 1] == system_word) {
+        for (i += 2; i < t->len && t->v[i] != im_end; i++)
+            if (t->v[i] == im_start) return 0;
+        if (i + 1 >= t->len || t->v[i + 1] != newline) return 0;
+        i += 2;
     }
-    return 0;
+    return i < t->len ? i : 0;
 }
 
 static int inkling2_system_boundary_tokens(const p36_tokens *t, int sys_start, int msg_end) {
