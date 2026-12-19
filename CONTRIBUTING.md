@@ -55,8 +55,9 @@ tradeoff is called out explicitly.
   endpoints, or adds a new model architecture.
 - **Found a security problem?** Do not open a public issue. Report it privately
   as described in [`SECURITY.md`](SECURITY.md).
-- **Contributing code?** You agree it ships under the project's MIT license
-  ([`LICENSE`](LICENSE)). See [Licensing](#licensing) for the details.
+- **Contributing code?** You agree it ships under the project's AGPL-3.0
+  license ([`LICENSE`](LICENSE), [`NOTICE`](NOTICE)). See
+  [Licensing](#licensing) for the details.
 
 ---
 
@@ -578,9 +579,14 @@ inference graph dump. It is expected to be portable only across compatible
 
 ## Licensing
 
-PreonStar is released under the MIT license (see [`LICENSE`](LICENSE)). By
-submitting a pull request you agree that your contribution is licensed under
-the same terms and that you have the right to submit it.
+PreonStar is released under the GNU AGPL v3.0 only, with the attribution term
+in [`NOTICE`](NOTICE) (see [`LICENSE`](LICENSE)). By submitting a pull request
+you agree that:
+
+- your contribution is licensed under the same terms,
+- you have the right to submit it, and
+- the maintainer (Trecto) may also license it under other terms, for example
+  when granting a project permission to use PreonStar outside the AGPL.
 
 If your change includes code or data from another project, keep its copyright
 notice and license, and mention it in the pull request.

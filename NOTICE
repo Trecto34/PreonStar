@@ -1,0 +1,65 @@
+PreonStar
+Copyright (C) 2026 Adan De Oliveira Ferreira (Trecto) and PreonStar contributors
+
+PreonStar is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License, version 3 only, as published by
+the Free Software Foundation (see LICENSE), with the additional terms below.
+
+Releases up to and including commit 393480d were published under the MIT
+license and remain available under it.
+
+To use PreonStar under other terms, contact Trecto:
+https://github.com/Trecto34/PreonStar/issues
+
+
+ADDITIONAL TERMS (GNU AGPL v3, section 7(b))
+
+If you convey this work or a work based on it, in source or object form (for
+example a fork, a modified version, or a product or package that contains it),
+you must:
+
+1. Keep this NOTICE file and all copyright notices in the source files.
+
+2. Show the following attribution prominently at the top of the main README of
+   the conveyed work (or of its main page or description, if it has no
+   README), before any content other than its title, logo and badges:
+
+     Based on PreonStar by Trecto (Adan De Oliveira Ferreira):
+     https://github.com/Trecto34/PreonStar
+
+   If the conveyed work includes the BCQ loader or the BCQ quantizer, the same
+   line must also say: "BCQ quant format and quantizer by Trecto:
+   https://github.com/Trecto34/bcq-quant".
+
+
+THIRD-PARTY CODE UNDER THE MIT LICENSE
+
+PreonStar is a fork of q36 (QuarkStar, https://github.com/Ninnix/q36), which
+builds on ds4.c and ggml. The code inherited from those projects remains
+available under the MIT license, whose notice follows:
+
+Copyright (c) 2026 Nicolo' D'Evangelista
+Copyright (c) 2026 The ds4.c authors
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Other bundled components (linenoise, rax, iris image decoders, Vulkan headers,
+evaluation data) keep the licenses stated in their own files and in
+EVAL_DATA.md.

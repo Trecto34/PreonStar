@@ -4,7 +4,7 @@
 
 # PreonStar
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 ![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey.svg)
 ![GPU: AMD BC-250 / Vulkan](https://img.shields.io/badge/GPU-BC--250%20Vulkan-red.svg)
 ![Language: C99](https://img.shields.io/badge/language-C99-555.svg)
@@ -558,7 +558,15 @@ reproduce. Unverified claims are marked as such.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+PreonStar is licensed under the [GNU AGPL v3.0](LICENSE) (`AGPL-3.0-only`) with
+one additional term (section 7(b)): a fork, modified version or product that
+contains PreonStar must show "Based on PreonStar by Trecto" with a link at the
+top of its README. [NOTICE](NOTICE) has the exact text and the MIT notice that
+still covers the code inherited from q36, ds4.c and ggml.
+
+Releases up to commit `393480d` were published under MIT and remain available
+under it. To use PreonStar under other terms, [open an
+issue](https://github.com/Trecto34/PreonStar/issues) to contact Trecto.
 
 ## References
 
