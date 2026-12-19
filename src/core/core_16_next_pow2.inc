@@ -234,6 +234,31 @@ static uint64_t qwen_consume_letters(const char *s, uint64_t len, uint64_t pos) 
     return pos;
 }
 
+/*
+ * The code from here through qwen_next_piece() (unicode_in, qwen_class_at, qwen_next_piece) and its
+ * use in bpe_tokenize_text() is ported from HOT ROD by OVERLKD Studio
+ * (https://github.com/ronnyplayplace-bot/overlkd-hot-rod, commit 01e4884) under the MIT license:
+ *
+ * Copyright (c) 2026 OVERLKD Studio
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
 #include "core_unicode_classes.inc"
 
 static bool unicode_in(const uint32_t (*r)[2], size_t n, uint32_t cp) {
@@ -276,7 +301,7 @@ static int qwen_class_at(const char *s, uint64_t len, uint64_t pos, uint64_t *ne
     return UNICODE_IN(k_unicode_n, cp) ? QC_NUMBER : QC_OTHER;
 }
 
-/* Qwen pre-tokenizer, ported from HOT ROD by OVERLKD Studio (commit 01e4884, MIT, see NOTICE).  Used for the
+/* Qwen pre-tokenizer, ported from HOT ROD by OVERLKD Studio (commit 01e4884, MIT, notice above).  Used for the
  * Qwen3.5-family tokenizers (GGUF tokenizer.ggml.pre "qwen35" and BCQ Qwen4); Inkling-2 keeps the older splitter.
  * Exactly as in tokenizer.json:
  *   (?i:'s|'t|'re|'ve|'m|'ll|'d) | [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+ | \p{N} | ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*

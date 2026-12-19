@@ -65,30 +65,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The Qwen pre-tokenizer in src/core/core_16_next_pow2.inc (qwen_class_at,
-qwen_next_piece) and src/core/core_unicode_classes.inc is ported from HOT ROD by
-OVERLKD Studio (https://github.com/ronnyplayplace-bot/overlkd-hot-rod, commit
-01e4884) under the MIT license:
-
-Copyright (c) 2026 OVERLKD Studio
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+The Qwen pre-tokenizer is ported from HOT ROD by OVERLKD Studio under the MIT
+license; its notice is in the headers of src/core/core_unicode_classes.inc and
+of the ported block in src/core/core_16_next_pow2.inc.
 
 Other bundled components (linenoise, rax, iris image decoders, Vulkan headers,
 evaluation data) keep the licenses stated in their own files and in

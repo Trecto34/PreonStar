@@ -10,8 +10,8 @@
   `ĉ` + `return`), and treated every non-ASCII character as a letter. The model then saw tokens it
   never saw in training, mostly in code. Ported from
   [HOT ROD](https://github.com/ronnyplayplace-bot/overlkd-hot-rod) by
-  [OVERLKD Studio](https://store.steampowered.com/publisher/overlkd) (commit `01e4884`, MIT; see
-  [NOTICE](NOTICE)). Inkling-2 keeps its splitter: HOT ROD enabled the new one for every BCQ pack,
+  [OVERLKD Studio](https://store.steampowered.com/publisher/overlkd) (commit `01e4884`, MIT; the notice is in the
+  headers of the ported files). Inkling-2 keeps its splitter: HOT ROD enabled the new one for every BCQ pack,
   this port only for Qwen.
 - Check: `tests/check_qwen_pretokenizer.py` compares `p36 --dump-tokens` with the Hugging Face
   tokenizer on 347 texts (source files, known cases, random text from all Unicode planes). New: 0

@@ -1,7 +1,29 @@
-/* Ported from HOT ROD by OVERLKD Studio (https://github.com/ronnyplayplace-bot/overlkd-hot-rod, commit 01e4884),
- * MIT license, Copyright (c) 2026 OVERLKD Studio. See NOTICE.
+/*
+ * Ported from HOT ROD by OVERLKD Studio (https://github.com/ronnyplayplace-bot/overlkd-hot-rod,
+ * commit 01e4884) under the MIT license:
  *
-   Non-ASCII code points of the classes used by the Qwen pre-tokenizer regex, derived from the behaviour of the
+ * Copyright (c) 2026 OVERLKD Studio
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+/* Non-ASCII code points of the classes used by the Qwen pre-tokenizer regex, derived from the behaviour of the
  * Hugging Face tokenizers library: LM = letters and marks, N = numbers. */
 static const uint32_t k_unicode_lm[][2] = {
     {0xaa,0xaa},{0xb5,0xb5},{0xba,0xba},{0xc0,0xd6},{0xd8,0xf6},{0xf8,0x2c1},{0x2c6,0x2d1},{0x2e0,0x2e4},
