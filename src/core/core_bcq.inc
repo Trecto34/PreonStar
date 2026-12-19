@@ -643,6 +643,7 @@ static bool p36_bcq_vocab_load(p36_vocab *vocab, const char *dir, int eos_id_hin
         vocab->eos_id          = eos_id_hint >= 0 ? eos_id_hint
                                : (vocab->im_end_id >= 0 ? vocab->im_end_id : 200006);
     } else {
+        vocab->qwen_split      = true;   /* Qwen4 tokenizer.json: exact Qwen regex */
         vocab->im_start_id     = vocab_lookup_opt(vocab, "<|im_start|>");
         vocab->im_end_id       = vocab_lookup_opt(vocab, "<|im_end|>");
         vocab->think_start_id  = vocab_lookup_opt(vocab, "<think>");

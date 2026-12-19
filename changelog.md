@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Exact Qwen pre-tokenizer (ported from HOT ROD by OVERLKD Studio)
+
+- Text tokenization on the Qwen3.5-family tokenizers (GGUF `tokenizer.ggml.pre = qwen35`, BCQ Qwen4)
+  now follows the `tokenizer.json` regex exactly. The old hand-written splitter cut `/**` after a
+  closing brace and newline into `/` + `**`, split a tab from the word after it (`\treturn` became
+  `ĉ` + `return`), and treated every non-ASCII character as a letter. The model then saw tokens it
+  never saw in training, mostly in code. Ported from
+  [HOT ROD](https://github.com/ronnyplayplace-bot/overlkd-hot-rod) by
+  [OVERLKD Studio](https://store.steampowered.com/publisher/overlkd) (commit `01e4884`, MIT; see
+  [NOTICE](NOTICE)). Inkling-2 keeps its splitter: HOT ROD enabled the new one for every BCQ pack,
+  this port only for Qwen.
+- Check: `tests/check_qwen_pretokenizer.py` compares `p36 --dump-tokens` with the Hugging Face
+  tokenizer on 347 texts (source files, known cases, random text from all Unicode planes). New: 0
+  differences in 788K tokens on BCQ-S and on Qwen3.6-35B-A3B GGUF. Old: 157 of 340 files differed.
+  Inkling-2-Mini GGUF and BCQ: token IDs identical to the old build on all 340 files.
+- Greedy answers can change for prompts that contain these patterns.
+
+### License: AGPL-3.0-only
+
+- New releases are under the GNU AGPL v3.0 only, with one additional term: a fork, modified version
+  or product that contains PreonStar must show visible credit to Trecto (Adan de Oliveira) with a
+  link. See [NOTICE](NOTICE). Releases up to `393480d` stay available under MIT.
+
 ### Server: the system checkpoint works on Qwen4
 
 - `--kv-system-checkpoint` stored nothing on Qwen4, or only the first 1,024 tokens when the request
