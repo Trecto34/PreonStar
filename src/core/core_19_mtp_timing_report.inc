@@ -1932,6 +1932,14 @@ uint64_t p36_session_payload_bytes(p36_session *s) {
     }
     for (uint32_t il = 0; il < P36_N_LAYER; il++) {
         if (p36_layer_is_full_attention(il)) {
+#ifndef P36_NO_GPU
+            if (p36_kv_is_sealkv(s->engine->cache_type_k)) {
+                const p36_vulkan_full_attn_cache *c = &((p36_vulkan_runtime *)s->runtime)->full[il];
+                bytes += 2u * sizeof(uint32_t) + p36_sealkv_bytes(c->type_k, c->ring, rows) +
+                         p36_sealkv_bytes(c->type_v, c->ring, rows);
+                continue;
+            }
+#endif
             bytes += sizeof(uint32_t) +
                      p36_full_k_bytes(rows, s->engine->cache_type_k) +
                      p36_full_v_bytes(rows, s->engine->cache_type_v);
@@ -1995,10 +2003,6 @@ int p36_session_stage_payload(p36_session *s, p36_session_payload_file *out,
         return 1;
     }
     memset(out, 0, sizeof(*out));
-    if (s && s->engine && p36_kv_is_sealkv(s->engine->cache_type_k)) {
-        p36_payload_set_err(err, errlen, "SealKV KV caches have no disk checkpoint format");
-        return 1;
-    }
     if (p36_session_is_qwen4_stage(s)) {
         p36_payload_set_err(err, errlen, "a Qwen4 stage session has no full-model payload");
         return 1;
@@ -2069,10 +2073,6 @@ int p36_session_save_payload(p36_session *s, FILE *fp, char *err, size_t errlen)
         return 1;
     }
     if (s->engine && s->engine->qpool) return q4pool_payload_save(s, fp, err, errlen) == 0 ? 0 : 1;   /* pool payload */
-    if (s->engine && p36_kv_is_sealkv(s->engine->cache_type_k)) {
-        p36_payload_set_err(err, errlen, "SealKV KV caches have no disk checkpoint format");
-        return 1;
-    }
     if (p36_session_is_qwen4_stage(s)) {
         p36_payload_set_err(err, errlen, "a Qwen4 stage session has no full-model payload");
         return 1;
@@ -2092,9 +2092,10 @@ int p36_session_save_payload(p36_session *s, FILE *fp, char *err, size_t errlen)
     bool typed = s->engine &&
         (s->engine->cache_type_k != P36_KV_CACHE_F16 ||
          s->engine->cache_type_v != P36_KV_CACHE_F16);
+    const bool sealkv = s->engine && p36_kv_is_sealkv(s->engine->cache_type_k);
     uint32_t h[P36_PAYLOAD_U32_FIELDS_TYPED_KV] = {
         P36_PAYLOAD_MAGIC,
-        typed ? P36_PAYLOAD_VERSION_TYPED_KV : P36_PAYLOAD_VERSION,
+        sealkv ? P36_PAYLOAD_VERSION_SEALKV : typed ? P36_PAYLOAD_VERSION_TYPED_KV : P36_PAYLOAD_VERSION,
         (uint32_t)s->ctx_size,
         s->engine && s->engine->backend == P36_BACKEND_CPU ?
             ((p36_cpu_runtime *)s->runtime)->prefill_cap :
@@ -2196,6 +2197,18 @@ int p36_session_save_payload(p36_session *s, FILE *fp, char *err, size_t errlen)
                 p36_payload_set_err(err, errlen, "Vulkan KV cache is shorter than checkpoint");
                 return 1;
             }
+            if (sealkv) {
+                /* The tensor prefix as it is: header, sink rows, the whole ring (the unsealed window
+                 * [bound(rows), rows) is in it), and the sealed blocks with their mean records.  Blocks
+                 * past bound(rows) and ring slots outside the window are dead bytes the attention never
+                 * reads; copying them keeps the restored tensor byte-identical. */
+                if (p36_payload_write_u32(fp, rows, err, errlen) != 0 ||
+                    p36_payload_write_u32(fp, c->ring, err, errlen) != 0 ||
+                    p36_payload_write_tensor(fp, c->k, p36_sealkv_bytes(c->type_k, c->ring, rows), err, errlen) != 0 ||
+                    p36_payload_write_tensor(fp, c->v, p36_sealkv_bytes(c->type_v, c->ring, rows), err, errlen) != 0)
+                    return 1;
+                continue;
+            }
             if (p36_payload_write_u32(fp, rows, err, errlen) != 0 ||
                 p36_payload_write_tensor(fp, c->k, p36_full_k_bytes(rows, c->type_k), err, errlen) != 0 ||
                 p36_payload_write_tensor(fp, c->v, p36_full_v_bytes(rows, c->type_v), err, errlen) != 0)
@@ -2261,12 +2274,14 @@ static int p36_session_load_payload_impl(p36_session *s, FILE *fp, uint64_t payl
         s->checkpoint_valid = true;
         return 0;
     }
-    if (version != P36_PAYLOAD_VERSION && version != P36_PAYLOAD_VERSION_TYPED_KV) {
+    if (version != P36_PAYLOAD_VERSION && version != P36_PAYLOAD_VERSION_TYPED_KV &&
+        version != P36_PAYLOAD_VERSION_SEALKV) {
         if (err && errlen) snprintf(err, errlen, "unsupported session payload version");
         return 1;
     }
+    const bool sealkv = version == P36_PAYLOAD_VERSION_SEALKV;
 
-    uint32_t nfields = version == P36_PAYLOAD_VERSION_TYPED_KV ?
+    uint32_t nfields = version != P36_PAYLOAD_VERSION ?
         P36_PAYLOAD_U32_FIELDS_TYPED_KV : P36_PAYLOAD_U32_FIELDS;
     uint32_t h[P36_PAYLOAD_U32_FIELDS_TYPED_KV] = {0};
     h[0] = magic;
@@ -2290,11 +2305,15 @@ static int p36_session_load_payload_impl(p36_session *s, FILE *fp, uint64_t payl
         p36_payload_set_err(err, errlen, "KV checkpoint was written for a different p36 layout");
         return 1;
     }
-    p36_kv_cache_type payload_type_k = version == P36_PAYLOAD_VERSION_TYPED_KV ?
+    p36_kv_cache_type payload_type_k = version != P36_PAYLOAD_VERSION ?
         (p36_kv_cache_type)h[14] : P36_KV_CACHE_F16;
-    p36_kv_cache_type payload_type_v = version == P36_PAYLOAD_VERSION_TYPED_KV ?
+    p36_kv_cache_type payload_type_v = version != P36_PAYLOAD_VERSION ?
         (p36_kv_cache_type)h[15] : P36_KV_CACHE_F16;
-    if (payload_type_k > P36_KV_CACHE_Q4_0 || payload_type_v > P36_KV_CACHE_Q4_0 ||
+    /* SealKV types come only with the SealKV version, the others only without it */
+    const bool types_ok = sealkv ?
+        p36_kv_is_sealkv(payload_type_k) && p36_kv_is_sealkv(payload_type_v) :
+        payload_type_k <= P36_KV_CACHE_Q4_0 && payload_type_v <= P36_KV_CACHE_Q4_0;
+    if (!types_ok ||
         !s->engine ||
         s->engine->cache_type_k != payload_type_k ||
         s->engine->cache_type_v != payload_type_v)
@@ -2302,6 +2321,14 @@ static int p36_session_load_payload_impl(p36_session *s, FILE *fp, uint64_t payl
         p36_payload_set_err(err, errlen, "KV checkpoint was written with a different cache type");
         return 1;
     }
+#ifndef P36_NO_GPU
+    /* SealKV: the ring size comes from the prefill chunk size (h[3]); the ring rows load as they are */
+    if (sealkv && (s->engine->backend == P36_BACKEND_CPU || !s->runtime ||
+                   p36_sealkv_ring(h[3]) != p36_sealkv_ring(((p36_vulkan_runtime *)s->runtime)->prefill_cap))) {
+        p36_payload_set_err(err, errlen, "KV checkpoint SealKV ring differs (another prefill chunk size)");
+        return 1;
+    }
+#endif
 
     /* From here the live state is overwritten: drop vision spans, rope_delta and
      * any pending MTP draft along with the checkpoint, not just the tokens. */
@@ -2390,6 +2417,18 @@ static int p36_session_load_payload_impl(p36_session *s, FILE *fp, uint64_t payl
                     if (rows != n_tokens || rows > c->cap) {
                         p36_payload_set_err(err, errlen, "KV checkpoint full-attention length mismatch");
                         return 1;
+                    }
+                    if (sealkv) {
+                        uint32_t ring = 0;
+                        if (p36_payload_read_u32(fp, &ring, &remaining, err, errlen) != 0) return 1;
+                        if (ring != c->ring) {
+                            p36_payload_set_err(err, errlen, "KV checkpoint SealKV ring differs");
+                            return 1;
+                        }
+                        if (p36_payload_read_tensor(c->k, fp, p36_sealkv_bytes(c->type_k, ring, rows), &remaining, err, errlen) != 0 ||
+                            p36_payload_read_tensor(c->v, fp, p36_sealkv_bytes(c->type_v, ring, rows), &remaining, err, errlen) != 0)
+                            return 1;
+                        continue;
                     }
                     if (p36_payload_read_tensor(c->k, fp, p36_full_k_bytes(rows, c->type_k), &remaining, err, errlen) != 0 ||
                         p36_payload_read_tensor(c->v, fp, p36_full_v_bytes(rows, c->type_v), &remaining, err, errlen) != 0)

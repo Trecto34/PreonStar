@@ -5,7 +5,8 @@ Each "session" is a fresh conversation (different user message) that shares a ~1
 with tools.  Prints cached tokens, server prefill_ms, TTFT, decode tok/s and the checkpoint metrics.
 Usage: tests/bench_system_checkpoint.py URL [--variants] [--dump-text] [--rules=N]   (40 rules ~ 1600 tokens, like the agent)
   --variants   also run: different system prompt, changed tool schema (both must miss)
-  --dump-text  print each reply (for cross-server equivalence checks)"""
+  --dump-text  print each reply (for cross-server equivalence checks)
+  --no-tools   send no tools (the system prompt alone is the shared prefix)"""
 import json
 import sys
 import time
@@ -16,6 +17,7 @@ TOK = int(next((a.split("=")[1] for a in sys.argv if a.startswith("--tokens=")),
 RULES = int(next((a.split("=")[1] for a in sys.argv if a.startswith("--rules=")), 40))
 VARIANTS = "--variants" in sys.argv
 DUMP = "--dump-text" in sys.argv
+NO_TOOLS = "--no-tools" in sys.argv
 
 
 def tools(extra=""):
@@ -35,8 +37,10 @@ def system(word="carefully"):
 
 def session(user, sys_word="carefully", tool_extra=""):
     body = {"messages": [{"role": "system", "content": system(sys_word)}, {"role": "user", "content": user}],
-            "tools": tools(tool_extra), "max_tokens": TOK, "temperature": 0, "stream": True,
+            "max_tokens": TOK, "temperature": 0, "stream": True,
             "stream_options": {"include_usage": True}, "chat_template_kwargs": {"enable_thinking": False}}
+    if not NO_TOOLS:
+        body["tools"] = tools(tool_extra)
     req = urllib.request.Request(URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
     t0 = time.time(); first = None; usage = None; text = ""
     for line in urllib.request.urlopen(req, timeout=600):

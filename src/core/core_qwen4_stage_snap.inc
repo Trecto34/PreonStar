@@ -7,6 +7,7 @@
  *   last_h_raw, the MTP QSA tail, the logits.  SAVE also writes full-attention KV rows, the QSA pooled keys and
  *   the MTP KV.  SNAPSHOT does not copy KV or pooled keys: rows >= pos are rewritten by the next forward and the
  *   pool kernel recomputes every block from pos0 using the raw-key tail (the same reason the spec snapshot skips them).
+ *   SealKV is the exception: its FP16 window lives in a ring, so SNAPSHOT copies the window rows (q4w_seal_pieces).
  * Record format: p36_q4snap_fmt.h (unit test tests/test_q4snap_fmt.c).
  *
  * Card #280 (rebase/mtp_slot/DESIGN.md): the last stage's MTP KV watermark (s->q4_mtp_end, set by its owner, the
@@ -94,33 +95,63 @@ static bool q4w_logits_current(p36_session *s, p36_vulkan_runtime *rt) {
 
 /* ---- SNAPSHOT / ROLLBACK (GPU slots) ---- */
 
-typedef struct { p36_gpu_tensor *t; uint64_t n; } q4w_piece;
-enum { Q4W_MAX_PIECES = 2 * P36_MAX_LAYER + 8 };
+/* A piece is n bytes at offset o of tensor t. */
+typedef struct { p36_gpu_tensor *t; uint64_t o, n; } q4w_piece;
+enum { Q4W_MAX_PIECES = 6 * P36_MAX_LAYER + 8 };
 
-/* The snapshot pieces of [lo, hi) in slot order.  Returns the count, or -1 if a state tensor is missing. */
-static int q4w_snap_pieces(const p36_vulkan_runtime *rt, uint32_t lo, uint32_t hi, bool with_logits, q4w_piece *p) {
+/* SealKV: the FP16 window rows [bound(pos), pos) of K and V (at most WINDOW + 15 rows, 1 KiB each).
+ * They sit in a ring (slot sink + (p - sink) % ring, vulkan/sealkv_store.comp) that later positions
+ * overwrite, so a rollback must put them back.  Nothing else of the cache needs a copy:
+ *  - sink rows (p < 128) and sealed blocks below bound(pos) are written only by forwards that start
+ *    below pos (sealing is [bound(pos0), bound(end)), a function of positions only);
+ *  - blocks sealed after the mark (bound(pos) and up, some of them covering positions below pos) are
+ *    never read after the rollback: the attention reads sealed rows below bound(pos0) only, and the
+ *    next forward reseals each block from the restored rows, which writes the same bytes. */
+static int q4w_seal_pieces(const p36_vulkan_full_attn_cache *c, uint32_t pos, q4w_piece *p, int n) {
+    const uint32_t b = p36_sealkv_bound(pos);
+    if (pos <= b) return n;
+    const uint32_t s0 = (b - P36_SEALKV_SINK) % c->ring, cnt = pos - b;
+    const uint32_t n0 = cnt < c->ring - s0 ? cnt : c->ring - s0;   /* rows before the ring wraps */
+    const uint64_t row = 256u * 4u, base = 4ull * P36_SEALKV_HDR_WORDS + (uint64_t)P36_SEALKV_SINK * row;
+    p36_gpu_tensor *t[2] = { c->k, c->v };
+    for (int r = 0; r < 2; r++) {
+        p[n++] = (q4w_piece){ t[r], base + (uint64_t)s0 * row, (uint64_t)n0 * row };
+        if (cnt > n0) p[n++] = (q4w_piece){ t[r], base, (uint64_t)(cnt - n0) * row };
+    }
+    return n;
+}
+
+/* The snapshot pieces of [lo, hi) at pos in slot order.  Returns the count, or -1 if a state tensor is missing. */
+static int q4w_snap_pieces(const p36_vulkan_runtime *rt, uint32_t lo, uint32_t hi, bool with_logits, uint32_t pos,
+                           q4w_piece *p) {
     int n = 0;
+#define Q4W_PIECE(tt, nn) (p[n++] = (q4w_piece){ (tt), 0u, (nn) })
     for (uint32_t il = lo; il < hi; il++) {
         if (p36_layer_is_full_attention(il)) {
-            if (rt->qsa_kraw_tail[il]) { p[n].t = rt->qsa_kraw_tail[il]; p[n++].n = 4u * 128u * sizeof(float); }
+            if (rt->qsa_kraw_tail[il]) Q4W_PIECE(rt->qsa_kraw_tail[il], 4u * 128u * sizeof(float));
+            const p36_vulkan_full_attn_cache *c = &rt->full[il];
+            if (p36_kv_is_sealkv(c->type_k)) {
+                if (!c->k || !c->v || !c->ring) return -1;
+                n = q4w_seal_pieces(c, pos, p, n);
+            }
             continue;
         }
         const p36_vulkan_recurrent_cache *c = &rt->recurrent[il];
         if (!c->conv || !c->state) return -1;
-        p[n].t = c->conv;  p[n++].n = p36_gpu_tensor_bytes(c->conv);
-        p[n].t = c->state; p[n++].n = p36_gpu_tensor_bytes(c->state);
+        Q4W_PIECE(c->conv, p36_gpu_tensor_bytes(c->conv));
+        Q4W_PIECE(c->state, p36_gpu_tensor_bytes(c->state));
     }
-    if (p36_qwen4_range_has(lo, hi, P36_Q4_PLE_LAYER) && rt->q4_ple_state) {
-        p[n].t = rt->q4_ple_state; p[n++].n = 9ull * P36_Q4_HC * P36_N_EMBD * sizeof(float);
-    }
+    if (p36_qwen4_range_has(lo, hi, P36_Q4_PLE_LAYER) && rt->q4_ple_state)
+        Q4W_PIECE(rt->q4_ple_state, 9ull * P36_Q4_HC * P36_N_EMBD * sizeof(float));
     if (hi == P36_N_LAYER) {
         if (!rt->q4_last_h || !rt->last_h) return -1;
-        p[n].t = rt->q4_last_h; p[n++].n = (uint64_t)P36_Q4_HC * P36_N_EMBD * sizeof(float);
-        p[n].t = rt->last_h;    p[n++].n = (uint64_t)P36_N_EMBD * sizeof(float);
-        if (rt->last_h_raw) { p[n].t = rt->last_h_raw; p[n++].n = (uint64_t)P36_N_EMBD * sizeof(float); }
-        if (rt->qsa_kraw_tail[P36_N_LAYER]) { p[n].t = rt->qsa_kraw_tail[P36_N_LAYER]; p[n++].n = 4u * 128u * sizeof(float); }
-        if (with_logits) { p[n].t = rt->logits; p[n++].n = (uint64_t)P36_N_VOCAB * sizeof(float); }
+        Q4W_PIECE(rt->q4_last_h, (uint64_t)P36_Q4_HC * P36_N_EMBD * sizeof(float));
+        Q4W_PIECE(rt->last_h, (uint64_t)P36_N_EMBD * sizeof(float));
+        if (rt->last_h_raw) Q4W_PIECE(rt->last_h_raw, (uint64_t)P36_N_EMBD * sizeof(float));
+        if (rt->qsa_kraw_tail[P36_N_LAYER]) Q4W_PIECE(rt->qsa_kraw_tail[P36_N_LAYER], 4u * 128u * sizeof(float));
+        if (with_logits) Q4W_PIECE(rt->logits, (uint64_t)P36_N_VOCAB * sizeof(float));
     }
+#undef Q4W_PIECE
     return n;
 }
 
@@ -136,7 +167,8 @@ uint64_t p36_qwen4_stage_snapshot_bytes(p36_session *s, uint32_t il_start, uint3
     p36_vulkan_runtime *rt = NULL;
     q4w_piece p[Q4W_MAX_PIECES];
     if (!s || !s->engine || q4s_check(s->engine, s, il_start, il_end, &rt, NULL, 0) != 0) return 0;
-    int n = q4w_snap_pieces(rt, il_start, il_end, il_end == P36_N_LAYER && rt->logits, p);
+    int n = q4w_snap_pieces(rt, il_start, il_end, il_end == P36_N_LAYER && rt->logits,
+                            s->checkpoint_valid ? (uint32_t)s->checkpoint.len : 0u, p);
     return n < 0 ? 0 : q4w_pieces_bytes(p, n);
 }
 
@@ -153,7 +185,7 @@ static int q4w_snapshot(p36_engine *e, p36_session *s, uint32_t il_start, uint32
     if (q4w_verify_pending(s)) Q4W_FAIL(-EBUSY, "qwen4 stage_snapshot: an MTP verify is pending, commit it first");
     const bool last = il_end == P36_N_LAYER;
     const bool with_logits = last && q4w_logits_current(s, rt);
-    const int n = q4w_snap_pieces(rt, il_start, il_end, with_logits, p);
+    const int n = q4w_snap_pieces(rt, il_start, il_end, with_logits, pos, p);
     if (n < 0) Q4W_FAIL(-ENOTSUP, "qwen4 stage_snapshot: state of layers [%u,%u) is not allocated", il_start, il_end);
     const uint64_t total = q4w_pieces_bytes(p, n);
     p36_q4_snap_slot *sl = &rt->q4_snap[snap_id];
@@ -173,7 +205,7 @@ static int q4w_snapshot(p36_engine *e, p36_session *s, uint32_t il_start, uint32
     if (timed) { clock_gettime(CLOCK_MONOTONIC, &ta); (void)p36_gpu_synchronize(); clock_gettime(CLOCK_MONOTONIC, &tb); }
     uint64_t off = 0;
     for (int i = 0; i < n; i++) {
-        if (!p36_gpu_tensor_copy(sl->buf, off, p[i].t, 0, p[i].n)) Q4W_FAIL(-EIO, "qwen4 stage_snapshot: copy failed");
+        if (!p36_gpu_tensor_copy(sl->buf, off, p[i].t, p[i].o, p[i].n)) Q4W_FAIL(-EIO, "qwen4 stage_snapshot: copy failed");
         off += q4w_align(p[i].n);
     }
     if (timed) {
@@ -238,11 +270,11 @@ static int q4w_rollback(p36_engine *e, p36_session *s, uint32_t il_start, uint32
     if (sl->pos != pos) Q4W_FAIL(-ESTALE, "qwen4 stage_rollback: slot %u is at %u, not %u", snap_id, sl->pos, pos);
     if (!s->checkpoint_valid || (uint32_t)s->checkpoint.len < pos || q4w_tok_hash(s, pos) != sl->tok_hash)
         Q4W_FAIL(-ESTALE, "qwen4 stage_rollback: the session no longer holds the tokens of slot %u", snap_id);
-    const int n = q4w_snap_pieces(rt, il_start, il_end, sl->logits_valid, p);
+    const int n = q4w_snap_pieces(rt, il_start, il_end, sl->logits_valid, pos, p);
     if (n < 0 || q4w_pieces_bytes(p, n) > sl->bytes) Q4W_FAIL(-EIO, "qwen4 stage_rollback: slot layout does not match");
     uint64_t off = 0;
     for (int i = 0; i < n; i++) {
-        if (!p36_gpu_tensor_copy(p[i].t, 0, sl->buf, off, p[i].n)) {
+        if (!p36_gpu_tensor_copy(p[i].t, p[i].o, sl->buf, off, p[i].n)) {
             p36_session_invalidate(s);
             Q4W_FAIL(-EIO, "qwen4 stage_rollback: copy failed, session invalidated");
         }
@@ -280,12 +312,6 @@ static bool q4w_whole_range(p36_session *s, uint32_t *lo, uint32_t *hi) {
 int p36_session_mark(p36_session *s, char *err, size_t errlen) {
     uint32_t lo = 0, hi = 0;
     if (err && errlen) err[0] = '\0';
-    /* SealKV: a mark does not snapshot the ring rows, and a rollback longer than the ring would
-     * read rows a later position overwrote.  No marks: the caller rebuilds instead. */
-    if (s && s->engine && p36_kv_is_sealkv(s->engine->cache_type_k)) {
-        if (err && errlen) snprintf(err, errlen, "session mark: not with a SealKV KV cache");
-        return -ENOTSUP;
-    }
     if (!s || !s->engine || s->engine->variant != P36_VARIANT_QWEN4EXP || !q4w_whole_range(s, &lo, &hi)) {
         if (err && errlen) snprintf(err, errlen, "session mark: needs a whole local Qwen4 engine");
         return -ENOTSUP;

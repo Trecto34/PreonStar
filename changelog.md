@@ -11,6 +11,23 @@
   prompt with tools, a new chat: 17,920 tokens cached instead of 16,384 (the cold-store boundary),
   TTFT 2.7-2.9 s -> 1.2-1.4 s (`q8_0`/`q4_0`).
 
+### SealKV keeps the prompt cache
+
+- Disk KV checkpoints (`--kv-disk-dir`, `--kv-system-checkpoint`) and session marks work with
+  `-ctk sealkv4/sealkv2 -ctv sealkv2`. Before, SealKV refused both, so every new chat prefilled the
+  whole prompt. fable BCQ-M, 64K, MTP and vision, a new chat that shares the system prompt:
+  18.4K tokens 18.8 s -> 1.1-1.2 s TTFT (17,920 cached; `q8_0`/`q4_0`: 1.2-1.4 s), 59.8K tokens
+  68.1 s -> 1.5-2.7 s (59,392 cached), also after a restart with the files read from disk.
+- Payload format version 4 for SealKV (the SealKV tensors as they are: header, sink, window ring,
+  sealed blocks). The `q8_0`/`q4_0` payload is unchanged. Each cache refuses the other's payload. The
+  server keys SealKV files by the cache types and `--prefill-chunk`.
+- A session mark also copies the SealKV window rows: 5.2 MiB more per mark slot (10.4 MiB for 2).
+- Checks: `tests/test_session_mark` (rollback after sealing passed the mark: logits bitwise equal to an
+  uninterrupted session; without the window copy they differ by up to 5.0), `tests/test_payload_roundtrip`
+  with `P36_TEST_CTK/CTV` (bitwise, MTP off and on), `tests/sealkv/reuse_gate.sh`. SealKV off and on:
+  greedy logprobs byte-identical to e752557 (Axion GGUF, fable BCQ-M). Evidence:
+  [logs/sealkv-ckpt/](logs/sealkv-ckpt/). See [docs/sealkv.md](docs/sealkv.md#prompt-cache).
+
 ### Optional repetition guard for chat answers
 
 - Set `repetition_guard` to `true` in Chat Completions to stop an answer

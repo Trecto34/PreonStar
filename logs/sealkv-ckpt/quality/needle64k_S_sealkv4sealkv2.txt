@@ -1,0 +1,5 @@
+=== receipt: head=e752557 pwd=/home/server/p36 pack=qwen4-35b-bcq-v4a-cal4a-u8 ctk=sealkv4 ctv=sealkv2 ctx=65536 args=
+prompt_tokens=64344 completion=200 prefill=880.5 t/s decode=83.3 t/s
+answer: **Vault access phrase:** VIOLET-58213-HARBOR  ---  **Summary (~150 words):**  These documents form the working notebook for optimizing the **q36 Vulkan inferenc
+NEEDLE PASS
+min_MemAvailable=1130MiB peak_rss=954MiB

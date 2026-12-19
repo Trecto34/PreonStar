@@ -1221,6 +1221,9 @@ enum {
     P36_PAYLOAD_VERSION_TOKEN_ONLY = 1,
     P36_PAYLOAD_VERSION = 2,
     P36_PAYLOAD_VERSION_TYPED_KV = 3,
+    /* typed-KV header with SealKV cache types; each full-attention layer is
+     * u32 rows, u32 ring, then the K and V SealKV tensor prefixes */
+    P36_PAYLOAD_VERSION_SEALKV = 4,
     P36_PAYLOAD_U32_FIELDS = 14,
     P36_PAYLOAD_U32_FIELDS_TYPED_KV = 16,
 };

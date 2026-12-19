@@ -1,0 +1,4 @@
+session 1 (first, cold)            prompt=59824 cached=59392 prefill=600ms ttft=1.494s decode=191.6 tok/s
+session 2 (same system+tools)      prompt=59827 cached=59392 prefill=528ms ttft=1.602s decode=179.8 tok/s
+session 3 (same system+tools)      prompt=59825 cached=59392 prefill=519ms ttft=2.684s decode=210.2 tok/s
+session 4 (same system+tools)      prompt=59825 cached=59392 prefill=508ms ttft=2.659s decode=192.9 tok/s

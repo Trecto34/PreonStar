@@ -1,0 +1,26 @@
+=== receipt: head=e752557 dirty=12 pwd=/home/server/p36 pack=fable-qwen4-35b-bcq-m rules=870 bench= args=--ctx 65536 --metrics --kv-disk-space-mb 8192 --vision /home/server/models/mmproj/mmproj-Qwen4-35B-A3B-Q8_0.gguf --ban-text — --ban-text – --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0 --prefill-chunk 512 --mtp-draft 5 --mtp-margin 1.0 -ctk sealkv4 -ctv sealkv2
+--- run 1 (cold store, then same-system chats)
+session 1 (first, cold)            prompt=18374 cached=0 prefill=18734ms ttft=18.825s decode=201.0 tok/s
+session 2 (same system+tools)      prompt=18377 cached=17920 prefill=508ms ttft=1.201s decode=198.1 tok/s
+session 3 (same system+tools)      prompt=18375 cached=17920 prefill=504ms ttft=1.105s decode=215.8 tok/s
+session 4 (same system+tools)      prompt=18375 cached=17920 prefill=501ms ttft=1.122s decode=194.6 tok/s
+evicted 6 KV files (1044.2 MiB) from the page cache
+--- run 2 (restarted server, KV files read from disk)
+session 1 (first, cold)            prompt=18374 cached=17920 prefill=611ms ttft=0.959s decode=202.9 tok/s
+session 2 (same system+tools)      prompt=18377 cached=17920 prefill=501ms ttft=0.622s decode=201.2 tok/s
+session 3 (same system+tools)      prompt=18375 cached=17920 prefill=506ms ttft=1.551s decode=215.7 tok/s
+session 4 (same system+tools)      prompt=18375 cached=17920 prefill=504ms ttft=1.585s decode=194.5 tok/s
+21:37:53 kv cache stored tokens=10240 trimmed=0 reason=continued size=137.46 MiB save=311.9 ms
+21:38:01 kv cache stored tokens=17920 trimmed=454 reason=system size=179.24 MiB save=264.6 ms
+21:38:02 kv cache stored tokens=18398 trimmed=0 reason=evict size=181.85 MiB save=301.0 ms
+21:38:02 kv cache hit text tokens=17920 text=81165 quant=3 load=310.7 ms file=logs/sealkv-ckpt/reuse-18k-sealkv4sealkv2.kv/6a9fe25d36862ee4f93562a92da7fc64ed4df56e.kv
+21:38:03 kv cache stored tokens=18402 trimmed=0 reason=evict size=181.92 MiB save=249.9 ms
+21:38:04 kv cache hit text tokens=17920 text=81165 quant=3 load=217.8 ms file=logs/sealkv-ckpt/reuse-18k-sealkv4sealkv2.kv/6a9fe25d36862ee4f93562a92da7fc64ed4df56e.kv
+21:38:05 kv cache stored tokens=18401 trimmed=0 reason=evict size=181.92 MiB save=277.5 ms
+21:38:05 kv cache hit text tokens=17920 text=81165 quant=3 load=239.6 ms file=logs/sealkv-ckpt/reuse-18k-sealkv4sealkv2.kv/6a9fe25d36862ee4f93562a92da7fc64ed4df56e.kv
+21:38:06 kv cache stored tokens=18399 trimmed=0 reason=shutdown size=181.85 MiB save=292.6 ms
+21:38:29 kv cache hit text tokens=17920 text=81165 quant=3 load=241.9 ms file=logs/sealkv-ckpt/reuse-18k-sealkv4sealkv2.kv/6a9fe25d36862ee4f93562a92da7fc64ed4df56e.kv
+21:38:30 kv cache hit text tokens=17920 text=81165 quant=3 load=44.7 ms file=logs/sealkv-ckpt/reuse-18k-sealkv4sealkv2.kv/6a9fe25d36862ee4f93562a92da7fc64ed4df56e.kv
+21:38:31 kv cache hit text tokens=17920 text=81165 quant=3 load=240.3 ms file=logs/sealkv-ckpt/reuse-18k-sealkv4sealkv2.kv/6a9fe25d36862ee4f93562a92da7fc64ed4df56e.kv
+21:38:33 kv cache hit text tokens=17920 text=81165 quant=3 load=243.0 ms file=logs/sealkv-ckpt/reuse-18k-sealkv4sealkv2.kv/6a9fe25d36862ee4f93562a92da7fc64ed4df56e.kv
+=== min_MemAvailable=729MiB

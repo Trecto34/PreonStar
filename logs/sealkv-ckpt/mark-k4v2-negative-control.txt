@@ -1,0 +1,3 @@
+session mark gate: cache sealkv4/sealkv2 |P|=1531 |X|=2000 |Y|=300
+rollback vs control: 0 of 17 logits rows bitwise equal, max_abs_diff=5.0302, first_token_mismatch=-1
+session mark gate: FAIL

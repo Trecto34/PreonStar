@@ -1,0 +1,5 @@
+pass1 S_sealkv4sealkv2 qa 1.0 pass@1 1.0 loops 0
+needle64k S_sealkv4sealkv2 prompt_tokens=64344 completion=200 prefill=880.5 t/s decode=83.3 t/s NEEDLE PASS min_MemAvailable=1130MiB peak_rss=954MiB 
+needle131k S_sealkv4sealkv2 prompt_tokens=134567 completion=200 prefill=803.5 t/s decode=77.0 t/s NEEDLE PASS min_MemAvailable=946MiB peak_rss=982MiB 
+pass1 M_sealkv4sealkv2 qa 1.0 pass@1 1.0 loops 0
+needle64k M_sealkv4sealkv2 prompt_tokens=64344 completion=200 prefill=889.4 t/s decode=85.4 t/s NEEDLE PASS min_MemAvailable=763MiB peak_rss=648MiB 

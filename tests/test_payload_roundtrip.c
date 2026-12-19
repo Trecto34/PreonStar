@@ -51,6 +51,9 @@ int main(int argc, char **argv) {
         .mtp_draft_tokens = getenv("P36_TEST_MTP") ? atoi(getenv("P36_TEST_MTP")) : 0,
         .mtp_margin = 1.0f,
     };
+    /* P36_TEST_CTK / P36_TEST_CTV: cache types (sealkv4/sealkv2 for the SealKV payload) */
+    if (getenv("P36_TEST_CTK") && !p36_parse_kv_cache_type(getenv("P36_TEST_CTK"), &opt.cache_type_k)) return 2;
+    if (getenv("P36_TEST_CTV") && !p36_parse_kv_cache_type(getenv("P36_TEST_CTV"), &opt.cache_type_v)) return 2;
     p36_engine *e = NULL;
     if (p36_engine_open(&e, &opt) != 0) { fprintf(stderr, "engine open failed\n"); return 1; }
     char err[256] = {0};

@@ -53,13 +53,49 @@ p36 refuses SealKV with an error message in these cases:
 These features are not available with SealKV. The server continues without
 them:
 
-- Disk KV checkpoints (`--kv-disk-dir`). p36 does not save the session.
-- Qwen4 stage checkpoints and session marks. A request that would roll back to
-  a mark prefills the prompt again.
+- Qwen4 pipeline-stage disk checkpoints (`p36-stage` save and load).
 - The legacy multi-session batched decode. The Qwen4 batch path supports SealKV.
+
+Disk KV checkpoints (`--kv-disk-dir`, `--kv-system-checkpoint`) and session
+marks work with SealKV, as with `q8_0`/`q4_0`. See [Prompt cache](#prompt-cache).
 
 The MTP attention layer keeps a `q8_0`/`q4_0` cache. Only the 10 trunk
 full-attention layers use SealKV.
+
+## Prompt cache
+
+SealKV keeps the prompt cache of the default cache: disk KV checkpoints
+(`--kv-disk-dir`, `--kv-system-checkpoint`) and session marks. A new chat that
+shares the system prompt loads it from disk and prefills only the rest.
+
+- **Disk checkpoint.** A SealKV payload (format version 4) stores each SealKV
+  tensor as it is: the codebook header, the 128 sink rows, the whole window ring,
+  and the sealed blocks with their mean records. A restored session continues
+  with the same logits as the saved one. A `q8_0`/`q4_0` cache refuses a SealKV
+  payload, and a SealKV cache refuses a `q8_0`/`q4_0` payload. The ring size
+  depends on `--prefill-chunk`, so the server keys SealKV files by the cache
+  types and the prefill chunk. Other caches keep their keys.
+- **Session mark.** A mark also copies the window rows `[bound, pos)` of each
+  full-attention layer (at most 271 rows of 1 KiB, for K and V). Later positions
+  overwrite these ring rows, so a rollback writes them back. A rollback does not
+  need the blocks that p36 sealed after the mark: attention reads sealed rows only
+  below `bound(pos)`, and the next forward seals the same blocks again with the
+  same bytes. A mark costs 5.2 MiB more with SealKV (10.4 MiB for the 2 mark
+  slots), at every context length. The vision rules are the same as for
+  `q8_0`/`q4_0`: p36 refuses a mark while an image reaches the session position.
+
+New chat that shares the system prompt and tools, fable BCQ-M, 64K context,
+MTP and vision on, `--prefill-chunk 512`, `tests/sealkv/reuse_gate.sh`. "Disk"
+is after a server restart, with the checkpoint files dropped from the page cache:
+
+| Prompt | Cache | First chat | Other chat: cached | Other chat: prefill | Other chat: TTFT, RAM / disk | min MemAvailable |
+|---|---|---|---|---|---|---|
+| 18,374 | `q8_0`/`q4_0` | 17.9 s | 17,920 | 0.48 s | 1.2-1.4 s / 0.6-1.9 s | 706 MiB |
+| 18,374 | K4V2 | 18.8 s | 17,920 | 0.50 s | 1.1-1.2 s / 0.6-1.6 s | 729 MiB |
+| 59,824 | K4V2 | 68.1 s | 59,392 | 0.52 s | 1.9 s / 1.5-2.7 s | 575 MiB |
+
+The TTFT includes the disk load (0.04-0.31 s at 18K, 0.53-0.55 s at 60K) and, when the
+previous chat is evicted, the save of that chat.
 
 ## How it works
 
@@ -206,6 +242,14 @@ P36_SEALKV_DUMP=1 P36_SEALKV_DUMP_POS=1024 P36_VK_DUMP_DIR=DIR \
   --ctx-start 2048 --ctx-max 2048 --gen-tokens 0 -ctk sealkv4 -ctv sealkv2
 python3 tests/sealkv/parity.py DIR 3              # sealed blocks: 0 code differences
 python3 tests/sealkv/attn_parity.py DIR 3 1024    # attention output vs float64 reference
+```
+
+To check the prompt cache:
+
+```sh
+P36_TEST_CTK=sealkv4 P36_TEST_CTV=sealkv2 tests/test_session_mark PACK          # mark, rollback: bitwise
+P36_TEST_CTK=sealkv4 P36_TEST_CTV=sealkv2 tests/test_payload_roundtrip PACK     # disk save, load: bitwise
+tests/sealkv/reuse_gate.sh OUT PACK 870 -ctk sealkv4 -ctv sealkv2 [server args] # other chat, same system prompt
 ```
 
 The receipts, summaries and reports of the validation runs are in

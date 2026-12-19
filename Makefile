@@ -1586,8 +1586,8 @@ $(IQ1M_MMQ_TEST): tests/test_dense_iq1m_mmq.o p36_ssd.o p36_prompt_prefix.o $(CO
 STATE_MACHINE_TEST := tests/test_state_machine
 VK_STATE_TEST := tests/test_vk_state
 
-$(STATE_MACHINE_TEST): tests/test_state_machine.c p36.c p36.h p36_gpu.h $(CORE_INCS) p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o
-	$(CC) $(GPU_CFLAGS) -o $@ tests/test_state_machine.c p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o $(GPU_LDLIBS)
+$(STATE_MACHINE_TEST): tests/test_state_machine.c p36.c p36.h p36_gpu.h $(CORE_INCS) p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o
+	$(CC) $(GPU_CFLAGS) -o $@ tests/test_state_machine.c p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o $(GPU_LDLIBS)
 
 # Opens a Vulkan device for one 16-byte dispatch; skips itself when none exists.
 $(VK_STATE_TEST): tests/test_vk_state.c p36_vulkan.c p36_gpu.h $(VK_INCS) p36_ssd.o p36_gpu_core.o p36_image.o
@@ -1725,6 +1725,10 @@ tests/test_q4snap_fmt: tests/test_q4snap_fmt.c src/core/p36_q4snap_fmt.h
 
 # Qwen4 vision session mark/rollback model gate (not in check):
 #   P36_TEST_MODEL=<bcq dir> P36_TEST_VISION=<mmproj.gguf> ./tests/test_qwen4_vision_rollback
+#   P36_TEST_CTK=sealkv4 P36_TEST_CTV=sealkv2 ./tests/test_session_mark MODEL
+tests/test_session_mark: tests/test_session_mark.c rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
+	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_session_mark.c rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
+
 tests/test_qwen4_vision_rollback: tests/test_qwen4_vision_rollback.c rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_qwen4_vision_rollback.c rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 

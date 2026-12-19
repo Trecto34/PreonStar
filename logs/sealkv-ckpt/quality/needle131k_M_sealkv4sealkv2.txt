@@ -1,0 +1,1 @@
+=== receipt: head=d7113a7 pwd=/home/server/p36 pack=qwen4-35b-bcq-m ctk=sealkv4 ctv=sealkv2 ctx=136000 args=

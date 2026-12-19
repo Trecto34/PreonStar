@@ -1,0 +1,5 @@
+=== receipt: head=d7113a7 pwd=/home/server/p36 pack=qwen4-35b-bcq-m ctk=sealkv4 ctv=sealkv2 ctx=65536 args=
+prompt_tokens=64344 completion=200 prefill=889.4 t/s decode=85.4 t/s
+answer: **Vault access phrase for the archivist:**  VIOLET-58213-HARBOR  ---  **Summary (~150 words):**  These documents form the lab notebook for optimizing LLM infere
+NEEDLE PASS
+min_MemAvailable=763MiB peak_rss=648MiB

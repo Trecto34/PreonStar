@@ -88,6 +88,44 @@ static void test_payload_load_clears_vision(void) {
     p36_tokens_free(&s.checkpoint);
 }
 
+/* A SealKV payload (version 4) loads only into a SealKV cache, and a q8_0/q4_0 payload only into its own
+ * types.  The refusal comes before the live state is touched: the session keeps its checkpoint. */
+static void test_payload_cache_type_mismatch(void) {
+    static const struct { uint32_t version, k, v; p36_kv_cache_type ek, ev; } cases[] = {
+        {P36_PAYLOAD_VERSION_SEALKV, P36_KV_CACHE_SEALKV4, P36_KV_CACHE_SEALKV2, P36_KV_CACHE_Q8_0, P36_KV_CACHE_Q4_0},
+        {P36_PAYLOAD_VERSION_TYPED_KV, P36_KV_CACHE_Q8_0, P36_KV_CACHE_Q4_0, P36_KV_CACHE_SEALKV4, P36_KV_CACHE_SEALKV2},
+        {P36_PAYLOAD_VERSION_TYPED_KV, P36_KV_CACHE_SEALKV4, P36_KV_CACHE_SEALKV2, P36_KV_CACHE_SEALKV4, P36_KV_CACHE_SEALKV2},
+        {P36_PAYLOAD_VERSION_SEALKV, P36_KV_CACHE_SEALKV2, P36_KV_CACHE_SEALKV2, P36_KV_CACHE_SEALKV4, P36_KV_CACHE_SEALKV2},
+        {P36_PAYLOAD_VERSION_SEALKV, P36_KV_CACHE_Q8_0, P36_KV_CACHE_Q4_0, P36_KV_CACHE_Q8_0, P36_KV_CACHE_Q4_0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        p36_engine e;
+        p36_session s;
+        memset(&e, 0, sizeof(e));
+        e.backend = P36_BACKEND_CPU;
+        e.cache_type_k = cases[i].ek;
+        e.cache_type_v = cases[i].ev;
+        session_init(&s, 16, 2, true);
+        s.cancel = NULL;
+        s.engine = &e;
+        FILE *fp = tmpfile();
+        CHECK(fp != NULL);
+        if (!fp) continue;
+        uint32_t h[16] = {P36_PAYLOAD_MAGIC, cases[i].version, 16, 0, 2,
+                          P36_N_VOCAB, P36_N_LAYER, P36_N_HEAD_KV, P36_N_HEAD_DIM,
+                          P36_N_VALUE_DIM, P36_N_SSM_CONV, P36_N_SSM_CONV_DIM,
+                          P36_N_SSM_STATE, P36_N_SSM_DT_RANK, cases[i].k, cases[i].v};
+        fwrite(h, sizeof(h), 1, fp);
+        rewind(fp);
+        char err[128] = {0};
+        CHECK(p36_session_load_payload(&s, fp, sizeof(h), err, sizeof(err)) != 0);
+        CHECK(strstr(err, "different cache type") != NULL);
+        CHECK(s.checkpoint_valid && s.checkpoint.len == 2);
+        fclose(fp);
+        p36_tokens_free(&s.checkpoint);
+    }
+}
+
 /* Render in a child with an alarm so an infinite loop fails instead of hanging.
  * expect==NULL accepts any output. */
 /* CORE-4: logits_stale (cheap speculative rollback to the tail start) must not
@@ -183,6 +221,7 @@ int main(void) {
     test_invariants();
     test_payload_load_clears_vision();
     test_payload_refuses_stale_logits();
+    test_payload_cache_type_mismatch();
     test_jinja_state();
     test_hotlist_long_line();
     test_recur_state_precision();

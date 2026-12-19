@@ -1,0 +1,8 @@
+== K4V2 mtp=off
+payload: written=108823180 declared=108823180
+steps=48 logits_mismatch_steps=0 max_abs_diff=0 first_token_mismatch=-1
+PASS
+== K4V2 mtp=5
+payload: written=111074228 declared=111074228
+steps=48 logits_mismatch_steps=0 max_abs_diff=0 first_token_mismatch=-1
+PASS

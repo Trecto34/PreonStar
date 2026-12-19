@@ -1,0 +1,5 @@
+session mark gate: cache q8_0/q4_0 |P|=1531 |X|=2000 |Y|=300
+p36 q4 snap [0,40) id=1 pos=1531 bytes=35764224 mtp_end=0
+p36 q4 snap [0,40) id=0 pos=3531 bytes=35764224 mtp_end=0
+rollback vs control: 17 of 17 logits rows bitwise equal, max_abs_diff=0, first_token_mismatch=-1
+session mark gate: PASS

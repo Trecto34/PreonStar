@@ -1,0 +1,5 @@
+=== receipt: head=d7113a7 pwd=/home/server/p36 pack=qwen4-35b-bcq-v4a-cal4a-u8 ctk=sealkv4 ctv=sealkv2 ctx=136000 args=
+prompt_tokens=134567 completion=200 prefill=803.5 t/s decode=77.0 t/s
+answer: **Vault access phrase:** VIOLET-58213-HARBOR  ---  **Summary (~150 words):**  These documents form the working notebook for **PreonStar** (formerly q36/QuarkSta
+NEEDLE PASS
+min_MemAvailable=946MiB peak_rss=982MiB

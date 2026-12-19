@@ -1,0 +1,7 @@
+Axion-1.0-35B.APEX-I-NanoPlus-V2.1 base rc=0
+Axion-1.0-35B.APEX-I-NanoPlus-V2.1 new rc=0
+Axion-1.0-35B.APEX-I-NanoPlus-V2.1: logprobs byte-identical (146586 bytes)
+fable-qwen4-35b-bcq-m base rc=0
+fable-qwen4-35b-bcq-m new rc=0
+fable-qwen4-35b-bcq-m: logprobs byte-identical (144573 bytes)
+fable K4V2 (SealKV on): logprobs byte-identical
