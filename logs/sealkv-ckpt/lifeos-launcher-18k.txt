@@ -1,0 +1,7 @@
+session 1 (first, cold)            prompt=18374 cached=0 prefill=19219ms ttft=19.348s decode=196.6 tok/s
+session 2 (same system+tools)      prompt=18377 cached=17920 prefill=511ms ttft=1.148s decode=196.9 tok/s
+session 3 (same system+tools)      prompt=18375 cached=17920 prefill=508ms ttft=1.133s decode=216.1 tok/s
+session 4 (same system+tools)      prompt=18375 cached=17920 prefill=503ms ttft=1.089s decode=194.6 tok/s
+22:06:31 kv cache stored tokens=17920 trimmed=454 reason=system size=179.24 MiB save=272.0 ms
+22:06:32 kv cache hit text tokens=17920 text=81165 quant=3 load=273.0 ms file=/home/server/.cache/lifeos-launch-test/kv/6a9fe25d36862ee4f93562a92da7fc64ed4df56e.kv
+22:06:33 kv cache hit text tokens=17920 text=81165 quant=3 load=262.2 ms file=/home/server/.cache/lifeos-launch-test/kv/6a9fe25d36862ee4f93562a92da7fc64ed4df56e.kv
