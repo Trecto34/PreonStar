@@ -154,7 +154,7 @@ validated on the BC-250 only. Unpack, check, and download a model into the same 
 ```sh
 tar xzf preonstar-*-linux-x86_64.tar.gz && cd preonstar-*-linux-x86_64
 sha256sum -c SHA256SUMS && ./p36 --version
-./scripts/download_model.sh q2-imatrix
+./download_model.sh q2-imatrix
 ```
 
 The binaries load their shaders from `vulkan/` next to them, so the folder can live anywhere.
@@ -454,8 +454,8 @@ another 171 MiB, so treat them as conservative.
 
 The BCQ-M SealKV rows were measured on 2026-12-18 with filled-context `p36-server` needle runs
 (`tests/sealkv/ceiling.sh`, 250 MiB memory guard). SealKV costs some quality (eval6 KL drift 0.012 for K4V2 and
-0.017 for K2V2 against the default cache, close to `Q4`/`Q4`) and 0-9 % of prefill speed. It does not support disk KV
-checkpoints, so `--kv-disk-dir` does nothing with it. Details: [docs/sealkv.md](docs/sealkv.md).
+0.017 for K2V2 against the default cache, close to `Q4`/`Q4`) and 0-9 % of prefill speed. Disk KV checkpoints
+(`--kv-disk-dir`, `--kv-system-checkpoint`) and session marks work with SealKV (format v4). Details: [docs/sealkv.md](docs/sealkv.md).
 
 Overriding Inkling-2-Mini KV to `P36_INK_KV_Q8=1` (`17 KiB/tok` + `85 MiB` SWA)
 or `P36_INK_KV_F16=1` (`32 KiB/tok` + `160 MiB` SWA) reduces `MiniPlus-R2`
