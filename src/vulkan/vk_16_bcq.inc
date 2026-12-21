@@ -1837,3 +1837,160 @@ int p36_gpu_bcq_moe_hash(uint32_t layer, uint64_t *hash, uint64_t *bytes) {
     return ok;
 }
 
+/* BCQ-native q8r / q6r vision matmuls: reuse the existing 128x64x32 LDS-tiled
+ * f16vec2 GEMMs (bcq_dense_q8r_mm / bcq_dense_q6r_mm) directly on vision
+ * weights with zero F16/Q8_0 expansion. */
+static uint32_t p36_vk_bcq_gcd_u32(uint32_t a, uint32_t b) {
+    while (b) { uint32_t t = a % b; a = b; b = t; }
+    return a;
+}
+
+static int p36_gpu_vision_matmul_q8r_dispatch(p36_gpu_tensor *out,
+                                              const p36_gpu_tensor *weights,
+                                              uint64_t in_dim, uint64_t out_dim,
+                                              const p36_gpu_tensor *x,
+                                              uint64_t n_tok) {
+    if (!out || !weights || !x || !in_dim || !out_dim || !n_tok ||
+        (in_dim & 127u) != 0)
+        return 0;
+    uint64_t code_bytes = out_dim * in_dim;
+    uint64_t scale_bytes = out_dim * (in_dim / 128u) * 2u;
+    if (code_bytes + scale_bytes > weights->bytes) return 0;
+    uint32_t sc_off_w = (uint32_t)(code_bytes >> 2u);
+    uint32_t M = (uint32_t)n_tok;
+    uint32_t N = (uint32_t)out_dim;
+    uint32_t K = (uint32_t)in_dim;
+
+    pthread_mutex_lock(&p36_vk_mu);
+    p36_vk_bcq_init_kernels_unlocked();
+    const p36_gpu_tensor *db[3] = { weights, x, out };
+    int ok = 0;
+    if (M >= 16u && N >= 32u) {
+        struct { uint32_t base_w, N, K, M, sc_off_w, lpr, flags; } dpc = {
+            0u, N, K, M, sc_off_w, 32u, 0u
+        };
+        p36_vk_prof_next_bytes = code_bytes + scale_bytes;
+        ok = p36_vk_run_unlocked("bcq_vision_q8r_mm", &p36_vk_bcq.dense_q8r_mm, db,
+                                 &dpc, sizeof(dpc),
+                                 (N + 127u) >> 7u, (M + 63u) >> 6u, 1u);
+    } else {
+        uint32_t bm = (M >= 16u) ? 16u : ((M >= 5u) ? 8u : ((M >= 3u) ? 4u : ((M == 2u) ? 2u : 1u)));
+        p36_vk_kernel *k = (bm == 16u) ? &p36_vk_bcq.dense_q8r_f32_m16
+                         : (bm == 8u)  ? &p36_vk_bcq.dense_q8r_f32_m8
+                         : (bm == 4u)  ? &p36_vk_bcq.dense_q8r_f32_m4
+                         : (bm == 2u)  ? &p36_vk_bcq.dense_q8r_f32_m2
+                                       : &p36_vk_bcq.dense_q8r_f32;
+        uint32_t lpr = (K >= 512u) ? 32u : ((K >= 256u) ? 16u : 8u);
+        uint32_t rn = (bm == 4u) ? 4u : ((bm == 2u) ? 2u : 1u);
+        uint32_t rows_per_wg = (256u / lpr) * rn;
+        struct { uint32_t base_w, N, K, M, sc_off_w, lpr, flags; } dpc = {
+            0u, N, K, M, sc_off_w, lpr, 0u
+        };
+        p36_vk_prof_next_bytes = code_bytes + scale_bytes;
+        ok = p36_vk_run_unlocked("bcq_vision_q8r", k, db, &dpc, sizeof(dpc),
+                                 (N + rows_per_wg - 1u) / rows_per_wg,
+                                 (M + bm - 1u) / bm, 1u);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_vision_matmul_q8r_tensor(p36_gpu_tensor *out,
+                                     const p36_gpu_tensor *weights,
+                                     uint64_t in_dim, uint64_t out_dim,
+                                     const p36_gpu_tensor *x,
+                                     uint64_t n_tok) {
+    return p36_gpu_vision_matmul_q8r_dispatch(out, weights, in_dim, out_dim, x, n_tok);
+}
+
+int p36_gpu_vision_matmul_q8r_mem(p36_gpu_tensor *out,
+                                  const void *q8r_weights,
+                                  uint64_t weight_bytes,
+                                  uint64_t in_dim, uint64_t out_dim,
+                                  const p36_gpu_tensor *x,
+                                  uint64_t n_tok) {
+    if (!out || !q8r_weights || !x || !in_dim || !out_dim || !n_tok ||
+        (in_dim & 127u) != 0 || !p36_vk_vision_weight ||
+        weight_bytes > p36_vk_vision_weight->bytes)
+        return 0;
+    uint64_t need = out_dim * in_dim + out_dim * (in_dim / 128u) * 2u;
+    if (weight_bytes < need) return 0;
+    unsigned char *dst = p36_gpu_tensor_contents_named(
+        p36_vk_vision_weight, "submit_wait_vision_q8r_weight_reuse");
+    if (!dst) return 0;
+    memcpy(dst, q8r_weights, (size_t)weight_bytes);
+    return p36_gpu_vision_matmul_q8r_dispatch(
+        out, p36_vk_vision_weight, in_dim, out_dim, x, n_tok);
+}
+
+static int p36_gpu_vision_matmul_q6r_dispatch(p36_gpu_tensor *out,
+                                              const p36_gpu_tensor *weights,
+                                              uint64_t in_dim, uint64_t out_dim,
+                                              const p36_gpu_tensor *x,
+                                              uint64_t n_tok) {
+    if (!out || !weights || !x || !in_dim || !out_dim || !n_tok ||
+        (in_dim & 127u) != 0)
+        return 0;
+    uint32_t M = (uint32_t)n_tok;
+    uint32_t N = (uint32_t)out_dim;
+    uint32_t K = (uint32_t)in_dim;
+    uint32_t nl = K >> 5u;
+    uint32_t ng = K >> 7u;
+    uint32_t lpr = p36_vk_bcq_gcd_u32(32u, nl);
+    uint64_t code_bytes = (uint64_t)N * nl * 16u;
+    uint64_t hi_bytes   = (uint64_t)N * nl * 8u;
+    uint64_t sc_bytes   = (uint64_t)N * ng * 2u;
+    if (code_bytes + hi_bytes + sc_bytes > weights->bytes) return 0;
+    uint32_t hi_off_w = (uint32_t)(code_bytes >> 2u);
+    uint32_t sc_off_w = (uint32_t)((code_bytes + hi_bytes) >> 2u);
+
+    pthread_mutex_lock(&p36_vk_mu);
+    p36_vk_bcq_init_kernels_unlocked();
+    uint64_t x16_need = (uint64_t)M * K * sizeof(uint16_t);
+    int ok = p36_vk_bcq_ensure_scratch_unlocked(x16_need, 0, 0) &&
+             p36_vk_bcq_prep_x16_unlocked(x, M, K, 0u, 0u, "bcq_wht32");
+    if (ok) {
+        const p36_gpu_tensor *cb = p36_vk_bcq.cb_gu ? p36_vk_bcq.cb_gu : weights;
+        struct { uint32_t base_w, N, K, M, hi_off_w, sc_off_w, lpr, flags; } dpc = {
+            0u, N, K, M, hi_off_w, sc_off_w, lpr, 0u
+        };
+        const p36_gpu_tensor *db[4] = { weights, p36_vk_bcq.x16_buf, out, cb };
+        p36_vk_prof_next_bytes = code_bytes + hi_bytes + sc_bytes;
+        ok = p36_vk_run_unlocked("bcq_vision_q6r_mm", &p36_vk_bcq.dense_q6r_mm, db,
+                                 &dpc, sizeof(dpc),
+                                 (N + 127u) >> 7u, (M + 63u) >> 6u, 1u);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_vision_matmul_q6r_tensor(p36_gpu_tensor *out,
+                                     const p36_gpu_tensor *weights,
+                                     uint64_t in_dim, uint64_t out_dim,
+                                     const p36_gpu_tensor *x,
+                                     uint64_t n_tok) {
+    return p36_gpu_vision_matmul_q6r_dispatch(out, weights, in_dim, out_dim, x, n_tok);
+}
+
+int p36_gpu_vision_matmul_q6r_mem(p36_gpu_tensor *out,
+                                  const void *q6r_weights,
+                                  uint64_t weight_bytes,
+                                  uint64_t in_dim, uint64_t out_dim,
+                                  const p36_gpu_tensor *x,
+                                  uint64_t n_tok) {
+    if (!out || !q6r_weights || !x || !in_dim || !out_dim || !n_tok ||
+        (in_dim & 127u) != 0 || !p36_vk_vision_weight ||
+        weight_bytes > p36_vk_vision_weight->bytes)
+        return 0;
+    uint32_t nl = (uint32_t)(in_dim >> 5u);
+    uint32_t ng = (uint32_t)(in_dim >> 7u);
+    uint64_t need = out_dim * nl * 24u + out_dim * ng * 2u;
+    if (weight_bytes < need) return 0;
+    unsigned char *dst = p36_gpu_tensor_contents_named(
+        p36_vk_vision_weight, "submit_wait_vision_q6r_weight_reuse");
+    if (!dst) return 0;
+    memcpy(dst, q6r_weights, (size_t)weight_bytes);
+    return p36_gpu_vision_matmul_q6r_dispatch(
+        out, p36_vk_vision_weight, in_dim, out_dim, x, n_tok);
+}
+

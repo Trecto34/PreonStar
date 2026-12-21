@@ -845,49 +845,65 @@ static bool p36_load_directional_steering(p36_engine *e) {
     return true;
 }
 
-/* Map and validate the --vision sidecar (GGUF and BCQ language models). */
+/* Map and validate the --vision sidecar (GGUF or BCQ-native q8r safetensors). */
 static bool p36_engine_open_vision(p36_engine *e, const p36_engine_options *opt) {
-    model_open(&e->vision_model, opt->vision_path, false);
-    p36_str arch = {0}, projector = {0};
-    bool has_arch = model_get_string(&e->vision_model, "general.architecture", &arch);
-    bool has_proj = model_get_string(&e->vision_model, "clip.projector_type", &projector) ||
-                    model_get_string(&e->vision_model, "clip.vision.projector_type", &projector);
-    p36_tensor *projection = model_find_tensor(&e->vision_model, "mm.2.weight");
+    uint32_t magic = 0;
+    {
+        FILE *fp = fopen(opt->vision_path, "rb");
+        if (fp) {
+            if (fread(&magic, 1, 4, fp) != 4) magic = 0;
+            fclose(fp);
+        }
+    }
     bool sidecar_ok = false;
-    if (has_arch && has_proj && p36_streq(arch, "clip") && projection &&
-        (projection->type == P36_TENSOR_F16 || projection->type == P36_TENSOR_F32 ||
-         projection->type == P36_TENSOR_Q8_0) &&
-        projection->dim[1] == P36_N_EMBD) {
-        if (e->variant == P36_VARIANT_INKLING2_LOOP && p36_streq(projector, "inkling2v")) {
-            uint32_t patch_size = 20u, merge = 2u, v_embd = 1024u, v_ff = 4096u;
-            uint32_t v_layer = 23u, v_head = 16u;
-            float v_eps = 1.0e-5f;
-            model_get_u32(&e->vision_model, "clip.vision.patch_size", &patch_size);
-            model_get_u32(&e->vision_model, "clip.vision.spatial_merge_size", &merge);
-            model_get_u32(&e->vision_model, "clip.vision.embedding_length", &v_embd);
-            model_get_u32(&e->vision_model, "clip.vision.feed_forward_length", &v_ff);
-            model_get_u32(&e->vision_model, "clip.vision.block_count", &v_layer);
-            model_get_u32(&e->vision_model, "clip.vision.attention.head_count", &v_head);
-            model_get_f32_compat(&e->vision_model, "clip.vision.attention.layer_norm_epsilon", &v_eps);
-            if (patch_size > 0 && merge > 0 && v_embd > 0 && v_head > 0 &&
-                (v_embd % v_head) == 0 && (v_embd / v_head) <= 128u &&
-                v_layer > 0 && v_ff > 0 &&
-                projection->dim[0] == v_embd * merge * merge) {
-                e->vision_kind = 2u; /* inkling2v */
-                e->vision_patch_size = patch_size;
-                e->vision_spatial_merge = merge;
-                e->vision_n_embd = v_embd;
-                e->vision_n_ff = v_ff;
-                e->vision_n_layer = v_layer;
-                e->vision_n_head = v_head;
-                e->vision_ln_eps = v_eps;
+    bool is_bcq_vision = false;
+    if (magic != P36_GGUF_MAGIC) {
+        sidecar_ok = p36_vision_model_open_bcq(e, opt->vision_path);
+        is_bcq_vision = sidecar_ok;
+    } else {
+        model_open(&e->vision_model, opt->vision_path, false);
+        p36_str arch = {0}, projector = {0};
+        bool has_arch = model_get_string(&e->vision_model, "general.architecture", &arch);
+        bool has_proj = model_get_string(&e->vision_model, "clip.projector_type", &projector) ||
+                        model_get_string(&e->vision_model, "clip.vision.projector_type", &projector);
+        p36_tensor *projection = model_find_tensor(&e->vision_model, "mm.2.weight");
+        if (has_arch && has_proj && p36_streq(arch, "clip") && projection &&
+            (projection->type == P36_TENSOR_F16 || projection->type == P36_TENSOR_F32 ||
+             projection->type == P36_TENSOR_Q8_0) &&
+            projection->dim[1] == P36_N_EMBD) {
+            if (e->variant == P36_VARIANT_INKLING2_LOOP && p36_streq(projector, "inkling2v")) {
+                uint32_t patch_size = 20u, merge = 2u, v_embd = 1024u, v_ff = 4096u;
+                uint32_t v_layer = 23u, v_head = 16u;
+                float v_eps = 1.0e-5f;
+                model_get_u32(&e->vision_model, "clip.vision.patch_size", &patch_size);
+                model_get_u32(&e->vision_model, "clip.vision.spatial_merge_size", &merge);
+                model_get_u32(&e->vision_model, "clip.vision.embedding_length", &v_embd);
+                model_get_u32(&e->vision_model, "clip.vision.feed_forward_length", &v_ff);
+                model_get_u32(&e->vision_model, "clip.vision.block_count", &v_layer);
+                model_get_u32(&e->vision_model, "clip.vision.attention.head_count", &v_head);
+                model_get_f32_compat(&e->vision_model, "clip.vision.attention.layer_norm_epsilon", &v_eps);
+                if (patch_size > 0 && merge > 0 && v_embd > 0 && v_head > 0 &&
+                    (v_embd % v_head) == 0 && (v_embd / v_head) <= 128u &&
+                    v_layer > 0 && v_ff > 0 &&
+                    projection->dim[0] == v_embd * merge * merge) {
+                    e->vision_kind = 2u; /* inkling2v */
+                    e->vision_patch_size = patch_size;
+                    e->vision_spatial_merge = merge;
+                    e->vision_n_embd = v_embd;
+                    e->vision_n_ff = v_ff;
+                    e->vision_ff_dim = v_ff;
+                    e->vision_n_layer = v_layer;
+                    e->vision_n_head = v_head;
+                    e->vision_ln_eps = v_eps;
+                    sidecar_ok = true;
+                }
+            } else if (e->variant != P36_VARIANT_INKLING2_LOOP &&
+                       p36_streq(projector, "qwen3vl_merger") &&
+                       projection->dim[0] == 4608u) {
+                e->vision_kind = 1u; /* qwen3vl */
+                e->vision_ff_dim = 4304u;
                 sidecar_ok = true;
             }
-        } else if (e->variant != P36_VARIANT_INKLING2_LOOP &&
-                   p36_streq(projector, "qwen3vl_merger") &&
-                   projection->dim[0] == 4608u) {
-            e->vision_kind = 1u; /* qwen3vl */
-            sidecar_ok = true;
         }
     }
     if (!sidecar_ok) {
@@ -903,11 +919,12 @@ static bool p36_engine_open_vision(p36_engine *e, const p36_engine_options *opt)
     }
 #endif
 #if !defined(P36_NO_GPU)
-    /* Non-F16 matrices are expanded to F16 in the stream buffer. */
+    /* Non-F16 GGUF matrices are expanded to F16 in the stream buffer.
+     * BCQ q8r matrices are streamed directly in packed form (no F16 expansion). */
     uint64_t vision_stream_bytes = e->vision_model.max_tensor_bytes;
     for (uint64_t i = 0; i < e->vision_model.n_tensors; i++) {
         const p36_tensor *vt = &e->vision_model.tensors[i];
-        if (vt->ndim < 2) continue;
+        if (vt->ndim < 2 || vt->type == P36_TENSOR_BCQ_Q8R || vt->type == P36_TENSOR_BCQ_Q6R) continue;
         uint64_t f16_bytes = vt->elements * sizeof(uint16_t);
         if (f16_bytes > vision_stream_bytes) vision_stream_bytes = f16_bytes;
     }
@@ -918,7 +935,8 @@ static bool p36_engine_open_vision(p36_engine *e, const p36_engine_options *opt)
     }
 #endif
     e->vision_ready = true;
-    fprintf(stderr, "p36: vision sidecar mapped from disk: %s\n", opt->vision_path);
+    fprintf(stderr, "p36: %svision sidecar mapped from disk: %s\n",
+            is_bcq_vision ? "BCQ q8r " : "", opt->vision_path);
     return true;
 }
 

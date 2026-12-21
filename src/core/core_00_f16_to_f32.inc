@@ -839,6 +839,7 @@ struct p36_engine {
     uint32_t vision_spatial_merge;
     uint32_t vision_n_embd;
     uint32_t vision_n_ff;
+    uint32_t vision_ff_dim;
     uint32_t vision_n_layer;
     uint32_t vision_n_head;
     float vision_ln_eps;

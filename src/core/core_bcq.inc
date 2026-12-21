@@ -2758,3 +2758,293 @@ static void p36_bcq_model_close(p36_model *m) {
     m->fd = -1;
     m->bcq_head_fd = -1;
 }
+
+/* Open a BCQ-native mmproj safetensors sidecar (produced by scripts/mmproj_to_bcq.py).
+ * Keeps e->vision_model.is_bcq = false so model_close() simply frees tensors and
+ * unmaps the file; tensor name pointers reference the mapped JSON header directly. */
+static bool p36_vision_model_open_bcq(p36_engine *e, const char *path) {
+    p36_model *m = &e->vision_model;
+    memset(m, 0, sizeof(*m));
+    m->fd = -1;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        fprintf(stderr, "p36: cannot open BCQ vision sidecar: %s\n", path);
+        return false;
+    }
+    struct stat sb;
+    if (fstat(fd, &sb) != 0 || sb.st_size < 16) {
+        close(fd);
+        return false;
+    }
+    uint64_t fsz = (uint64_t)sb.st_size;
+    void *map = mmap(NULL, (size_t)fsz, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map == MAP_FAILED) {
+        close(fd);
+        return false;
+    }
+    const uint8_t *base = (const uint8_t *)map;
+    uint64_t hdr_len = 0;
+    memcpy(&hdr_len, base, 8);
+    if (hdr_len < 2 || 8u + hdr_len > fsz) {
+        munmap(map, (size_t)fsz);
+        close(fd);
+        return false;
+    }
+    uint64_t data_base = 8u + hdr_len;
+    const char *hdr = (const char *)(base + 8);
+    const char *hdr_end = hdr + hdr_len;
+
+    bcq_jcur c = { hdr, hdr_end };
+    if (!bcq_j_eat(&c, '{')) {
+        munmap(map, (size_t)fsz);
+        close(fd);
+        return false;
+    }
+
+    char fmt_ver[16] = {0}, arch[32] = {0}, proj[64] = {0};
+    char *specs_json = NULL;
+    size_t specs_cap = 0, specs_len = 0;
+    uint32_t v_embd = 0, v_ff = 0, v_ff_pad = 0, v_layers = 0, v_heads = 0;
+    uint32_t v_patch = 0, v_merge = 0, v_proj_dim = 0;
+    float v_eps = 1.0e-6f;
+
+    uint64_t cap = 64, nt = 0;
+    p36_tensor *ts = calloc((size_t)cap, sizeof(*ts));
+    if (!ts) {
+        munmap(map, (size_t)fsz);
+        close(fd);
+        return false;
+    }
+    bool ok = true;
+    char *kbuf = NULL, *vbuf = NULL;
+    size_t kcap = 0, vcap = 0;
+    if (!bcq_j_eat(&c, '}')) {
+        for (;;) {
+            bcq_j_ws(&c);
+            if (c.p >= c.end || *c.p != '"') { ok = false; break; }
+            const char *kstart = c.p + 1;
+            size_t klen = 0;
+            if (!bcq_j_str_buf(&c, &kbuf, &kcap, &klen) || !bcq_j_eat(&c, ':')) { ok = false; break; }
+            if (strcmp(kbuf, "__metadata__") == 0) {
+                if (!bcq_j_eat(&c, '{')) { ok = false; break; }
+                if (!bcq_j_eat(&c, '}')) {
+                    char *mk = NULL;
+                    size_t mkcap = 0;
+                    for (;;) {
+                        size_t mklen = 0, mvlen = 0;
+                        if (!bcq_j_str_buf(&c, &mk, &mkcap, &mklen) || !bcq_j_eat(&c, ':')) { ok = false; break; }
+                        if (strcmp(mk, "bcq_specs") == 0) {
+                            if (!bcq_j_str_buf(&c, &specs_json, &specs_cap, &specs_len)) { ok = false; break; }
+                        } else {
+                            if (!bcq_j_str_buf(&c, &vbuf, &vcap, &mvlen)) { ok = false; break; }
+                            if (strcmp(mk, "bcq_vision_format") == 0) snprintf(fmt_ver, sizeof(fmt_ver), "%s", vbuf);
+                            else if (strcmp(mk, "general.architecture") == 0) snprintf(arch, sizeof(arch), "%s", vbuf);
+                            else if (strcmp(mk, "clip.projector_type") == 0) snprintf(proj, sizeof(proj), "%s", vbuf);
+                            else if (strcmp(mk, "clip.vision.embedding_length") == 0) v_embd = (uint32_t)strtoul(vbuf, NULL, 10);
+                            else if (strcmp(mk, "clip.vision.feed_forward_length") == 0) v_ff = (uint32_t)strtoul(vbuf, NULL, 10);
+                            else if (strcmp(mk, "clip.vision.feed_forward_padded") == 0) v_ff_pad = (uint32_t)strtoul(vbuf, NULL, 10);
+                            else if (strcmp(mk, "clip.vision.block_count") == 0) v_layers = (uint32_t)strtoul(vbuf, NULL, 10);
+                            else if (strcmp(mk, "clip.vision.attention.head_count") == 0) v_heads = (uint32_t)strtoul(vbuf, NULL, 10);
+                            else if (strcmp(mk, "clip.vision.patch_size") == 0) v_patch = (uint32_t)strtoul(vbuf, NULL, 10);
+                            else if (strcmp(mk, "clip.vision.spatial_merge_size") == 0) v_merge = (uint32_t)strtoul(vbuf, NULL, 10);
+                            else if (strcmp(mk, "clip.vision.projection_dim") == 0) v_proj_dim = (uint32_t)strtoul(vbuf, NULL, 10);
+                            else if (strcmp(mk, "clip.vision.attention.layer_norm_epsilon") == 0) v_eps = strtof(vbuf, NULL);
+                        }
+                        if (bcq_j_eat(&c, ',')) continue;
+                        if (!bcq_j_eat(&c, '}')) ok = false;
+                        break;
+                    }
+                    free(mk);
+                    if (!ok) break;
+                }
+            } else {
+                if (nt == cap) {
+                    cap *= 2u;
+                    ts = xrealloc(ts, (size_t)cap * sizeof(*ts));
+                }
+                p36_tensor *t = &ts[nt];
+                memset(t, 0, sizeof(*t));
+                t->name.ptr = kstart;
+                t->name.len = klen;
+                char dtype[16] = {0};
+                uint64_t rshape[4] = {0};
+                uint32_t nd = 0;
+                uint64_t o0 = 0, o1 = 0;
+                if (!bcq_j_eat(&c, '{')) { ok = false; break; }
+                if (!bcq_j_eat(&c, '}')) {
+                    char *fk = NULL;
+                    size_t fkcap = 0;
+                    for (;;) {
+                        size_t fklen = 0;
+                        if (!bcq_j_str_buf(&c, &fk, &fkcap, &fklen) || !bcq_j_eat(&c, ':')) { ok = false; break; }
+                        if (strcmp(fk, "dtype") == 0) {
+                            if (!bcq_j_str_fixed(&c, dtype, sizeof(dtype))) { ok = false; break; }
+                        } else if (strcmp(fk, "shape") == 0) {
+                            if (!bcq_j_eat(&c, '[')) { ok = false; break; }
+                            if (!bcq_j_eat(&c, ']')) {
+                                for (;;) {
+                                    int64_t dv = 0;
+                                    if (!bcq_j_i64(&c, &dv) || dv < 0) { ok = false; break; }
+                                    if (nd < 4u) rshape[nd++] = (uint64_t)dv;
+                                    if (bcq_j_eat(&c, ',')) continue;
+                                    if (!bcq_j_eat(&c, ']')) ok = false;
+                                    break;
+                                }
+                                if (!ok) break;
+                            }
+                        } else if (strcmp(fk, "data_offsets") == 0) {
+                            int64_t a = 0, b = 0;
+                            if (!bcq_j_eat(&c, '[') || !bcq_j_i64(&c, &a) || !bcq_j_eat(&c, ',') ||
+                                !bcq_j_i64(&c, &b) || !bcq_j_eat(&c, ']') || a < 0 || b < a) {
+                                ok = false;
+                                break;
+                            }
+                            o0 = (uint64_t)a;
+                            o1 = (uint64_t)b;
+                        } else if (!bcq_j_skip(&c)) {
+                            ok = false;
+                            break;
+                        }
+                        if (bcq_j_eat(&c, ',')) continue;
+                        if (!bcq_j_eat(&c, '}')) ok = false;
+                        break;
+                    }
+                    free(fk);
+                    if (!ok) break;
+                }
+                if (data_base + o1 > fsz) { ok = false; break; }
+                t->abs_offset = data_base + o0;
+                t->bytes = o1 - o0;
+                if (strcmp(dtype, "F32") == 0) t->type = P36_TENSOR_F32;
+                else if (strcmp(dtype, "F16") == 0) t->type = P36_TENSOR_F16;
+                else if (strcmp(dtype, "U8") == 0) t->type = P36_TENSOR_BCQ_Q8R;
+                else { ok = false; break; }
+                /* Reverse outermost-first safetensors shape -> GGUF dim[0]=in, dim[1]=out. */
+                t->ndim = nd;
+                uint64_t elems = 1u;
+                for (uint32_t i = 0; i < nd; i++) {
+                    t->dim[i] = rshape[nd - 1u - i];
+                    elems *= t->dim[i];
+                }
+                t->elements = elems;
+                if (t->bytes > m->max_tensor_bytes) m->max_tensor_bytes = t->bytes;
+                nt++;
+            }
+            if (bcq_j_eat(&c, ',')) continue;
+            if (!bcq_j_eat(&c, '}')) ok = false;
+            break;
+        }
+    }
+    free(kbuf);
+    free(vbuf);
+
+    /* Apply bcq_specs: {name: [codec_id, in_dim, out_dim, sc_off_w], ...}. */
+    if (ok && specs_json && specs_len > 0) {
+        bcq_jcur sc = { specs_json, specs_json + specs_len };
+        char *sk = NULL;
+        size_t skcap = 0;
+        if (!bcq_j_eat(&sc, '{')) ok = false;
+        else if (!bcq_j_eat(&sc, '}')) {
+            for (;;) {
+                size_t sklen = 0;
+                int64_t cid = 0, ind = 0, outd = 0, scw = 0, hiw = 0, lpr = 1;
+                if (!bcq_j_str_buf(&sc, &sk, &skcap, &sklen) || !bcq_j_eat(&sc, ':') ||
+                    !bcq_j_eat(&sc, '[') || !bcq_j_i64(&sc, &cid) || !bcq_j_eat(&sc, ',') ||
+                    !bcq_j_i64(&sc, &ind) || !bcq_j_eat(&sc, ',') ||
+                    !bcq_j_i64(&sc, &outd) || !bcq_j_eat(&sc, ',') ||
+                    !bcq_j_i64(&sc, &scw)) {
+                    ok = false;
+                    break;
+                }
+                if (bcq_j_eat(&sc, ',')) {
+                    if (!bcq_j_i64(&sc, &hiw) || !bcq_j_eat(&sc, ',') ||
+                        !bcq_j_i64(&sc, &lpr) || !bcq_j_eat(&sc, ']')) {
+                        ok = false;
+                        break;
+                    }
+                } else if (!bcq_j_eat(&sc, ']')) {
+                    ok = false;
+                    break;
+                }
+                if ((cid != 7 && cid != 8) || ind <= 0 || outd <= 0 || (ind & 127) != 0) {
+                    fprintf(stderr, "p36: BCQ vision unsupported codec/shape for %s (cid=%lld in=%lld out=%lld)\n",
+                            sk, (long long)cid, (long long)ind, (long long)outd);
+                    ok = false;
+                    break;
+                }
+                p36_tensor *found = NULL;
+                for (uint64_t i = 0; i < nt; i++) {
+                    if (ts[i].name.len == sklen && memcmp(ts[i].name.ptr, sk, sklen) == 0) {
+                        found = &ts[i];
+                        break;
+                    }
+                }
+                uint64_t expect_bytes = (cid == 8)
+                    ? ((uint64_t)outd * (uint64_t)ind + (uint64_t)outd * ((uint64_t)ind >> 7u) * 2u)
+                    : ((uint64_t)outd * ((uint64_t)ind >> 5u) * 24u + (uint64_t)outd * ((uint64_t)ind >> 7u) * 2u);
+                if (!found || found->type != P36_TENSOR_BCQ_Q8R || found->bytes < expect_bytes) {
+                    ok = false;
+                    break;
+                }
+                found->type = (cid == 7) ? P36_TENSOR_BCQ_Q6R : P36_TENSOR_BCQ_Q8R;
+                found->ndim = 2u;
+                found->dim[0] = (uint64_t)ind;
+                found->dim[1] = (uint64_t)outd;
+                found->elements = (uint64_t)ind * (uint64_t)outd;
+                if (bcq_j_eat(&sc, ',')) continue;
+                if (!bcq_j_eat(&sc, '}')) ok = false;
+                break;
+            }
+        }
+        free(sk);
+    }
+    free(specs_json);
+
+    if (!ok || strcmp(fmt_ver, "1") != 0 || strcmp(arch, "clip") != 0 || v_proj_dim != P36_N_EMBD) {
+        free(ts);
+        munmap(map, (size_t)fsz);
+        close(fd);
+        return false;
+    }
+
+    m->fd = fd;
+    m->map = (uint8_t *)map;
+    m->map_len = fsz;
+    m->size = m->file_size = fsz;
+    m->owned = true;
+    m->is_bcq = false;
+    m->tensors = ts;
+    m->n_tensors = nt;
+
+    p36_tensor *mm2 = model_find_tensor(m, "mm.2.weight");
+    if (!mm2 || mm2->dim[1] != P36_N_EMBD) {
+        model_close(m);
+        return false;
+    }
+    if (e->variant == P36_VARIANT_INKLING2_LOOP && strcmp(proj, "inkling2v") == 0) {
+        if (v_patch == 0 || v_merge == 0 || v_embd == 0 || v_heads == 0 ||
+            (v_embd % v_heads) != 0 || (v_embd / v_heads) > 128u ||
+            v_layers == 0 || v_ff == 0 || mm2->dim[0] != v_embd * v_merge * v_merge) {
+            model_close(m);
+            return false;
+        }
+        e->vision_kind = 2u;
+        e->vision_patch_size = v_patch;
+        e->vision_spatial_merge = v_merge;
+        e->vision_n_embd = v_embd;
+        e->vision_n_ff = v_ff_pad ? v_ff_pad : v_ff;
+        e->vision_ff_dim = v_ff_pad ? v_ff_pad : v_ff;
+        e->vision_n_layer = v_layers;
+        e->vision_n_head = v_heads;
+        e->vision_ln_eps = v_eps;
+        return true;
+    }
+    if (e->variant != P36_VARIANT_INKLING2_LOOP && strcmp(proj, "qwen3vl_merger") == 0 &&
+        mm2->dim[0] == 4608u) {
+        e->vision_kind = 1u;
+        e->vision_ff_dim = v_ff_pad ? v_ff_pad : (v_ff ? v_ff : 4304u);
+        return true;
+    }
+    model_close(m);
+    return false;
+}
