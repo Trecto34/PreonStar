@@ -49,6 +49,7 @@ int p36_gpu_tensor_copy(p36_gpu_tensor *dst, uint64_t dst_offset,
                           const p36_gpu_tensor *src, uint64_t src_offset,
                           uint64_t bytes);
 int p36_gpu_tensor_fill_zero(p36_gpu_tensor *dst, uint64_t dst_offset, uint64_t bytes);
+int p36_gpu_tensor_fill_u32(p36_gpu_tensor *dst, uint64_t dst_offset, uint64_t bytes, uint32_t value);
 int p36_gpu_vision_stream_init(uint64_t max_weight_bytes);
 int p36_gpu_vision_matmul_f16_disk(p36_gpu_tensor *out, int fd,
                                    uint64_t offset, uint64_t in_dim,
@@ -1717,6 +1718,10 @@ int p36_gpu_qwen4_hc_mean_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *xn,
                                  const p36_gpu_tensor *gate, uint32_t n_tok);
 int p36_gpu_qwen4_hc_combine_tensor(p36_gpu_tensor *x, const p36_gpu_tensor *b,
                                     const p36_gpu_tensor *inject, uint32_t n_tok);
+int p36_gpu_qwen4_hc_combine_norm_tensor(p36_gpu_tensor *out, p36_gpu_tensor *x,
+                                         const p36_gpu_tensor *b, const p36_gpu_tensor *inject,
+                                         const void *model_map, uint64_t model_size,
+                                         uint64_t gamma_offset, uint32_t n_tok, float eps);
 int p36_gpu_qwen4_sigmoid_mul_tensor(p36_gpu_tensor *y, const p36_gpu_tensor *x,
                                      const p36_gpu_tensor *g, uint32_t n);
 int p36_gpu_qwen4_ple_tensor(p36_gpu_tensor *x,
@@ -1800,6 +1805,9 @@ int p36_gpu_bcq_hc_down_lo_tensor(p36_gpu_tensor *lo, p36_gpu_tensor *inj,
                                   const p36_gpu_tensor *xn, int32_t dense_id, uint32_t M);
 int p36_gpu_bcq_hc_up_mean_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *lo,
                                   const p36_gpu_tensor *xn, int32_t dense_id, uint32_t M);
+int p36_gpu_bcq_router_topk_dedup_tensor(p36_gpu_tensor *selected, p36_gpu_tensor *weights,
+                                         const p36_gpu_tensor *logits, uint32_t n_expert,
+                                         uint32_t n_used, uint32_t n_tok, float route_scale);
 int p36_gpu_bcq_moe_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *x,
                            const p36_gpu_tensor *topk_ids, const p36_gpu_tensor *topk_wts,
                            const p36_gpu_tensor *shared_out, const p36_gpu_tensor *shared_scalar,
@@ -1819,6 +1827,10 @@ int p36_gpu_bcq_has_flashhead(void);
  * cold rows of `out` are not written.  0 when dense_id is not a bucketed head. */
 int p36_gpu_bcq_dense_hot_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *x,
                                  int32_t dense_id, uint32_t M);
+int p36_gpu_bcq_register_draft_scripts(int32_t hot_id, const uint8_t *vocab_cats, uint32_t V);
+int p36_gpu_bcq_dense_hot_masked_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *x,
+                                        int32_t dense_id, uint32_t M, uint8_t script_mask,
+                                        uint8_t *last_gpu_mask);
 int p36_gpu_bcq_register_head_bucket(int32_t hot_id, int32_t cold_id, const uint32_t *perm, uint32_t V);
 #define P36_GPU_FH_TOPK 32u
 int p36_gpu_bcq_flashhead_top2(const p36_gpu_tensor *h, uint32_t top_p,

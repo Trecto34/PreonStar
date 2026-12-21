@@ -24,6 +24,8 @@ layout(push_constant) uniform PC {
     uint M, K, I, top_k;
 } pc;
 
+shared uint sh_pv3[64];
+
 float read_scale(uint base_sc, uint row, uint g, uint ng) {
     const uint si = row * ng + g;
     const f16vec2 sp = unpackFloat2x16(w1[base_sc + (si >> 1u)]);
@@ -45,10 +47,27 @@ float read_scale_sel(uint base_sc, uint row, uint g, uint ng, uint rows, bool u8
 }
 
 /* Pair index = 4-bit code | hi plane bit 4 (pv25, pv3) | second hi plane bit 5 (pv3).
- * pv3's 64 entries do not fit one wave32 register: entries 0..31 live in cbreg, 32..63 in cbreg2,
- * so pv3 shuffles both and keeps the one bit 5 names. is_pv3 is uniform, so the branch is too.
- * ponytail: 2 shuffles per pv3 pair; an LDS table would be 1 read if pv3 decode ever shows up hot. */
-float dot_pv(uvec4 w, uvec4 xv[8], uint hv, uint hv2, uint cbreg, uint cbreg2, bool has_hi, bool is_pv3) {
+ * pv3's 64 entries live in shared memory (1 ds_read_b32 vs 2 subgroupShuffles + select). */
+float dot_pv_lds(uvec4 w, uvec4 xv[8], uint hv, uint hv2) {
+    f16vec2 a[4] = f16vec2[4](f16vec2(0.0hf), f16vec2(0.0hf), f16vec2(0.0hf), f16vec2(0.0hf));
+    [[unroll]] for (uint q = 0u; q < 4u; q++) {
+        [[unroll]] for (uint h = 0u; h < 2u; h++) {
+            [[unroll]] for (uint s = 0u; s < 4u; s++) {
+                const uint p = (h << 2u) + s;
+                const uint bit = (q << 3u) + p;
+                const uint idx = ((w[q] >> (4u * p)) & 15u)
+                               | (((hv  >> bit) & 1u) << 4u)
+                               | (((hv2 >> bit) & 1u) << 5u);
+                const f16vec2 v = unpackFloat2x16(sh_pv3[idx]);
+                a[s] = fma(v, unpackFloat2x16(xv[(q << 1u) + h][s]), a[s]);
+            }
+        }
+    }
+    return float(a[0].x) + float(a[0].y) + float(a[1].x) + float(a[1].y)
+         + float(a[2].x) + float(a[2].y) + float(a[3].x) + float(a[3].y);
+}
+
+float dot_pv(uvec4 w, uvec4 xv[8], uint hv, uint cbreg, bool has_hi) {
     f16vec2 a[4] = f16vec2[4](f16vec2(0.0hf), f16vec2(0.0hf), f16vec2(0.0hf), f16vec2(0.0hf));
     [[unroll]] for (uint q = 0u; q < 4u; q++) {
         [[unroll]] for (uint h = 0u; h < 2u; h++) {
@@ -57,12 +76,7 @@ float dot_pv(uvec4 w, uvec4 xv[8], uint hv, uint hv2, uint cbreg, uint cbreg2, b
                 const uint bit = (q << 3u) + p;
                 uint idx = (w[q] >> (4u * p)) & 15u;
                 if (has_hi) idx |= ((hv >> bit) & 1u) << 4u;
-                uint e = subgroupShuffle(cbreg, idx);
-                if (is_pv3) {
-                    const uint e2 = subgroupShuffle(cbreg2, idx);
-                    e = ((hv2 >> bit) & 1u) != 0u ? e2 : e;
-                }
-                const f16vec2 v = unpackFloat2x16(e);
+                const f16vec2 v = unpackFloat2x16(subgroupShuffle(cbreg, idx));
                 a[s] = fma(v, unpackFloat2x16(xv[(q << 1u) + h][s]), a[s]);
             }
         }
@@ -88,15 +102,22 @@ float dot_nf4(uvec4 w, uvec4 xv[4], uint cbreg) {
 void main() {
     const uint m = gl_WorkGroupID.z;
     const uint slot = gl_WorkGroupID.y;
-    const uint r = gl_WorkGroupID.x * 8u + (gl_LocalInvocationID.x >> 5u);
+    const uint lid = gl_LocalInvocationID.x;
+    const uint r = gl_WorkGroupID.x * 8u + (lid >> 5u);
     const uint j = gl_SubgroupInvocationID; /* 0..31 = LPR=32 */
-    if (m >= pc.M || slot >= pc.top_k || r >= pc.I) return;
+    if (m >= pc.M || slot >= pc.top_k) return;
 
     const uint exp_id = topk_ids[m * pc.top_k + slot];
     const uint et_off = exp_id * 8u;
     const uint cid_raw = et[et_off + 0u];
     const bool u8sc   = (cid_raw & 0x100u) != 0u;   /* V5-2A expert u8 group scales */
     const uint cid    = cid_raw & 0xffu;
+    const bool is_pv3 = (cid == 4u);
+    if (is_pv3) {
+        if (lid < 64u) sh_pv3[lid] = cb[128u + lid];
+        barrier();
+    }
+    if (r >= pc.I) return;
     const uint srows  = 2u * pc.I;   /* rows in this matrix: where the f16 row-super-scale array starts */ /* uniform across WG! */
     const uint base_w = et[et_off + 1u];
     const uint hi_w   = et[et_off + 2u];
@@ -111,9 +132,7 @@ void main() {
     if (cid >= 2u && cid <= 4u) {
         /* pv2 / pv25 / pv3: WPL=64, LPR=32, nl=K/64 (32 for K=2048 -> T=1) */
         const bool has_hi = (cid >= 3u);
-        const bool is_pv3 = (cid == 4u);
-        const uint cbreg  = is_pv3 ? cb[128u + j] : (has_hi ? cb[64u + j] : cb[32u + (j & 15u)]);
-        const uint cbreg2 = is_pv3 ? cb[160u + j] : 0u;
+        const uint cbreg  = has_hi ? cb[64u + j] : cb[32u + (j & 15u)];
         const uint nl = pc.K >> 6u;
         const uint hi2 = 2u * pc.I * nl; /* pv3 bit-5 plane follows the bit-4 plane (rows = 2I) */
         const uint T = nl >> 5u;
@@ -126,12 +145,17 @@ void main() {
             const uvec4 wu = w4[bw4 + r_up * nl + li];
             const uint hvg = has_hi ? w1[base_w + hi_w + r    * nl + li] : 0u;
             const uint hvu = has_hi ? w1[base_w + hi_w + r_up * nl + li] : 0u;
-            const uint hvg2 = is_pv3 ? w1[base_w + hi_w + hi2 + r    * nl + li] : 0u;
-            const uint hvu2 = is_pv3 ? w1[base_w + hi_w + hi2 + r_up * nl + li] : 0u;
             const float sg = read_scale_sel(base_sc, r,    li >> 1u, ng, srows, u8sc);
             const float su = read_scale_sel(base_sc, r_up, li >> 1u, ng, srows, u8sc);
-            ag += sg * dot_pv(wg, xv, hvg, hvg2, cbreg, cbreg2, has_hi, is_pv3);
-            au += su * dot_pv(wu, xv, hvu, hvu2, cbreg, cbreg2, has_hi, is_pv3);
+            if (is_pv3) {
+                const uint hvg2 = w1[base_w + hi_w + hi2 + r    * nl + li];
+                const uint hvu2 = w1[base_w + hi_w + hi2 + r_up * nl + li];
+                ag += sg * dot_pv_lds(wg, xv, hvg, hvg2);
+                au += su * dot_pv_lds(wu, xv, hvu, hvu2);
+            } else {
+                ag += sg * dot_pv(wg, xv, hvg, cbreg, has_hi);
+                au += su * dot_pv(wu, xv, hvu, cbreg, has_hi);
+            }
         }
     } else {
         /* nf4b (cid == 6): WPL=32, LPR=32, nl=K/32 (64 for K=2048 -> T=2) */

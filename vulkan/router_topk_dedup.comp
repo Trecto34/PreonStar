@@ -1,0 +1,137 @@
+#version 460
+/* Fused router_topk + bcq_moe_dedup for M=2..4, n_expert<=256, n_used<=8 (BCQ verify).
+ * On wave64 (BC-250 / GFX10, gl_NumSubgroups==4): 1 wave64 per token = ZERO barriers and
+ * ZERO LDS traffic across all 8 top-k rounds and fp64 softmax renorm, then a single barrier
+ * before deduplicating <=32 (token, slot) expert IDs in LDS.
+ * Wave32 GPUs (gl_NumSubgroups==8) fall back to 2-subgroup LDS combine per token. */
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer Logits { float logits[]; };
+layout(set = 0, binding = 1) writeonly buffer Selected { uint selected[]; };
+layout(set = 0, binding = 2) writeonly buffer Weights { float wout[]; };
+layout(set = 0, binding = 3) writeonly buffer UE { uint uniq_exp[]; };
+layout(set = 0, binding = 4) writeonly buffer UM { uint uniq_mask[]; };
+layout(set = 0, binding = 5) writeonly buffer HDR { uint hdr[]; };
+
+layout(push_constant) uniform Push {
+    uint n_expert;
+    uint n_used;
+    uint n_tok;
+    float route_scale;
+} pc;
+
+shared float subv[2][4][2];
+shared uint  subi[2][4][2];
+shared float sh_exp[4][8];
+shared uint  sh_sel[32];
+
+void main(void) {
+    const uint lid  = gl_LocalInvocationID.x;
+    const uint tok  = lid >> 6u;
+    const uint tlid = lid & 63u;
+    const uint nsub = gl_NumSubgroups;
+    const bool wave64 = (nsub == 4u);
+
+    if (lid < 32u) sh_sel[lid] = 0xffffffffu;
+
+    const bool active_tok = (tok < pc.n_tok);
+    const uint base = tok * pc.n_expert;
+    float v0 = (active_tok && tlid        < pc.n_expert) ? logits[base + tlid]        : -1.0 / 0.0;
+    float v1 = (active_tok && tlid + 64u  < pc.n_expert) ? logits[base + tlid + 64u]  : -1.0 / 0.0;
+    float v2 = (active_tok && tlid + 128u < pc.n_expert) ? logits[base + tlid + 128u] : -1.0 / 0.0;
+    float v3 = (active_tok && tlid + 192u < pc.n_expert) ? logits[base + tlid + 192u] : -1.0 / 0.0;
+
+    uint my_win = 0u;
+    float my_winv = 0.0;
+    float maxv = 0.0;
+
+    for (uint k = 0u; k < pc.n_used; k++) {
+        float lm = v0;
+        uint li = tlid;
+        if (v1 > lm) { lm = v1; li = tlid + 64u; }
+        if (v2 > lm) { lm = v2; li = tlid + 128u; }
+        if (v3 > lm) { lm = v3; li = tlid + 192u; }
+
+        float m = subgroupMax(lm);
+        uint cand = (lm == m) ? li : 0xffffffffu;
+        uint bi = subgroupMin(cand);
+
+        if (!wave64) {
+            const uint tsub = (lid >> 5u) & 1u;
+            const uint buf = k & 1u;
+            if (gl_SubgroupInvocationID == 0u) {
+                subv[buf][tok][tsub] = m;
+                subi[buf][tok][tsub] = bi;
+            }
+            barrier();
+            const float m0 = subv[buf][tok][0], m1 = subv[buf][tok][1];
+            const uint i0 = subi[buf][tok][0], i1 = subi[buf][tok][1];
+            const bool pick1 = (m1 > m0 || (m1 == m0 && i1 < i0));
+            m = pick1 ? m1 : m0;
+            bi = pick1 ? i1 : i0;
+        }
+
+        if (k == 0u) maxv = m;
+        if (tlid == k) {
+            my_win = bi;
+            my_winv = m;
+        }
+        if ((bi & 63u) == tlid) {
+            const uint slot = bi >> 6u;
+            if (slot == 0u) v0 = -1.0 / 0.0;
+            else if (slot == 1u) v1 = -1.0 / 0.0;
+            else if (slot == 2u) v2 = -1.0 / 0.0;
+            else v3 = -1.0 / 0.0;
+        }
+    }
+
+    const float my_exp = (active_tok && tlid < pc.n_used) ? exp(my_winv - maxv) : 0.0;
+    double sum = 0.0;
+    if (wave64) {
+        for (uint i = 0u; i < pc.n_used; i++) sum += double(subgroupShuffle(my_exp, i));
+    } else {
+        if (active_tok && tlid < pc.n_used) sh_exp[tok][tlid] = my_exp;
+        barrier();
+        for (uint i = 0u; i < pc.n_used; i++) sum += double(sh_exp[tok][i]);
+    }
+    if (active_tok && tlid < pc.n_used) {
+        if (sum < 6.103515625e-5) sum = 6.103515625e-5;
+        const uint p = tok * pc.n_used + tlid;
+        selected[p] = my_win;
+        wout[p] = float(double(my_exp) / sum) * pc.route_scale;
+        sh_sel[p] = my_win;
+    }
+    barrier();
+
+    const uint n = pc.n_tok * pc.n_used;
+    if (gl_SubgroupID == 0u) {
+        bool is_head = false;
+        uint my_exp_id = 0xffffffffu;
+        uint mask = 0u;
+        if (lid < n) {
+            my_exp_id = sh_sel[lid];
+            is_head = true;
+            for (uint j = 0u; j < lid; j++) {
+                if (sh_sel[j] == my_exp_id) { is_head = false; break; }
+            }
+            if (is_head) {
+                for (uint j = lid; j < n; j++) {
+                    if (sh_sel[j] == my_exp_id) mask |= (1u << j);
+                }
+            }
+        }
+        const uvec4 bal = subgroupBallot(is_head);
+        if (is_head) {
+            const uint low_mask = (lid == 0u) ? 0u : ((1u << lid) - 1u);
+            const uint u = uint(bitCount(bal.x & low_mask));
+            uniq_exp[u] = my_exp_id;
+            uniq_mask[u] = mask;
+        }
+        if (lid == 0u) hdr[0] = uint(bitCount(bal.x));
+    }
+}

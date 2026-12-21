@@ -423,6 +423,7 @@ void p36_gpu_cleanup(void) {
     p36_vk_kernel_destroy(&p36_vk.delta_net_decode);
     p36_vk_kernel_destroy(&p36_vk.delta_net_decode_reg);
     p36_vk_kernel_destroy(&p36_vk.delta_net_decode_reg_f16);
+    p36_vk_kernel_destroy(&p36_vk.delta_net_decode_reg_coal_f16);
     p36_vk_kernel_destroy(&p36_vk.delta_net_fast);
     p36_vk_kernel_destroy(&p36_vk.delta_net);
     p36_vk_kernel_destroy(&p36_vk.delta_gates);
@@ -729,7 +730,7 @@ int p36_gpu_tensor_copy(p36_gpu_tensor *dst, uint64_t dst_offset,
     return 1;
 }
 
-int p36_gpu_tensor_fill_zero(p36_gpu_tensor *dst, uint64_t dst_offset, uint64_t bytes) {
+int p36_gpu_tensor_fill_u32(p36_gpu_tensor *dst, uint64_t dst_offset, uint64_t bytes, uint32_t value) {
     if (!bytes) return 1;
     if (!p36_gpu_tensor_range_ok(dst, dst_offset, bytes)) return 0;
     if (p36_vk.ready && dst) {
@@ -762,7 +763,7 @@ int p36_gpu_tensor_fill_zero(p36_gpu_tensor *dst, uint64_t dst_offset, uint64_t 
                 }
             }
             if (ok) {
-                vkCmdFillBuffer(cmd, dst_root->buffer, root_dst_offset, bytes, 0u);
+                vkCmdFillBuffer(cmd, dst_root->buffer, root_dst_offset, bytes, value);
                 dst_root->write_gen = ++p36_vk_write_gen_next;   /* a fill is a write too: derived caches must miss */
                 p36_vk_hazard_transfer = true;
                 dst_root->last_use_seq = p36_vk_submit_seq + 1;
@@ -770,17 +771,22 @@ int p36_gpu_tensor_fill_zero(p36_gpu_tensor *dst, uint64_t dst_offset, uint64_t 
                 p36_vk_hazard_add(p36_vk_hazard_written, &p36_vk_hazard_written_n, dst_root, root_dst_offset, root_dst_offset + bytes);
                 p36_vk_note_written_tensor(dst_root);
                 p36_vk_prof_dispatches++;
-                p36_vk_prof_op_add("tensor_zero", 1, 0, 1, 0, 0, 0, 0);
+                p36_vk_prof_op_add(value == 0u ? "tensor_zero" : "tensor_fill", 1, 0, 1, 0, 0, 0, 0);
                 if (++p36_vk_batch_count >= P36_VK_BATCH_FLUSH_AT) ok = p36_vk_submit_eager_unlocked();
             }
             pthread_mutex_unlock(&p36_vk_mu);
             return ok;
         }
     }
+    if (value != 0u) return 0;
     unsigned char *dstp = p36_vk_tensor_contents_labeled(dst, "submit_wait_tensor_zero");
     if (!dstp) return 0;
     memset(dstp + dst_offset, 0, (size_t)bytes);
     return 1;
+}
+
+int p36_gpu_tensor_fill_zero(p36_gpu_tensor *dst, uint64_t dst_offset, uint64_t bytes) {
+    return p36_gpu_tensor_fill_u32(dst, dst_offset, bytes, 0u);
 }
 
 int p36_gpu_begin_commands(void) {

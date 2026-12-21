@@ -442,3 +442,68 @@ Qualification:
   - **MTP off:** **PASS**, **960.7 t/s** sustained prefill (32.0 s), **91.0 t/s** decode
   - **MTP on (`--mtp-draft 5 --mtp-margin 1.0`):** **PASS**, **840.5 t/s** sustained prefill (36.6 s), **133.9 t/s** decode
 - Parity: `tests/qwen4_parity` 64-tok (`chunk=64` vs exact `M=1` `chunk=1`) 4/4 greedy match (top-1 logprob within `0.004–0.018` nat); `make check` ok.
+
+## Post-P9 Decode & MTP Optimization (BCQ-M, BC-250, 2026-12-21) — PASS (+18.0% greedy / +15.9% med, +18.7% mean chat MTP)
+
+Measured on Qwen 4 BCQ-M (`unbound14-bcq-m`, AMD BC-250 GFX1013, 40 CU, RADV Mesa 26.3.2,
+`cyan-skillfish-governor-smu` active, 64K SealKV K4V2 `--prefill-chunk 1024 --mtp-draft 5 --mtp-margin 1.0`).
+Experiment workspace and full JSONL ledger: `experiments/bcqm-opt-20261221/PLAN.md`.
+
+### Kept changes (10 files, 0 temp env knobs)
+
+- **Round 1 — `pv3` LDS codebook + `BM=4/8` `f16vec2` (`v_pk_fma_f16`):**
+  - `vulkan/bcq_moe_gate_up.comp` (E2a): 64-entry `sh_pv3[64]` in LDS (`131.03 → 98.66 ms`, **−24.7%**, bit-exact).
+  - `vulkan/bcq_moe_down.comp` (E2b): 64-entry `sh_pv3[64]` in LDS (`79.19 → 59.72 ms`, **−24.6%**, bit-exact).
+  - `vulkan/bcq_dense.comp` (E8a + E10c): `f16vec2` inner accumulators for `q6r_m4` (`108.80 → 99.88 ms`, **−8.2%**) and `nf4b_perm_m8` (`29.88 → 27.75 ms`, **−7.2%**, KLD `0.000000`).
+  - `vulkan/bcq_dense_f32in.comp` (E10a/E10b): `r`-outer `f16vec2` (1× `unpack8` per weight) for `BM==4 && RN==4` (`q8r_f32_m4`: `95.72 → 83.15 ms`, **−13.1%**; `q8r_perm_m4`: `20.98 → 16.87 ms`, **−19.6%**, KLD `0.000001`).
+  - `vulkan/bcq_hc_up_mean.comp` (E9a): `BM==4` `f16vec2` `lx[4][8]` (`45.32 → 33.26 ms`, **−26.6%**).
+- **Round 2 — L2 v2 GPU MoE expert dedup + pruned L3 `BM==2` `f16vec2`:**
+  - `vulkan/bcq_moe_dedup.comp`, `vulkan/bcq_moe_gate_up_dedup.comp`, `vulkan/bcq_moe_down_dedup.comp`, `src/vulkan/vk_16_bcq.inc`, `Makefile`: deduplicates routed experts for `M=2..4, top_k <= 8` (27.0% duplicate rate measured across 1,200 layer calls). Sequential `dot_pv_lds` with `xv[8]` preloaded keeps full RDNA1 occupancy and bit-exact parity (`gu`: `95.84 → 91.93 ms`, `dn`: `57.85 → 49.07 ms`, `dedup`: `6.25 ms`, total decode GPU `657.69 → 651.52 ms`, **mean KLD = −0.000003, top-1 = 100.000%**).
+  - `vulkan/bcq_hc_up_mean.comp` + `vulkan/bcq_dense_f32in.comp` (`BM==2`): `hc_up_mean_m2` (`184.85 → 173.55 ms`, **−6.1%**), `q8r_f32_m2` (`494.50 → 484.37 ms`, **−2.0%**), plus `q8r_perm_m2`. Total 128× `M=2` GPU time `2864.64 → 2838.62 ms`. (`q6r_m2` reverted after regressing `658.56 → 673.37 ms`.)
+
+- **Round 3 — Dynamic script-masked MTP draft head (`bcq_dense_q8r_perm_act_m1`):**
+  - `vulkan/bcq_dense_f32in.comp` (`#ifdef ACT_ROWS`), `Makefile`, `p36_gpu.h`, `src/vulkan/vk_06_prof_report.inc` (`p36_gpu_tensor_fill_u32`), `src/vulkan/vk_16_bcq.inc`, `src/core/core_00_f16_to_f32.inc`, `src/core/core_12_cpu_runtime_free.inc`, `src/core/core_15_03_qwen4_stage_layers.inc`.
+  - Keeps `en_ascii` (`id < 151936` + common punctuation/math) + `special` always active (`36,447 / 72,700` rows, `50.1%` for EN/code/JSON); auto-enables `latin_ext` (`48,976`, `67.4%` for PT/ES), `cjk` (`47,290`, `65.0%` for ZH), `cyrillic`, `arabic`, or `other_script` from prompt and emitted tokens (self-healing mid-generation, resets on `pos0 == 0`). Zero re-packing, lossless in law (verify always runs the full 248,320-row `lm_head`). `P36_MTP_SCRIPT_HEAD=0` disables.
+  - Draft head GPU time `40.42 → 27.25 ms` (**−32.6%**), total decode GPU `651.52 → 638.79 ms` (**−14.7%** vs baseline `748.70 ms`).
+  - Multilingual sampled check (`pt/zh/es/ru/en_prose/code_py/json_api`): median `115.60 → 130.11 t/s` (**+12.6%**), mean `131.43 → 135.56 t/s` (**+3.1%**), fixing L4's PT/ZH regression (`pt`: `115.60 → 114.33` sampled, `107.04 → 116.21` greedy).
+
+### Qualification (`final_r3`, clean tree)
+
+| Metric | Baseline (`c98deb8`) | Round 1 (`e10all`) | Round 2 (`final_r2`) | **Round 3 (`final_r3`)** | vs Baseline |
+|---|---:|---:|---:|---:|---:|
+| Greedy MTP (`2K`, `n=128`) | 167.43 t/s | 191.00 t/s | 191.51 t/s | **197.56 t/s** *(196.27–199.17)* | **+18.0%** |
+| Sampled chat MTP (median, `6×256`) | 126.45 t/s | 133.75 t/s | 145.99 t/s | **146.50 t/s** | **+15.9%** |
+| Sampled chat MTP (mean, `6×256`) | 128.03 t/s | 139.74 t/s | 146.32 t/s | **151.91 t/s** | **+18.7%** |
+| Plain `M=1` (guard) | 99.36 t/s | 103.53 t/s | 103.70 t/s | **103.97 t/s** *(103.87–103.99)* | **+4.6%** |
+| Prefill `2K` (MTP / plain) | 1001.4 / 1175.3 | 1020.6 / 1171.0 | 1008.6 / 1200.9 | **1045.2 / 1176.3 t/s** | +4.4% / +0.1% |
+| Startup | 23.09 s | 22.07 s | 22.04 s | **21.05 s** | −2.04 s |
+| Min `MemAvailable` (chat / 43K) | 472.5 / 420.6 MiB | 651.6 / 424.7 MiB | 639.3 / 436.8 MiB | **627.2 / 438.2 MiB** | 0 loops |
+| `43K` 3-needle gate (43,075 tok, MTP on) | — | 3/3 exact (42.09 s) | 3/3 exact (41.93 s) | **3/3 exact** (42.24 s) | PASS |
+
+Per-prompt chat MTP (`final_r3`): `code_c` `163.87`, `code_py` `144.52`, `prose_tech` `136.48`, `prose_hist` `118.14`, `json_api` `200.00`, `qa_math` `148.47` t/s.
+
+- **Round 4 — `bcq_hc_down_lo_m4` `r`-outer `f16vec2`, fused `router_topk_dedup`, E3 coalesced `delta_net` (`final_r4`, decode GPU `634.20 ms`, `−15.3%` vs baseline):**
+  - `vulkan/bcq_q8r_1row.comp` (`HC_LO`-only `BM==4 && RN==4`): `34.63 → 32.16 ms` (**−7.1%**); `M=4` KLD `0.010905`, `top1 = 98.031%`, `dNLL = -0.0161` (`q8r_1row_m4` kept FP32).
+  - `vulkan/router_topk_dedup.comp` (wave64 + `subgroupBallot`, skips `bcq_moe_dedup` for `M=2..4`): `10.28 → 9.57 ms` (**−6.9%**), −1,320 dispatches, `0.000000` extra KLD.
+  - `vulkan/delta_net_decode_reg_coal.comp` (E3 coalesced `j`-inner, gated `n_tok <= 4`): `13.06 → 11.68 ms` (**−10.6%**), `0.000000` extra KLD; prefill untouched (`59.29 ms`).
+  - Rejected `q6r_m4` `RN=2/4`: regressed `99.71 → 120.71 / 131.76 ms`. Reverted.
+  - **`final_r4` (`bench_suite.py`):** greedy MTP **`196.34 t/s`** (`195.72–198.14`, +17.3%), sampled chat MTP median **`145.31 t/s`** / mean **`148.83 t/s`** (`json_api 197.77`, `code_c 160.04`, 0 loops, `632.1 MiB` free), plain `M=1` **`104.82 t/s`** (`104.68–105.33`, **+5.5%**), prefill `2K` `996.3 / 1191.5 t/s`, startup `21.06 s`, **43K 3-needle 3/3 exact** (`42.12 s`, `405.3 MiB` free).
+
+- **Round 5 — Fused `qwen4_hc_combine_norm` (`vec4` + `subgroupAdd`) + single-dispatch `-DU8_SC` MoE dedup (`final_r5`, decode GPU `630.31 ms`, `−15.8%` vs baseline):**
+  - `vulkan/qwen4_hc_combine_norm.comp` (`P36_HC_COMBINE_NORM=0` fallback): `combine` + `norm` decode `11.963 → 7.619 ms` (**−36.3%**, **−2,881** decode barriers `38,632 → 35,751`), prefill+decode `82.23 → 54.13 ms` (**−34.2%**); host `record_ms` `87.7 → 77.7 ms`. KLD bisect (254 tokens): exact-order scalar `0.000006` (`100%`), scalar `subgroupAdd` `0.017982`, `vec4` `sh[256]` `0.024085`, `vec4 + subgroupAdd` `0.019432` (PPL `11.5730` vs `11.5279`).
+  - `vulkan/bcq_moe_{gate_up,down}_dedup.comp` (`-DU8_SC` → `*_u8.spv`, auto-selected when every expert in the layer has `u8` scales): `gu` `92.647 → 91.091 ms` (**−1.7%**), `dn` `49.304 → 47.766 ms` (**−3.1%**), bit-exact, zero extra dispatches/barriers.
+  - Rejected: 2-dispatch `pv3_u8` + `other_u8` split (`gu` `92.65 → 97.85 ms`, `dn` `49.30 → 53.12 ms`; RADV raised VGPRs `80→128` / `64→80` + 2× WGs) and `xv[2]` / `[[dont_unroll]] while(rem)` dedup loops (`gu_u8_xv2` `103.3 ms`, `dn_loop_u8` `54.6 ms`).
+  - **`final_r5` (`bench_suite.py`):** sampled chat MTP median **`148.95 t/s`** / mean **`152.63 t/s`** (**+17.8% / +19.2%** vs base, 0 loops, `473.5 MiB` free), plain `M=1` **`105.29 t/s`** (`105.23–106.07`, **+6.0%**), greedy MTP `2K` **`194.21 t/s`** (`193.89–194.85`, +16.0%; 1 extra MTP step from 1-ULP `subgroupAdd` shift), startup `21.10 s`. (43K 3-needle gate not re-run; passed 3/3 on `final_r4`.)
+
+### Parity (`p36-perplexity --kld-base`, 254 tokens)
+
+- Round 1 `e10all` vs `orig M=4`: `mean KLD = 0.012164`, `max = 0.167143`, `top1 = 97.244%`, `dNLL = -0.0021` (tighter than shipped prefill `chunk=256` vs `M=4`: `mean KLD = 0.017340`, `max = 0.255073`, `top1 = 94.882%`, `dNLL = +0.0119`).
+- Round 2 L2 v2 (`dedup=1` vs `dedup=0`, `M=4`): `mean KLD = -0.000003`, `median = 0.000000`, `top1 = 100.000%`.
+- Round 2 L3 pruned (`new` vs `orig`, `M=2`): `mean KLD = 0.011133`, `max = 0.200719`, `top1 = 96.063%`, `dNLL = -0.0114`.
+
+### Rejected levers
+
+- **L1 (`pv3` LDS in prefill `bcq_moe_*_grp.comp`):** `gu_grp −0.6%`, `dn_grp +0.2%`, total prefill GPU `+0.9%`. Reverted.
+- **L2 v3–v6:** v3 (4-tok `ag[4]`, VGPR spill: `gu 134.8`, `dn 76.2 ms`), v4 (1/2/3–4 branch: `gu 110.0 ms`), v5 (`dot2` without `x` preload: `dn 60.9 ms`), v6+LPT (`dot2_pv_lds_gu` + LPT order: `mean KLD = 0.010395`, `max = 0.3451`, `top1 = 97.244%`). Kept v2.
+- **L3 `q6r_m2` `f16vec2`:** regressed `658.56 → 673.37 ms` (+14.8 ms). Reverted.
+- **L4 truncating ID-sorted `lm_head_perm[:72700]`:** `47627` (`id < 151936`) lifted English/code (`197.38` greedy / `154.75` chat med), and `31773` lifted English chat mean (`158.65`), but both severely regressed multilingual prompts (PT `134.9 → 116.1 / 109.9`, **−13.9% / −18.5%**; ZH `129.0 → 125.7 / 106.7`, **−2.6% / −17.3%**). Follow-up: re-pack hot rows by frequency while keeping multilingual and special tokens (`248044..248093`).

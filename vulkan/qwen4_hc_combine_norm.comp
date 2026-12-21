@@ -1,0 +1,60 @@
+#version 460
+
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_control_flow_attributes : require
+
+/* Fused Qwen4 hyper-connection combine (mode 0) + grouped RMSNorm (vec4 + subgroupAdd).
+ * Equivalent to qwen4_hc_combine (x += b * 2*sigmoid(inject)) followed by
+ * qwen4_hc_norm (per-stream RMSNorm into y), eliminating the intermediate
+ * dispatch, hazard barrier, and re-read of x[n_tok][4][2048].
+ * Uses 2 vec4 loads/stores per thread (256 threads x 2 x 4 = 2048 floats) and a
+ * single shared-memory barrier after subgroupAdd (works on both wave32 and wave64).
+ * Dispatch: (4 streams, n_tok, 1), local_size_x = 256. */
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer X4 { vec4 x4[]; };
+layout(set = 0, binding = 1) readonly buffer B4 { vec4 b4[]; };
+layout(set = 0, binding = 2) readonly buffer Inject { float inject[]; };
+layout(set = 0, binding = 3) readonly buffer G4 { vec4 g4[]; };
+layout(set = 0, binding = 4) writeonly buffer Out4 { vec4 y4[]; };
+
+layout(push_constant) uniform Push {
+    uint n_tok;
+    float eps;
+} pc;
+
+const uint N_EMBD  = 2048u;
+const uint N_EMBD4 = 512u;
+shared float sh[8];
+
+void main(void) {
+    const uint s = gl_WorkGroupID.x;
+    const uint t = gl_WorkGroupID.y;
+    const uint lid = gl_LocalInvocationID.x;
+    const uint base4 = (t * 4u + s) * N_EMBD4;
+    const uint b_base4 = t * N_EMBD4;
+    const uint g_base4 = s * N_EMBD4;
+    const float w = 2.0 * (1.0 / (1.0 + exp(-inject[t * 4u + s])));
+
+    const vec4 v0 = x4[base4 + lid]        + b4[b_base4 + lid]        * w;
+    const vec4 v1 = x4[base4 + lid + 256u] + b4[b_base4 + lid + 256u] * w;
+    x4[base4 + lid]        = v0;
+    x4[base4 + lid + 256u] = v1;
+
+    const float acc = dot(v0, v0) + dot(v1, v1);
+    const float ssum = subgroupAdd(acc);
+    if (gl_SubgroupInvocationID == 0u) {
+        sh[gl_SubgroupID] = ssum;
+    }
+    barrier();
+
+    float tot = sh[0];
+    for (uint k = 1u; k < gl_NumSubgroups; k++) {
+        tot += sh[k];
+    }
+    const float r = inversesqrt(tot * (1.0 / float(N_EMBD)) + pc.eps);
+    y4[base4 + lid]        = (v0 * r) * g4[g_base4 + lid];
+    y4[base4 + lid + 256u] = (v1 * r) * g4[g_base4 + lid + 256u];
+}

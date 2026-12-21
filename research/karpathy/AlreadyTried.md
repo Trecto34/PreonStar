@@ -5309,3 +5309,53 @@ process at a time; baseline = production binary at HEAD `b013163`):
 
 Next: more reps on a decode-heavy MTP workload (draft 3 / 5 with an MTP head) and the Q8-shexp model,
 then either default it on (drop the gate) or delete the files. Kill it if any token drifts.
+
+## 2026-12-21 — Qwen 4 BCQ-M decode & MTP optimization (Rounds 1–4, BC-250)
+
+Baseline: HEAD `c98deb8` on `/home/server/bcq-models/unbound14-bcq-m` (same layout/recipe/head/MTP as
+`qwen4-35b-bcq-m`), AMD BC-250 (40 CU, GFX1013, RADV Mesa 26.3.2, `cyan-skillfish-governor-smu` active),
+`--ctx 65536 -ctk sealkv4 -ctv sealkv2 --prefill-chunk 1024 --mtp-draft 5 --mtp-margin 1.0`.
+Full workspace & JSONL ledger: `experiments/bcqm-opt-20261221/PLAN.md` and `tests/bcq_bench/RESULTS.md`.
+
+Headline progression (`bench_suite.py`, clean tree, no temp env vars):
+- Baseline -> R1 -> R2 -> R3 -> **R4 (`final_r4`)**:
+  - Decode GPU `total_ms` (`n=128`): `748.70 -> 659.02 -> 651.52 -> 638.79 ->` **`634.20 ms` (-15.3%)**
+  - Greedy MTP (2K, `n=128`): `167.43 -> 191.00 -> 191.51 -> 197.56 ->` **`196.34 t/s` (+17.3%; R3 +18.0%)**
+  - Sampled chat MTP (`6x256`, temp 0.6, top-p 0.95, top-k 20): med `126.45 -> 133.75 -> 145.99 -> 146.50 ->` **`145.31 t/s` (+14.9%)**, mean `128.03 -> 139.74 -> 146.32 -> 151.91 ->` **`148.83 t/s` (+16.2%; R3 +18.7%)**, 0 loops
+  - Plain `M=1` (guard): `99.36 -> 103.53 -> 103.70 -> 103.97 ->` **`104.82 t/s` (+5.5%)**
+  - Prefill 2K (MTP / plain): `1001.4 / 1175.3 ->` **`996.3 / 1191.5 t/s`** (`R3: 1045.2 / 1176.3`)
+  - Startup: `23.09 ->` **`21.06 s`**
+  - 43K SealKV K4V2 3-needle gate (43,075 tok, MTP on): **3/3 exact** (`42.12 s`, `405.3 MiB` min `MemAvailable`)
+
+### ACCEPTED
+
+* **`pv3` 64-entry codebook in LDS (`bcq_moe_gate_up.comp`, `bcq_moe_down.comp`, E2a/E2b):** `131.03 -> 98.66 ms` (-24.7%) and `79.19 -> 59.72 ms` (-24.6%). Byte-identical on both plain and MTP.
+* **`f16vec2` (`v_pk_fma_f16`) on ALU-bound `BM=4/8` dense & HC kernels:**
+  - `bcq_hc_up_mean_m4` (E9a): `45.32 -> 33.26 ms` (-26.6%).
+  - `bcq_dense_q8r_f32_m4` (E10a, `r`-outer 1× `unpack8`): `95.72 -> 83.15 ms` (-13.1%).
+  - `bcq_dense_q8r_perm_m4` (E10b, `r`-outer 1× `unpack8`): `20.98 -> 16.87 ms` (-19.6%, KLD `0.000001`).
+  - `bcq_dense_q6r_m4` (E8a): `108.80 -> 99.88 ms` (-8.2%).
+  - `bcq_dense_nf4b_perm_m8` (E10c): `29.88 -> 27.75 ms` (-7.2%, KLD `0.000000`).
+  - Combined `e10all` vs `orig M=4` (254 tok): mean KLD `0.012164`, top-1 `97.244%`, dNLL `-0.0021` (tighter than shipped prefill `chunk=256` vs `M=4`: `0.017340`, top-1 `94.882%`).
+* **GPU routed-expert dedup for `M=2..4, top_k <= 8` (`bcq_moe_{dedup,gate_up_dedup,down_dedup}.comp`, L2 v2):** 27.0% duplicate experts measured across 1,200 layer calls. Sequential `dot_pv_lds` with `xv[8]` preloaded keeps full RDNA1 occupancy and bit-exact parity (`mean KLD = -0.000003`, `top1 = 100.000%`). `gu` `95.84 -> 91.93 ms`, `dn` `57.85 -> 49.07 ms`, `dedup` `6.25 ms`, total `657.69 -> 651.52 ms`; bracketed untraced A/B `194.32` vs `191.89 / 190.26 t/s`.
+* **`BM=2` `f16vec2` pruned (L3):** `bcq_hc_up_mean_m2` (`184.85 -> 173.55 ms`, -6.1%) and `bcq_dense_q8r_f32_m2` (`494.50 -> 484.37 ms`, -2.0%), plus `q8r_perm_m2`. 128× `M=2` total `2864.64 -> 2838.62 ms`; `M=2` KLD `0.011133`, top-1 `96.063%`, dNLL `-0.0114`.
+* **Dynamic script-masked MTP draft head (`bcq_dense_q8r_perm_act_m1` via `#ifdef ACT_ROWS` in `bcq_dense_f32in.comp`, R3):** `en_ascii` (`id < 151936` + common punctuation/math) + `special` always on (`36,447/72,700`, 50.1% for EN/code/JSON); auto-enables `latin_ext` (`48,976`, 67.4% for PT/ES), `cjk` (`47,290`, 65.0% for ZH), `cyrillic`, `arabic`, `other_script` from prompt and emitted tokens; resets on `pos0 == 0` and uses async `vkCmdFillBuffer(0xff800000u)` (`p36_gpu_tensor_fill_u32`) on mask change. Draft head `40.42 -> 27.25 ms` (-32.6%), decode GPU `651.52 -> 638.79 ms`; multilingual sampled check (`pt/zh/es/ru/en/code/json`) med `115.60 -> 130.11 t/s` (+12.6%), mean `131.43 -> 135.56 t/s` (+3.1%); greedy PT `107.04 -> 116.21 t/s`.
+* **`bcq_hc_down_lo_m4` `r`-outer `f16vec2` (`bcq_q8r_1row.comp`, `HC_LO`-only, R4):** `34.63 -> 32.16 ms` (-7.1%); `M=4` KLD `0.010905`, top-1 `98.031%`, dNLL `-0.0161`.
+* **Fused wave64 `router_topk_dedup.comp` (`subgroupBallot`, skips `bcq_moe_dedup` for `M=2..4`, R4):** `10.28 -> 9.57 ms` (-6.9%), -1,320 dispatches, `0.000000` extra KLD. Note: initially named `bcq_router_topk_dedup.spv`, which matched `"bcq_"` in `p36_vk_force_wave32` and forced 8 cross-subgroup barriers (`10.18 ms`); renaming dropped the prefix match so it runs natively in wave64.
+* **E3 coalesced `j`-inner `delta_net_decode_reg_coal_f16` (gated `n_tok <= 4`, R4):** `13.06 -> 11.68 ms` (-10.6%), `0.000000` extra KLD; prefill (`n_tok > 4`) untouched at `59.29 ms`.
+
+### REJECTED (do not retry without a new reason)
+
+* **E1 `bcq_hc_up_mean_m4` dropping `lx[4][4]`:** `45.57 -> 47.12 ms` (+3.4%; `unpack8` ran 4×).
+* **E3 ungated (running on prefill `n_tok=16..31`):** prefill regressed `71.8 -> 103.4 ms` (fixed in R4 by gating `n_tok <= 4`).
+* **E4a `bcq_dense_q6r_m4` single-buffered FP32:** `108.80 -> 109.74 ms` (+0.9%).
+* **E5/E8c–f `RN=1/2/8` on `q8r_*_m4`:** `RN=4` is a sharp U-shaped sweet spot (e.g. `q8r_f32_m4` `RN=1`: `114.5 ms`, `RN=2`: `94.7 ms`, `RN=8`: `104.8 ms`; `hc_down_lo_m4` `RN=1/2/8`: `57.6/43.0/38.8 ms` vs `34.2 ms`; `w64_m4` `RN=1/2/8`: `38.6/28.0/25.8 ms` vs `22.8 ms`; `perm_m4` `RN=1/2/8`: `32.4/22.5/23.3 ms` vs `21.0 ms`).
+* **E6 `bcq_dense_nf4b_perm_m4` vs `m8`:** `29.9 -> 30.4 ms` (+0.5 ms).
+* **E7a–c `bcq_hc_up_mean_m4` `WG_SIZE=64/128` / `HOIST_W=1`:** flat (`45.3–45.5 ms`).
+* **E9b/c `f16vec2` (non-`r`-outer) on `hc_down_lo_m4` / `q8r_f32_w64_m4`:** total `+2.4 / +10.3 ms`. (Re-tested with `r`-outer in R4: `hc_down_lo_m4` won -7.1%, `q8r_1row_m4` still +0.38 ms -> kept FP32.)
+* **E13 `--mtp-draft 4` / `6`:** `d=4` `160.1 t/s`, `d=6` `143.4 t/s` (jumps into `BM=8`). Keep `d=5 m=1.0`.
+* **L1 `pv3` LDS in prefill `bcq_moe_*_grp.comp`:** `gu_grp -0.6%`, `dn_grp +0.2%`, total prefill GPU `+0.9%` (compute-bound on LDS-tiled MMA). Reverted.
+* **L2 v3–v6 dedup decode-once variants:** v3 (4-tok `ag[4]`, VGPR spill: `gu 134.8`, `dn 76.2 ms`), v4 (1/2/3–4 branch: `gu 110.0`, `dn 50.1 ms`), v5 (`dot2` w/o `x` preload: `gu 90.7`, `dn 60.9 ms`), v6+LPT (`dot2_pv_lds_gu` + LPT order: `gu 91.7`, `dn 49.0`, KLD `0.010395`, max `0.345`, top-1 `97.2%` vs v2 `100.0%`). Kept v2.
+* **L3 `bcq_dense_q6r_m2` `f16vec2`:** regressed `658.56 -> 673.37 ms` (+14.8 ms, DRAM-bound at `M=2`). Reverted.
+* **L4 static truncation of ID-sorted `lm_head_perm[:72700]`:** `47627` (`id < 151936`) lifted EN/code (`197.4` greedy / `154.8` chat med), but regressed PT `134.9 -> 116.1 / 109.9` (-13.9% / -18.5%) and ZH `129.0 -> 125.7 / 106.7` (-2.6% / -17.3%) because multilingual words live at high IDs (`clara` 181994, `memória` 195514, `exemplos` 219491, `modernos` 221206). Superseded by R3 dynamic script-masked draft head.
+* **R4 `bcq_dense_q6r_m4` `RN=2/4` single-buffered `f16vec2`:** regressed `99.71 -> 120.71 / 131.76 ms` (XCOAL reg pressure). Reverted.

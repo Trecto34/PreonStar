@@ -363,7 +363,8 @@ int p36_gpu_delta_net_decode_tensor(p36_gpu_tensor *state,
             return ok;
         } else if (state_dim == 128u && p36_vk_use_delta_decode()) {
             bool reg = state_f16 || p36_vk_use_delta_reg();
-            kernel = state_f16 ? &p36_vk.delta_net_decode_reg_f16 :
+            kernel = (state_f16 && n_tok <= 4u) ? &p36_vk.delta_net_decode_reg_coal_f16 :
+                     state_f16 ? &p36_vk.delta_net_decode_reg_f16 :
                      reg ? &p36_vk.delta_net_decode_reg :
                            &p36_vk.delta_net_decode;
             name = "delta_net_decode";

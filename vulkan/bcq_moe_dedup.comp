@@ -1,0 +1,44 @@
+#version 450
+/* Deduplicate up to 32 (M<=4, top_k<=8) routed expert IDs into (uniq_exp[], uniq_mask[], hdr[0]).
+ * Dispatch: local_size_x = 32, grid = (1, 1, 1).
+ * Each bit p of uniq_mask[u] marks pair index p = m * top_k + slot using uniq_exp[u]. */
+layout(local_size_x = 32) in;
+
+layout(std430, binding = 0) readonly buffer TK { uint topk_ids[]; };
+layout(std430, binding = 1) writeonly buffer UE { uint uniq_exp[]; };
+layout(std430, binding = 2) writeonly buffer UM { uint uniq_mask[]; };
+layout(std430, binding = 3) writeonly buffer HDR { uint hdr[]; };
+
+layout(push_constant) uniform PC {
+    uint M, top_k, _p0, _p1;
+} pc;
+
+shared uint sh_exp[32];
+shared uint sh_cnt;
+
+void main() {
+    const uint lid = gl_LocalInvocationID.x;
+    const uint n = pc.M * pc.top_k;
+    if (lid == 0u) sh_cnt = 0u;
+    sh_exp[lid] = (lid < n) ? topk_ids[lid] : 0xffffffffu;
+    barrier();
+
+    if (lid < n) {
+        const uint my_exp = sh_exp[lid];
+        bool is_head = true;
+        for (uint j = 0u; j < lid; j++) {
+            if (sh_exp[j] == my_exp) { is_head = false; break; }
+        }
+        if (is_head) {
+            uint mask = 0u;
+            for (uint j = lid; j < n; j++) {
+                if (sh_exp[j] == my_exp) mask |= (1u << j);
+            }
+            const uint u = atomicAdd(sh_cnt, 1u);
+            uniq_exp[u] = my_exp;
+            uniq_mask[u] = mask;
+        }
+    }
+    barrier();
+    if (lid == 0u) hdr[0] = sh_cnt;
+}

@@ -96,6 +96,9 @@ static bool p36_qwen4_ple_vulkan(p36_session *s, p36_vulkan_runtime *rt,
     return ok;
 }
 
+static void p36_qwen4_note_draft_tokens(p36_engine *e, p36_vulkan_runtime *rt,
+                                        const int *tokens, uint32_t n_tok);
+
 static bool p36_qwen4_mtp_forward_slice(p36_session *s, const int *tokens,
                                         const p36_gpu_tensor *h_in, uint32_t pos0,
                                         uint32_t n_tok, bool need_logits, bool kv_only,
@@ -158,10 +161,9 @@ static bool p36_qwen4_mtp_forward_slice(p36_session *s, const int *tokens,
     rt->attn_kv_only = false;
     if (!attn_ok) return false;
     if (kv_only) return true;
-    if (!p36_gpu_qwen4_hc_combine_tensor(rt->q4_mtp_x, rt->next_hidden, rt->q4_inj, n_tok) ||
-        !p36_qwen4_mix_vulkan_into(e, rt, rt->q4_mtp_x, rt->norm,
-                                   mql->hc_ffn_norm, mql->hc_ffn_down_inject,
-                                   mql->hc_ffn_up, n_tok) ||
+    if (!p36_qwen4_mix_vulkan_cbn(e, rt, rt->q4_mtp_x, rt->next_hidden, rt->norm,
+                                  mql->hc_ffn_norm, mql->hc_ffn_down_inject,
+                                  mql->hc_ffn_up, n_tok) ||
         !p36_forward_ffn_vulkan_model(rt, &e->model, ml, e->mtp_expert_weights_scale,
                                       P36_N_LAYER, n_tok, rt->norm, rt->hidden, NULL, false) ||
         !p36_gpu_qwen4_hc_combine_tensor(rt->q4_mtp_x, rt->hidden, rt->q4_inj, n_tok)) {
@@ -211,19 +213,29 @@ static bool p36_qwen4_mtp_forward_slice(p36_session *s, const int *tokens,
         return true;
     }
 
-    /* Bucketed lm_head: draft from the hot rows only (99.5% of the mass, 38% of the head's
-     * bytes).  Cold rows stay -inf in mtp_logits, so drafts never pick them; verify still
-     * runs the full head, and the stochastic accept test uses this same draft
-     * distribution, so the output is unchanged in law.  P36_MTP_HOT_HEAD=0 disables. */
+    /* Bucketed lm_head: draft from the hot rows matching scripts active in this session
+     * (en_ascii + special always on; latin_ext/cjk/cyrillic/arabic/other auto-enabled from
+     * prompt and emitted tokens).  Cold and inactive rows stay -inf in mtp_logits; verify
+     * still runs the full head, so output stays lossless in law.
+     * P36_MTP_HOT_HEAD=0 disables hot-only; P36_MTP_SCRIPT_HEAD=0 keeps all hot rows active. */
     {
         const char *hh = getenv("P36_MTP_HOT_HEAD");
         if (!(hh && !strcmp(hh, "0")) && p36_tensor_is_bcq(e->weights.output)) {
+            p36_qwen4_note_draft_tokens(e, rt, tokens, n_tok);
+            if (rt->q4_mtp_vocab_cats) {
+                if (p36_gpu_bcq_dense_hot_masked_tensor(rt->mtp_logits, rt->mtp_head,
+                                                        e->weights.output->bcq_id, 1u,
+                                                        rt->q4_mtp_hot_script_mask,
+                                                        &rt->q4_mtp_hot_gpu_mask)) {
+                    rt->q4_mtp_hot_head_init = true;
+                    return true;
+                }
+            }
             if (!rt->q4_mtp_hot_head_init) {
-                float *ninf = xmalloc((size_t)P36_N_VOCAB * sizeof(float));
-                for (uint32_t i = 0; i < P36_N_VOCAB; i++) ninf[i] = -INFINITY;
-                const bool wrote = p36_gpu_tensor_write(rt->mtp_logits, 0, ninf, (uint64_t)P36_N_VOCAB * sizeof(float));
-                free(ninf);
-                if (!wrote) return false;
+                if (!p36_gpu_tensor_fill_u32(rt->mtp_logits, 0,
+                                             (uint64_t)P36_N_VOCAB * sizeof(float), 0xff800000u)) {
+                    return false;
+                }
                 rt->q4_mtp_hot_head_init = true;
             }
             if (p36_gpu_bcq_dense_hot_tensor(rt->mtp_logits, rt->mtp_head, e->weights.output->bcq_id, 1u)) return true;
@@ -238,6 +250,101 @@ static bool p36_qwen4_mtp_forward_slice(p36_session *s, const int *tokens,
     return true;
 }
 
+/* Script bitmask for dynamic multilingual MTP draft head on bucketed lm_head:
+ *   0x01 en_ascii (ASCII id < 151936 + common punctuation/math U+00A0..BF, U+2000..27FF)
+ *   0x02 special (<|...|>, <think>, </think>) -- always on
+ *   0x04 latin_hi_ascii (ASCII id >= 151936: unaccented PT/ES/FR/DE/IT/ID words)
+ *   0x08 latin_acc (U+00C0..U+024F)
+ *   0x10 cjk (CJK unified, kana, hangul, fullwidth)
+ *   0x20 cyrillic (U+0400..U+04FF)
+ *   0x40 arabic (U+0600..U+06FF)
+ *   0x80 other_script (Thai, Devanagari, Hebrew, Greek, etc.) */
+#define P36_Q4_SCRIPT_BASE 0x03u
+
+static uint8_t p36_qwen4_classify_token(p36_engine *e, int tid) {
+    size_t len = 0;
+    char *txt = p36_token_text(e, tid, &len);
+    uint8_t cat = 0;
+    if (txt && len >= 2 && ((txt[0] == '<' && txt[1] == '|') ||
+        !strcmp(txt, "<think>") || !strcmp(txt, "</think>"))) {
+        free(txt);
+        return 0x02u;
+    }
+    uint64_t pos = 0;
+    while (txt && pos < len) {
+        const unsigned char c0 = (unsigned char)txt[pos++];
+        uint32_t cp = c0;
+        if (c0 >= 0xf0u && pos + 2 < len) {
+            cp = ((uint32_t)(c0 & 0x07u) << 18) | (((uint32_t)txt[pos] & 0x3fu) << 12) |
+                 (((uint32_t)txt[pos + 1] & 0x3fu) << 6) | ((uint32_t)txt[pos + 2] & 0x3fu);
+            pos += 3;
+        } else if (c0 >= 0xe0u && pos + 1 < len) {
+            cp = ((uint32_t)(c0 & 0x0fu) << 12) | (((uint32_t)txt[pos] & 0x3fu) << 6) |
+                 ((uint32_t)txt[pos + 1] & 0x3fu);
+            pos += 2;
+        } else if (c0 >= 0xc0u && pos < len) {
+            cp = ((uint32_t)(c0 & 0x1fu) << 6) | ((uint32_t)txt[pos] & 0x3fu);
+            pos += 1;
+        }
+        if (cp <= 0x7fu || (cp >= 0x00a0u && cp <= 0x00bfu) ||
+            (cp >= 0x2000u && cp <= 0x27ffu)) {
+            continue;
+        }
+        if ((cp >= 0x3000u && cp <= 0x30ffu) || (cp >= 0x3400u && cp <= 0x4dbfu) ||
+            (cp >= 0x4e00u && cp <= 0x9fffu) || (cp >= 0xac00u && cp <= 0xd7afu) ||
+            (cp >= 0xff00u && cp <= 0xffefu)) {
+            cat |= 0x10u;
+        } else if (cp >= 0x0400u && cp <= 0x04ffu) {
+            cat |= 0x20u;
+        } else if (cp >= 0x0600u && cp <= 0x06ffu) {
+            cat |= 0x40u;
+        } else if (cp >= 0x00c0u && cp <= 0x024fu) {
+            cat |= 0x08u;
+        } else if (cp > 0x024fu) {
+            cat |= 0x80u;
+        }
+    }
+    free(txt);
+    if (cat != 0u) return cat;
+    return (tid >= 151936) ? 0x04u : 0x01u;
+}
+
+static bool p36_qwen4_init_draft_scripts(p36_engine *e, p36_vulkan_runtime *rt) {
+    if (rt->q4_mtp_hot_script_init) return (rt->q4_mtp_vocab_cats != NULL);
+    rt->q4_mtp_hot_script_init = true;
+    rt->q4_mtp_hot_script_mask = P36_Q4_SCRIPT_BASE;
+    rt->q4_mtp_hot_gpu_mask = 0u;
+    const char *env = getenv("P36_MTP_SCRIPT_HEAD");
+    if (env && !strcmp(env, "0")) return false;
+    if (!e || !p36_tensor_is_bcq(e->weights.output)) return false;
+    uint8_t *cats = xmalloc((size_t)P36_N_VOCAB);
+    const int n_voc = (e->vocab.n_vocab < (int)P36_N_VOCAB) ? e->vocab.n_vocab : (int)P36_N_VOCAB;
+    for (int i = 0; i < n_voc; i++) cats[i] = p36_qwen4_classify_token(e, i);
+    for (uint32_t i = (uint32_t)n_voc; i < P36_N_VOCAB; i++) cats[i] = 0x01u;
+    if (!p36_gpu_bcq_register_draft_scripts(e->weights.output->bcq_id, cats, P36_N_VOCAB)) {
+        free(cats);
+        return false;
+    }
+    rt->q4_mtp_vocab_cats = cats;
+    rt->q4_mtp_vocab_cats_n = P36_N_VOCAB;
+    return true;
+}
+
+static void p36_qwen4_note_draft_tokens(p36_engine *e, p36_vulkan_runtime *rt,
+                                        const int *tokens, uint32_t n_tok) {
+    if (!tokens || !n_tok || !p36_qwen4_init_draft_scripts(e, rt)) return;
+    uint8_t m = rt->q4_mtp_hot_script_mask;
+    for (uint32_t i = 0; i < n_tok; i++) {
+        int t = tokens[i];
+        if (t < 0 || (uint32_t)t >= rt->q4_mtp_vocab_cats_n) continue;
+        uint8_t c = rt->q4_mtp_vocab_cats[t];
+        if (c == 0x02u) continue;
+        m |= c;
+        if (c & 0x0cu) m |= 0x0cu; /* keep accented + unaccented Latin-ext together */
+    }
+    rt->q4_mtp_hot_script_mask = m;
+}
+
 /* Prefill / catch-up MTP KV cache for tokens[0..n_tok-1] at pos0..pos0+n_tok-1.
  * h_rows[0..n_tok-1] holds h[pos0..pos0+n_tok-1] (target 4-stream HC residual);
  * MTP pairs token[t] with h_prev = (t==0 ? h_before : h_rows[t-1]). */
@@ -247,6 +354,10 @@ static bool p36_qwen4_mtp_prefill_kv(p36_session *s, const int *tokens,
                                      const p36_gpu_tensor *emb_rows,
                                      uint32_t pos0, uint32_t n_tok) {
     p36_vulkan_runtime *rt = (p36_vulkan_runtime *)s->runtime;
+    if (pos0 == 0u && rt->q4_mtp_hot_script_init) {
+        rt->q4_mtp_hot_script_mask = P36_Q4_SCRIPT_BASE;
+    }
+    p36_qwen4_note_draft_tokens(s->engine, rt, tokens, n_tok);
     const uint32_t hc_dim = P36_Q4_HC * P36_N_EMBD;
     const uint64_t row_b = (uint64_t)hc_dim * sizeof(float);
     const uint32_t mcap = rt->prefill_cap < 64u ? rt->prefill_cap : 64u;
@@ -312,6 +423,7 @@ static bool p36_qwen4_stage_rows(p36_session *s, const int *tokens,
             return false;
         }
     }
+    const p36_gpu_tensor *pending_b = NULL;
     for (uint32_t il = lo; il < hi; il++) {
         const p36_layer_weights *l = &e->weights.layer[il];
         const p36_qwen4_layer *ql = &q->layer[il];
@@ -319,27 +431,48 @@ static bool p36_qwen4_stage_rows(p36_session *s, const int *tokens,
          * GPU is not idle through it.  P36_PLE_KICK=0 disables. */
         static int ple_kick = -1;
         if (ple_kick < 0) { const char *k = getenv("P36_PLE_KICK"); ple_kick = !(k && !strcmp(k, "0")); }
+        if (il == P36_Q4_PLE_LAYER && pending_b) {
+            if (!p36_gpu_qwen4_hc_combine_tensor(rt->q4_x, pending_b, rt->q4_inj, n_tok)) {
+                fprintf(stderr, "p36: qwen4 layer %u combine failed at pos=%u\n", il, pos0);
+                return false;
+            }
+            pending_b = NULL;
+        }
         bool ok = (il != P36_Q4_PLE_LAYER ||
                    ((!ple_kick || p36_gpu_flush_commands()) && p36_qwen4_ple_vulkan(s, rt, tokens, n_tok, pos0))) &&
-                  p36_qwen4_mix_vulkan(e, rt, ql->hc_attn_norm, ql->hc_attn_down_inject,
-                                       ql->hc_attn_up, n_tok) &&
+                  p36_qwen4_mix_vulkan_cbn(e, rt, rt->q4_x, pending_b, rt->norm,
+                                           ql->hc_attn_norm, ql->hc_attn_down_inject,
+                                           ql->hc_attn_up, n_tok) &&
                   (l->kind == P36_LAYER_FULL_ATTN
                        ? p36_forward_full_attn_vulkan(s, l, il, pos0, positions, n_tok,
                                                       rt->norm, rt->next_hidden)
                        : p36_forward_recurrent_vulkan(s, l, il, n_tok, rt->norm, rt->next_hidden)) &&
-                  p36_gpu_qwen4_hc_combine_tensor(rt->q4_x, rt->next_hidden, rt->q4_inj, n_tok) &&
-                  p36_qwen4_mix_vulkan(e, rt, ql->hc_ffn_norm, ql->hc_ffn_down_inject,
-                                       ql->hc_ffn_up, n_tok) &&
-                  p36_forward_ffn_vulkan(s, l, il, n_tok, rt->norm, rt->hidden, NULL) &&
-                  p36_gpu_qwen4_hc_combine_tensor(rt->q4_x, rt->hidden, rt->q4_inj, n_tok);
+                  p36_qwen4_mix_vulkan_cbn(e, rt, rt->q4_x, rt->next_hidden, rt->norm,
+                                           ql->hc_ffn_norm, ql->hc_ffn_down_inject,
+                                           ql->hc_ffn_up, n_tok) &&
+                  p36_forward_ffn_vulkan(s, l, il, n_tok, rt->norm, rt->hidden, NULL);
         if (!ok) {
             fprintf(stderr, "p36: qwen4 layer %u failed at pos=%u\n", il, pos0);
             return false;
         }
+        pending_b = rt->hidden;
     }
-    if (hi < P36_N_LAYER) return true;   /* not the last stage: the boundary stays in rt->q4_x */
+    if (hi < P36_N_LAYER) {
+        if (pending_b && !p36_gpu_qwen4_hc_combine_tensor(rt->q4_x, pending_b, rt->q4_inj, n_tok)) {
+            fprintf(stderr, "p36: qwen4 stage combine failed at pos=%u\n", pos0);
+            return false;
+        }
+        return true;   /* not the last stage: the boundary stays in rt->q4_x */
+    }
     /* Prefill Qwen4 BCQ MTP KV + QSA cache on prompt chunks (0 overhead when MTP off) */
     if (!is_spec_verify && !embeddings && rt->mtp_enabled && q->mtp_bcq_ready) {
+        if (pending_b) {
+            if (!p36_gpu_qwen4_hc_combine_tensor(rt->q4_x, pending_b, rt->q4_inj, n_tok)) {
+                fprintf(stderr, "p36: qwen4 MTP pre-combine failed at pos=%u\n", pos0);
+                return false;
+            }
+            pending_b = NULL;
+        }
         /* A last stage that did not embed fetches the same rows through the same
          * host staging buffer and device copy as the full forward. */
         if (lo > 0 && !p36_gpu_embed_tokens(&e->model, e->weights.token_embd, tokens, n_tok, stage)) {
@@ -352,8 +485,9 @@ static bool p36_qwen4_stage_rows(p36_session *s, const int *tokens,
         }
     }
     /* the head mixer is the output norm: there is no separate one */
-    return p36_qwen4_mix_vulkan(e, rt, q->output_hc_norm, q->output_hc_down,
-                                q->output_hc_up, n_tok);
+    return p36_qwen4_mix_vulkan_cbn(e, rt, rt->q4_x, pending_b, rt->norm,
+                                    q->output_hc_norm, q->output_hc_down,
+                                    q->output_hc_up, n_tok);
 }
 
 /* Embedding -> 40 layers -> output head mixer (the full forward).  A runtime that

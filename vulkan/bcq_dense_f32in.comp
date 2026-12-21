@@ -32,6 +32,9 @@ layout(std430, binding = 3) writeonly buffer Inj { float inj[]; };
 #elif defined(OUT_PERM)
 layout(std430, binding = 3) readonly buffer Perm { uint perm[]; };
 #endif
+#ifdef ACT_ROWS
+layout(std430, binding = 4) readonly buffer Act { uint act_rows[]; };
+#endif
 
 layout(push_constant) uniform PC {
     uint base_w;    /* matrix base offset in w1[] words (multiple of 16) */
@@ -58,9 +61,14 @@ void main() {
 
     const uint LPR = pc.lpr;
     const uint gtid = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
-    const uint row_base = (gtid / LPR) * uint(RN);
+    const uint row_idx = (gtid / LPR) * uint(RN);
     const uint j = gtid % LPR;
-    if (row_base >= pc.N) return;
+    if (row_idx >= pc.N) return;
+#ifdef ACT_ROWS
+    const uint row_base = act_rows[row_idx];
+#else
+    const uint row_base = row_idx;
+#endif
 
     const uint k4 = pc.K >> 2u; /* vec4s per token */
 #if CODEC == 8 && RN > 1
@@ -80,14 +88,58 @@ void main() {
         xb_row[t] = min(m0 + t, pc.M - 1u) * k4;
     }
     for (uint li = j; li < nl; li += LPR) {
+        const uint g = li >> 3u;
+        const uint li4 = li << 2u;
+#if (BM == 4 && RN == 4) || (BM == 2 && RN == 2)
+        /* E10a/E10b/L3: r-outer f16vec2 (v_pk_fma_f16), 1x unpack8 + 1x i8->f16 per weight,
+         * widened to FP32 per 16-weight chunk. */
+        f16vec2 xh[BM][8];
+        [[unroll]] for (uint t = 0u; t < uint(BM); t++) {
+            const uint xb = xb_row[t] + li4;
+            const vec4 x0 = x4[xb];
+            const vec4 x1 = x4[xb + 1u];
+            const vec4 x2 = x4[xb + 2u];
+            const vec4 x3 = x4[xb + 3u];
+            xh[t][0] = f16vec2(x0.xy); xh[t][1] = f16vec2(x0.zw);
+            xh[t][2] = f16vec2(x1.xy); xh[t][3] = f16vec2(x1.zw);
+            xh[t][4] = f16vec2(x2.xy); xh[t][5] = f16vec2(x2.zw);
+            xh[t][6] = f16vec2(x3.xy); xh[t][7] = f16vec2(x3.zw);
+        }
+        uvec4 wr[RN];
+        float scr[RN];
+        [[unroll]] for (uint r = 0u; r < uint(RN); r++) {
+            wr[r] = w4[rw4[r] + li];
+            scr[r] = read_scale_f16(row_r[r], g, ng);
+        }
+        [[unroll]] for (uint r = 0u; r < uint(RN); r++) {
+            const i8vec4 b0 = unpack8(int(wr[r].x));
+            const i8vec4 b1 = unpack8(int(wr[r].y));
+            const i8vec4 b2 = unpack8(int(wr[r].z));
+            const i8vec4 b3 = unpack8(int(wr[r].w));
+            const f16vec2 w0 = f16vec2(b0.xy), w1_ = f16vec2(b0.zw);
+            const f16vec2 w2 = f16vec2(b1.xy), w3  = f16vec2(b1.zw);
+            const f16vec2 w4_ = f16vec2(b2.xy), w5 = f16vec2(b2.zw);
+            const f16vec2 w6 = f16vec2(b3.xy), w7  = f16vec2(b3.zw);
+            [[unroll]] for (uint t = 0u; t < uint(BM); t++) {
+                f16vec2 a0 = f16vec2(0.0hf), a1 = f16vec2(0.0hf);
+                a0 = fma(w0,  xh[t][0], a0);
+                a1 = fma(w1_, xh[t][1], a1);
+                a0 = fma(w2,  xh[t][2], a0);
+                a1 = fma(w3,  xh[t][3], a1);
+                a0 = fma(w4_, xh[t][4], a0);
+                a1 = fma(w5,  xh[t][5], a1);
+                a0 = fma(w6,  xh[t][6], a0);
+                a1 = fma(w7,  xh[t][7], a1);
+                acc[r][t] += scr[r] * ((float(a0.x) + float(a0.y)) + (float(a1.x) + float(a1.y)));
+            }
+        }
+#else
         uvec4 w[RN];
         float sc[RN];
-        const uint g = li >> 3u;
         [[unroll]] for (uint r = 0u; r < uint(RN); r++) {
             w[r] = w4[rw4[r] + li];
             sc[r] = read_scale_f16(row_r[r], g, ng);
         }
-        const uint li4 = li << 2u;
         [[unroll]] for (uint t = 0u; t < uint(BM); t++) {
             const uint xb = xb_row[t] + li4;
             const vec4 x0 = x4[xb];
@@ -101,6 +153,7 @@ void main() {
                                     + dot(vec4(unpack8(int(w[r].w))), x3));
             }
         }
+#endif
     }
     [[unroll]] for (uint r = 0u; r < uint(RN); r++) {
         const uint row = row_base + r;

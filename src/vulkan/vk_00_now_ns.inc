@@ -239,6 +239,7 @@ typedef struct {
     p36_vk_kernel delta_net_decode;
     p36_vk_kernel delta_net_decode_reg;
     p36_vk_kernel delta_net_decode_reg_f16;
+    p36_vk_kernel delta_net_decode_reg_coal_f16;
     p36_vk_kernel attn_scores;
     p36_vk_kernel attn_post;
     p36_vk_kernel attn_reduce;

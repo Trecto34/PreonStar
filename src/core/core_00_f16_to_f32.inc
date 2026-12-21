@@ -1205,6 +1205,11 @@ typedef struct {
     bool q4_mtp_fh_valid;
     bool q4_mtp_fh_want_topk;
     bool q4_mtp_hot_head_init;   /* mtp_logits cold rows hold -inf (hot-only draft head) */
+    bool q4_mtp_hot_script_init;
+    uint8_t q4_mtp_hot_script_mask;
+    uint8_t q4_mtp_hot_gpu_mask;
+    uint8_t *q4_mtp_vocab_cats;
+    uint32_t q4_mtp_vocab_cats_n;
     bool q4_mtp_fh_topk_valid;
     int q4_mtp_fh_topk_n;
     int32_t q4_mtp_fh_top1;

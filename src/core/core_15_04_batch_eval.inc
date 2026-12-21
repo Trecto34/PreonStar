@@ -414,33 +414,55 @@ static bool p36_qwen4_batch_rows(p36_session **ss, const int *tok_in, int count,
             return false;
         }
     }
+    const p36_gpu_tensor *pending_b = NULL;
     for (uint32_t il = lo; il < hi; il++) {
         const p36_layer_weights *l = &e->weights.layer[il];
         const p36_qwen4_layer *ql = &q->layer[il];
+        if (il == P36_Q4_PLE_LAYER && pending_b) {
+            if (!p36_gpu_qwen4_hc_combine_tensor(b->q4_x, pending_b, b->q4_inj, rows)) {
+                fprintf(stderr, "p36: qwen4 batch layer %u combine failed (rows=%u)\n", il, rows);
+                return false;
+            }
+            pending_b = NULL;
+        }
         bool ok = (il != P36_Q4_PLE_LAYER || p36_qwen4_batch_ple(e, b, row, tokens, rows)) &&
-                  p36_qwen4_mix_vulkan(e, b, ql->hc_attn_norm, ql->hc_attn_down_inject,
-                                       ql->hc_attn_up, rows) &&
+                  p36_qwen4_mix_vulkan_cbn(e, b, b->q4_x, pending_b, b->norm,
+                                           ql->hc_attn_norm, ql->hc_attn_down_inject,
+                                           ql->hc_attn_up, rows) &&
                   (l->kind == P36_LAYER_FULL_ATTN
                        ? p36_qwen4_batch_full_attn(e, b, row, rows, l, il, b->norm, b->next_hidden)
                        : p36_qwen4_batch_recurrent(e, b, row, rows, l, il, b->norm, b->next_hidden)) &&
-                  p36_gpu_qwen4_hc_combine_tensor(b->q4_x, b->next_hidden, b->q4_inj, rows) &&
-                  p36_qwen4_mix_vulkan(e, b, ql->hc_ffn_norm, ql->hc_ffn_down_inject,
-                                       ql->hc_ffn_up, rows) &&
+                  p36_qwen4_mix_vulkan_cbn(e, b, b->q4_x, b->next_hidden, b->norm,
+                                           ql->hc_ffn_norm, ql->hc_ffn_down_inject,
+                                           ql->hc_ffn_up, rows) &&
                   p36_forward_ffn_vulkan_model(b, &e->model, l, e->expert_weights_scale, il,
-                                               rows, b->norm, b->hidden, NULL, true) &&
-                  p36_gpu_qwen4_hc_combine_tensor(b->q4_x, b->hidden, b->q4_inj, rows);
+                                               rows, b->norm, b->hidden, NULL, true);
         if (!ok) {
             fprintf(stderr, "p36: qwen4 batch layer %u failed (rows=%u)\n", il, rows);
             return false;
         }
+        pending_b = b->hidden;
     }
-    if (hi < P36_N_LAYER) return true;   /* not the last stage: the boundary rows stay in b->q4_x */
+    if (hi < P36_N_LAYER) {
+        if (pending_b && !p36_gpu_qwen4_hc_combine_tensor(b->q4_x, pending_b, b->q4_inj, rows)) {
+            fprintf(stderr, "p36: qwen4 batch stage combine failed (rows=%u)\n", rows);
+            return false;
+        }
+        return true;   /* not the last stage: the boundary rows stay in b->q4_x */
+    }
     /* MTP by load (rebase/mtp_by_load/DESIGN.md section 3): a row whose runtime has the MTP fill on gets exactly the
      * fill of its 1-row forward (p36_qwen4_stage_rows: before the head mixer, h_before = its q4_last_h, its token
      * embedded through its own staging buffer, its own MTP KV), one row at a time on its own runtime. The fill's
      * attention writes that runtime's next_hidden row 0, which its single forward then leaves in last_h_raw. */
     bool filled[P36_Q4B_MAX] = {false};
     if (q->mtp_bcq_ready) {
+        if (pending_b) {
+            if (!p36_gpu_qwen4_hc_combine_tensor(b->q4_x, pending_b, b->q4_inj, rows)) {
+                fprintf(stderr, "p36: qwen4 batch MTP pre-combine failed (rows=%u)\n", rows);
+                return false;
+            }
+            pending_b = NULL;
+        }
         for (uint32_t r = 0; r < rows; r++) {
             p36_vulkan_runtime *rt = row[r].rt;
             if (!rt->mtp_enabled) continue;
@@ -458,7 +480,8 @@ static bool p36_qwen4_batch_rows(p36_session **ss, const int *tok_in, int count,
             filled[r] = true;
         }
     }
-    if (!p36_qwen4_mix_vulkan(e, b, q->output_hc_norm, q->output_hc_down, q->output_hc_up, rows))
+    if (!p36_qwen4_mix_vulkan_cbn(e, b, b->q4_x, pending_b, b->norm,
+                                  q->output_hc_norm, q->output_hc_down, q->output_hc_up, rows))
         return false;
 #define Q4B_RAW_SRC(r) (filled[r] ? row[r].rt->next_hidden : b->next_hidden)
 #define Q4B_RAW_OFF(r) (filled[r] ? 0u : (uint64_t)(r) * P36_N_EMBD * sizeof(float))

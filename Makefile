@@ -117,6 +117,7 @@ VULKAN_SHADERS := \
 	vulkan/delta_net_decode.spv \
 	vulkan/delta_net_decode_reg.spv \
 	vulkan/delta_net_decode_reg_f16.spv \
+	vulkan/delta_net_decode_reg_coal_f16.spv \
 	vulkan/attn_scores.spv \
 	vulkan/attn_post.spv \
 	vulkan/attn_reduce.spv \
@@ -424,6 +425,7 @@ VULKAN_SHADERS := \
 	vulkan/qwen4_hc_lo.spv \
 	vulkan/qwen4_hc_mean.spv \
 	vulkan/qwen4_hc_combine.spv \
+	vulkan/qwen4_hc_combine_norm.spv \
 	vulkan/qwen4_sigmoid_mul.spv \
 	vulkan/qwen4_ple_gate.spv \
 	vulkan/qwen4_ple_conv.spv \
@@ -467,6 +469,7 @@ VULKAN_SHADERS := \
 	vulkan/bcq_dense_q8r_f32_m16.spv \
 	vulkan/bcq_dense_q8r_mm.spv \
 	vulkan/bcq_dense_q8r_perm_m1.spv \
+	vulkan/bcq_dense_q8r_perm_act_m1.spv \
 	vulkan/bcq_dense_q8r_perm_m2.spv \
 	vulkan/bcq_dense_q8r_perm_m4.spv \
 	vulkan/bcq_dense_q8r_perm_m8.spv \
@@ -488,6 +491,12 @@ VULKAN_SHADERS := \
 	vulkan/bcq_fh_topk.spv \
 	vulkan/qwen4_mtp_add.spv \
 	vulkan/bcq_moe_gate_up.spv \
+	vulkan/bcq_moe_dedup.spv \
+	vulkan/router_topk_dedup.spv \
+	vulkan/bcq_moe_gate_up_dedup.spv \
+	vulkan/bcq_moe_gate_up_dedup_u8.spv \
+	vulkan/bcq_moe_down_dedup.spv \
+	vulkan/bcq_moe_down_dedup_u8.spv \
 	vulkan/bcq_moe_down.spv \
 	vulkan/bcq_moe_down_tail.spv \
 	vulkan/bcq_moe_down_slot.spv \
@@ -512,6 +521,12 @@ vulkan/delta_qk_hf.spv: vulkan/delta_qk.comp
 vulkan/delta_qkv_hf.spv: vulkan/delta_qkv.comp
 	$(GLSLC) -O -DP36_GROUP_INTERLEAVED -o $@ $<
 
+vulkan/bcq_moe_gate_up_dedup_u8.spv: vulkan/bcq_moe_gate_up_dedup.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DU8_SC -o $@ $<
+
+vulkan/bcq_moe_down_dedup_u8.spv: vulkan/bcq_moe_down_dedup.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DU8_SC -o $@ $<
+
 # Plain shaders "--target-env=vulkan1.3 -O", one static pattern rule (flag order kept).
 SPV_VK13 := \
 	vulkan/bcq_wht32.spv \
@@ -523,6 +538,10 @@ SPV_VK13 := \
 	vulkan/bcq_fh_topk.spv \
 	vulkan/qwen4_mtp_add.spv \
 	vulkan/bcq_moe_gate_up.spv \
+	vulkan/bcq_moe_dedup.spv \
+	vulkan/router_topk_dedup.spv \
+	vulkan/bcq_moe_gate_up_dedup.spv \
+	vulkan/bcq_moe_down_dedup.spv \
 	vulkan/bcq_moe_down.spv \
 	vulkan/bcq_ink_moe_gate_up.spv \
 	vulkan/bcq_ink_moe_down.spv \
@@ -537,6 +556,7 @@ SPV_VK13 := \
 	vulkan/qwen4_hc_lo.spv \
 	vulkan/qwen4_hc_mean.spv \
 	vulkan/qwen4_hc_combine.spv \
+	vulkan/qwen4_hc_combine_norm.spv \
 	vulkan/qwen4_sigmoid_mul.spv \
 	vulkan/qwen4_ple_gate.spv \
 	vulkan/qwen4_ple_conv.spv \
@@ -662,6 +682,9 @@ vulkan/bcq_dense_q8r_f32_m16.spv: vulkan/bcq_dense_f32in.comp
 
 vulkan/bcq_dense_q8r_perm_m1.spv: vulkan/bcq_dense_f32in.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DCODEC=8 -DBM=1 -DOUT_PERM -o $@ $<
+
+vulkan/bcq_dense_q8r_perm_act_m1.spv: vulkan/bcq_dense_f32in.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DCODEC=8 -DBM=1 -DOUT_PERM -DACT_ROWS -o $@ $<
 
 vulkan/bcq_dense_q8r_perm_m2.spv: vulkan/bcq_dense_f32in.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DCODEC=8 -DBM=2 -DRN=2 -DOUT_PERM -o $@ $<
@@ -1288,6 +1311,9 @@ vulkan/delta_net_decode_reg.spv: vulkan/delta_net_decode_reg.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_COLS=32 -o $@ $<
 
 vulkan/delta_net_decode_reg_f16.spv: vulkan/delta_net_decode_reg.comp
+	$(GLSLC) -O --target-env=vulkan1.1 -DP36_STATE_F16=1 -DP36_COLS=32 -o $@ $<
+
+vulkan/delta_net_decode_reg_coal_f16.spv: vulkan/delta_net_decode_reg_coal.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_STATE_F16=1 -DP36_COLS=32 -o $@ $<
 
 vulkan/clover_bd_gdn_f16.spv: vulkan/clover_bd_gdn.comp

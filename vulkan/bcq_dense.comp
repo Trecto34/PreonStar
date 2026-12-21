@@ -124,6 +124,19 @@ void main() {
             const uint m = m0 + tm;
             if (m < pc.M) {
                 const uint xb8 = m * k8;
+#if BM == 8 && defined(OUT_PERM)
+                f16vec2 a0 = f16vec2(0.0hf), a1 = f16vec2(0.0hf);
+                f16vec2 a2 = f16vec2(0.0hf), a3 = f16vec2(0.0hf);
+                [[unroll]] for (uint q = 0u; q < 4u; q++) {
+                    const uvec4 xv = x4[xb8 + (t * 4u + q) * LPR + j];
+                    a0 = fma(wv[q * 4u + 0u], unpackFloat2x16(xv.x), a0);
+                    a1 = fma(wv[q * 4u + 1u], unpackFloat2x16(xv.y), a1);
+                    a2 = fma(wv[q * 4u + 2u], unpackFloat2x16(xv.z), a2);
+                    a3 = fma(wv[q * 4u + 3u], unpackFloat2x16(xv.w), a3);
+                }
+                acc[tm] += sc * ((float(a0.x) + float(a0.y)) + (float(a1.x) + float(a1.y))
+                               + (float(a2.x) + float(a2.y)) + (float(a3.x) + float(a3.y)));
+#else
                 vec2 a[4] = vec2[4](vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0));
                 [[unroll]] for (uint q = 0u; q < 4u; q++) {
                     const uvec4 xv = x4[xb8 + (t * 4u + q) * LPR + j];
@@ -133,6 +146,7 @@ void main() {
                 }
                 acc[tm] += sc * (a[0].x + a[0].y + a[1].x + a[1].y
                                + a[2].x + a[2].y + a[3].x + a[3].y);
+#endif
             }
         }
     }
@@ -234,10 +248,20 @@ void main() {
         const uvec2 hvB = w2[row_hi2 + li1];
         const float scB = read_scale_f16(row, li1 >> 2u, ng);
 
+#if BM == 4
+        /* E8a: f16vec2 inner-tile accumulators (v_pk_fma_f16) widened to FP32 per 32-weight tile */
+        f16vec2 aA[BM][4];
+#else
         vec2 aA[BM][4];
+#endif
         [[unroll]] for (uint tm = 0u; tm < uint(BM); tm++) {
+#if BM == 4
+            aA[tm][0] = f16vec2(0.0hf); aA[tm][1] = f16vec2(0.0hf);
+            aA[tm][2] = f16vec2(0.0hf); aA[tm][3] = f16vec2(0.0hf);
+#else
             aA[tm][0] = vec2(0.0); aA[tm][1] = vec2(0.0);
             aA[tm][2] = vec2(0.0); aA[tm][3] = vec2(0.0);
+#endif
         }
         [[unroll]] for (uint q = 0u; q < 4u; q++) {
             const uint wq = wA[q];
@@ -250,21 +274,37 @@ void main() {
             const uint xoff = (t * 4u + q) * LPR + j;
             [[unroll]] for (uint tm = 0u; tm < uint(BM); tm++) {
                 const uvec4 xv = x4[xb_row[tm] + xoff];
-                aA[tm][0] = fma(vec2(w0), vec2(unpackFloat2x16(xv.x)), aA[tm][0]);
-                aA[tm][1] = fma(vec2(w1), vec2(unpackFloat2x16(xv.y)), aA[tm][1]);
+#if BM == 4
+                aA[tm][0] = fma(w0,  unpackFloat2x16(xv.x), aA[tm][0]);
+                aA[tm][1] = fma(w1,  unpackFloat2x16(xv.y), aA[tm][1]);
+                aA[tm][2] = fma(w2_, unpackFloat2x16(xv.z), aA[tm][2]);
+                aA[tm][3] = fma(w3,  unpackFloat2x16(xv.w), aA[tm][3]);
+#else
+                aA[tm][0] = fma(vec2(w0),  vec2(unpackFloat2x16(xv.x)), aA[tm][0]);
+                aA[tm][1] = fma(vec2(w1),  vec2(unpackFloat2x16(xv.y)), aA[tm][1]);
                 aA[tm][2] = fma(vec2(w2_), vec2(unpackFloat2x16(xv.z)), aA[tm][2]);
-                aA[tm][3] = fma(vec2(w3), vec2(unpackFloat2x16(xv.w)), aA[tm][3]);
+                aA[tm][3] = fma(vec2(w3),  vec2(unpackFloat2x16(xv.w)), aA[tm][3]);
+#endif
             }
         }
         [[unroll]] for (uint tm = 0u; tm < uint(BM); tm++) {
-            acc[tm] += scA * (aA[tm][0].x + aA[tm][0].y + aA[tm][1].x + aA[tm][1].y
-                            + aA[tm][2].x + aA[tm][2].y + aA[tm][3].x + aA[tm][3].y);
+            acc[tm] += scA * (float(aA[tm][0].x) + float(aA[tm][0].y) + float(aA[tm][1].x) + float(aA[tm][1].y)
+                            + float(aA[tm][2].x) + float(aA[tm][2].y) + float(aA[tm][3].x) + float(aA[tm][3].y));
         }
 
+#if BM == 4
+        f16vec2 aB[BM][4];
+#else
         vec2 aB[BM][4];
+#endif
         [[unroll]] for (uint tm = 0u; tm < uint(BM); tm++) {
+#if BM == 4
+            aB[tm][0] = f16vec2(0.0hf); aB[tm][1] = f16vec2(0.0hf);
+            aB[tm][2] = f16vec2(0.0hf); aB[tm][3] = f16vec2(0.0hf);
+#else
             aB[tm][0] = vec2(0.0); aB[tm][1] = vec2(0.0);
             aB[tm][2] = vec2(0.0); aB[tm][3] = vec2(0.0);
+#endif
         }
         [[unroll]] for (uint q = 0u; q < 4u; q++) {
             const uint wq = wB[q];
@@ -277,15 +317,22 @@ void main() {
             const uint xoff = ((t + 1u) * 4u + q) * LPR + j;
             [[unroll]] for (uint tm = 0u; tm < uint(BM); tm++) {
                 const uvec4 xv = x4[xb_row[tm] + xoff];
-                aB[tm][0] = fma(vec2(w0), vec2(unpackFloat2x16(xv.x)), aB[tm][0]);
-                aB[tm][1] = fma(vec2(w1), vec2(unpackFloat2x16(xv.y)), aB[tm][1]);
+#if BM == 4
+                aB[tm][0] = fma(w0,  unpackFloat2x16(xv.x), aB[tm][0]);
+                aB[tm][1] = fma(w1,  unpackFloat2x16(xv.y), aB[tm][1]);
+                aB[tm][2] = fma(w2_, unpackFloat2x16(xv.z), aB[tm][2]);
+                aB[tm][3] = fma(w3,  unpackFloat2x16(xv.w), aB[tm][3]);
+#else
+                aB[tm][0] = fma(vec2(w0),  vec2(unpackFloat2x16(xv.x)), aB[tm][0]);
+                aB[tm][1] = fma(vec2(w1),  vec2(unpackFloat2x16(xv.y)), aB[tm][1]);
                 aB[tm][2] = fma(vec2(w2_), vec2(unpackFloat2x16(xv.z)), aB[tm][2]);
-                aB[tm][3] = fma(vec2(w3), vec2(unpackFloat2x16(xv.w)), aB[tm][3]);
+                aB[tm][3] = fma(vec2(w3),  vec2(unpackFloat2x16(xv.w)), aB[tm][3]);
+#endif
             }
         }
         [[unroll]] for (uint tm = 0u; tm < uint(BM); tm++) {
-            acc[tm] += scB * (aB[tm][0].x + aB[tm][0].y + aB[tm][1].x + aB[tm][1].y
-                            + aB[tm][2].x + aB[tm][2].y + aB[tm][3].x + aB[tm][3].y);
+            acc[tm] += scB * (float(aB[tm][0].x) + float(aB[tm][0].y) + float(aB[tm][1].x) + float(aB[tm][1].y)
+                            + float(aB[tm][2].x) + float(aB[tm][2].y) + float(aB[tm][3].x) + float(aB[tm][3].y));
         }
     }
     if (t < T) {
@@ -293,10 +340,19 @@ void main() {
         const uvec4 w = w4[row_w4 + li];
         const uvec2 hv = w2[row_hi2 + li];
         const float sc = read_scale_f16(row, li >> 2u, ng);
+#if BM == 4
+        f16vec2 a[BM][4];
+#else
         vec2 a[BM][4];
+#endif
         [[unroll]] for (uint tm = 0u; tm < uint(BM); tm++) {
+#if BM == 4
+            a[tm][0] = f16vec2(0.0hf); a[tm][1] = f16vec2(0.0hf);
+            a[tm][2] = f16vec2(0.0hf); a[tm][3] = f16vec2(0.0hf);
+#else
             a[tm][0] = vec2(0.0); a[tm][1] = vec2(0.0);
             a[tm][2] = vec2(0.0); a[tm][3] = vec2(0.0);
+#endif
         }
         [[unroll]] for (uint q = 0u; q < 4u; q++) {
             const uint wq = w[q];
@@ -309,15 +365,22 @@ void main() {
             const uint xoff = (t * 4u + q) * LPR + j;
             [[unroll]] for (uint tm = 0u; tm < uint(BM); tm++) {
                 const uvec4 xv = x4[xb_row[tm] + xoff];
-                a[tm][0] = fma(vec2(w0), vec2(unpackFloat2x16(xv.x)), a[tm][0]);
-                a[tm][1] = fma(vec2(w1), vec2(unpackFloat2x16(xv.y)), a[tm][1]);
+#if BM == 4
+                a[tm][0] = fma(w0,  unpackFloat2x16(xv.x), a[tm][0]);
+                a[tm][1] = fma(w1,  unpackFloat2x16(xv.y), a[tm][1]);
+                a[tm][2] = fma(w2_, unpackFloat2x16(xv.z), a[tm][2]);
+                a[tm][3] = fma(w3,  unpackFloat2x16(xv.w), a[tm][3]);
+#else
+                a[tm][0] = fma(vec2(w0),  vec2(unpackFloat2x16(xv.x)), a[tm][0]);
+                a[tm][1] = fma(vec2(w1),  vec2(unpackFloat2x16(xv.y)), a[tm][1]);
                 a[tm][2] = fma(vec2(w2_), vec2(unpackFloat2x16(xv.z)), a[tm][2]);
-                a[tm][3] = fma(vec2(w3), vec2(unpackFloat2x16(xv.w)), a[tm][3]);
+                a[tm][3] = fma(vec2(w3),  vec2(unpackFloat2x16(xv.w)), a[tm][3]);
+#endif
             }
         }
         [[unroll]] for (uint tm = 0u; tm < uint(BM); tm++) {
-            acc[tm] += sc * (a[tm][0].x + a[tm][0].y + a[tm][1].x + a[tm][1].y
-                           + a[tm][2].x + a[tm][2].y + a[tm][3].x + a[tm][3].y);
+            acc[tm] += sc * (float(a[tm][0].x) + float(a[tm][0].y) + float(a[tm][1].x) + float(a[tm][1].y)
+                           + float(a[tm][2].x) + float(a[tm][2].y) + float(a[tm][3].x) + float(a[tm][3].y));
         }
     }
 #endif

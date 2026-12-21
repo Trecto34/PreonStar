@@ -75,7 +75,8 @@ Sage is from 2026-11-24. Inkling-2-Mini was refreshed 2026-12-02 with default
 
 | Model | Prefill (`chunk=1024` / `2048`) | Decode (1-slot) | Decode (MTP / 4× concurrent) |
 |---|---:|---:|---:|
-| **Qwen4-35B-A3B, BCQ v3.0** | **1,222 t/s** *(961 @ 31K)* | **94.2 t/s** | **143.6 t/s** *(MTP 1-slot, 2K. 117–134 @ 24K–31K on v1.0)* |
+| **Qwen4-35B-A3B, BCQ-M** *(2026-12-21, SealKV K4V2 64K)* | **957–1,045 t/s** *(974–1,191 MTP off)* | **105.3 t/s** | **194.2–197.6 t/s** *(greedy)* / **149.0 med, 152.6 mean** *(chat)* |
+| **Qwen4-35B-A3B, BCQ v3.0** *(2026-12-10)* | **1,222 t/s** *(961 @ 31K)* | **94.2 t/s** | **143.6 t/s** *(MTP 1-slot, 2K. 117–134 @ 24K–31K on v1.0)* |
 | Sage-A1.5 (Qwen3.6-35B-A3B finetune), APEX-I-NanoPlus | ~1,000 t/s | 118 t/s | — |
 | Inkling-2-Mini, APEX-I-NanoPlus | 799 / **827 t/s** | **85.4 t/s** | **126–127 t/s** *(4× concurrent)* |
 | Inkling-2-Mini, APEX-I-MiniPlus | 775 / **848 t/s** | **83.2 t/s** | — |
@@ -337,6 +338,25 @@ Measured 2026-12-07 on v1.0 (`short-v3`) on one BC-250 (default
 | `8K` (`p36-bench`) | **979.2 t/s** | **91.7 t/s** | — |
 | `24K` (`p36-server` needle) | — | **~90 t/s** | **117–128 t/s** |
 | `31K` (`p36-server` needle, PASS) | **960.7 t/s** *(840.5 MTP on)* | **91.0 t/s** | **133.9 t/s** |
+
+Measured 2026-12-21 on **Qwen4-35B-A3B BCQ-M** (`unbound14-bcq-m`, 64K SealKV
+K4V2, `--prefill-chunk 1024 --mtp-draft 5 --mtp-margin 1.0`, governor active)
+after the Rounds 1–5 BCQ decode & MTP kernel pass (`pv3` 64-entry codebook in
+LDS, `f16vec2` on `BM=2/4/8` ALU-bound dense/HC kernels, bit-exact `M=2..4` GPU
+routed-expert deduplication fused with `router_topk` + `-DU8_SC` specialization,
+fused `vec4 + subgroupAdd` `qwen4_hc_combine_norm`, coalesced `M<=4`
+GatedDeltaNet, and dynamic script-masked MTP draft head). See
+[tests/bcq_bench/RESULTS.md](tests/bcq_bench/RESULTS.md) for the full ledger:
+
+| Workload | Baseline (`c98deb8`) | Optimized (`final_r5`) | Gain |
+|---|---:|---:|---:|
+| Sampled chat MTP (`6×256`, temp `0.6`, top-p `0.95`, top-k `20`) | 126.5 med / 128.0 mean | **149.0 med / 152.6 mean** *(0 loops)* | **+17.8% / +19.2%** |
+| Greedy MTP (`2K`, `p36-bench`, `n=128`) | 167.4 t/s | **194.2 t/s** *(R4: 196.3; R3: 197.6)* | **+16.0%** *(+18.0% peak)* |
+| Plain `M=1` decode (guard) | 99.4 t/s | **105.3 t/s** *(105.2–106.1)* | **+6.0%** |
+| Decode GPU `total_ms` (`p36-bench`, `n=128`) | 748.7 ms | **630.3 ms** *(−2,881 barriers vs R4)* | **−15.8%** |
+| Prefill `2K` (MTP on / off) | 1,001 / 1,175 t/s | **957 / 974 t/s** *(R4: 996 / 1,191; R3: 1,045 / 1,176)* | −4.5% / −17.2% *(host/run var)* |
+| Startup (`p36-server` cold to ready) | 23.1 s | **21.1 s** | **−2.0 s** |
+| `43K` 3-needle retrieval (MTP on, SealKV K4V2) | — | **3/3 exact** *(R4: 42.1 s, 405 MiB free)* | PASS (R4) |
 
 ### Inkling-2-Mini (`inkling2_loop`)
 

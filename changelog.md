@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+## v2026.12.21 — Qwen4 BCQ decode & MTP speedups (BC-250)
+
+### BCQ: faster Qwen4 decode and MTP verify (BC-250)
+
+- **64-entry `pv3` codebook in LDS** for decode/verify MoE kernels (`vulkan/bcq_moe_gate_up.comp`,
+  `vulkan/bcq_moe_down.comp`): `131.0 -> 98.7 ms` (-24.7%) and `79.2 -> 59.7 ms` (-24.6%), bit-exact.
+  Tested in prefill `*_grp` kernels too and reverted (+0.9% total prefill GPU).
+- **`f16vec2` (`v_pk_fma_f16`) on ALU-bound `BM=2/4/8` dense and HC kernels**
+  (`vulkan/bcq_dense.comp`, `vulkan/bcq_dense_f32in.comp`, `vulkan/bcq_hc_up_mean.comp`):
+  `bcq_hc_up_mean_m4` (-26.6%), `bcq_dense_q8r_perm_m4` (-19.6%, KLD `0.000001`),
+  `bcq_dense_q8r_f32_m4` (-13.1%), `bcq_dense_q6r_m4` (-8.2%), `bcq_dense_nf4b_perm_m8` (-7.2%,
+  KLD `0.000000`), `bcq_hc_up_mean_m2` (-6.1%), and `bcq_dense_q8r_f32_m2` (-2.0%; `q6r_m2` kept
+  FP32 after regressing +14.8 ms). `M=4` KLD vs orig: `0.0122`, top-1 `97.24%`, dNLL `-0.0021`;
+  `M=2` KLD vs orig: `0.0111`, top-1 `96.06%`, dNLL `-0.0114` (both tighter than shipped
+  `chunk=256` prefill vs `M=4`: `0.0173`).
+- **GPU routed-expert deduplication for `M=2..4` verify** (`top_k <= 8`, always on):
+  `vulkan/bcq_moe_dedup.comp`, `vulkan/bcq_moe_gate_up_dedup.comp`,
+  `vulkan/bcq_moe_down_dedup.comp`, wired in `src/vulkan/vk_16_bcq.inc` (27.0% duplicate expert rate
+  measured at `M=4`). Uses sequential `dot_pv_lds` with `xv[8]` preloaded to keep full RDNA1 occupancy
+  and bit-exact parity (`mean KLD = -0.000003`, `top1 = 100.000%`).
+- Removed redundant recipe lines in `Makefile` for the three dedup `.spv` targets.
+- **Dynamic script-masked MTP draft head** (`bcq_dense_q8r_perm_act_m1` via `#ifdef ACT_ROWS` in
+  `vulkan/bcq_dense_f32in.comp`, `p36_gpu_tensor_fill_u32` in `src/vulkan/vk_06_prof_report.inc`,
+  script bitmask tracking in `src/core/core_15_03_qwen4_stage_layers.inc` and `src/vulkan/vk_16_bcq.inc`):
+  keeps `en_ascii` + `special` always on and auto-enables `latin_ext`/`cjk`/`cyrillic`/`arabic`/`other`
+  from prompt and emitted tokens (self-healing mid-generation, resets on `pos0 == 0`; zero re-packing,
+  lossless in law since verify always runs the full 248,320-row `lm_head`). Cuts draft head rows to
+  `36,447/72,700` (50.1%) for EN/code/JSON, `48,976` (67.4%) for PT/ES, and `47,290` (65.0%) for ZH,
+  dropping `bcq_dense_q8r_perm_act_m1` `40.42 -> 27.25 ms` (-32.6%, decode GPU `638.79 ms` total).
+  `P36_MTP_SCRIPT_HEAD=0` disables. Replaces the rejected static ID-sorted prefix truncation.
+- **Round 4 decode/verify polish** (`638.79 -> 634.20 ms` GPU, `-15.3%` vs baseline `748.70 ms`):
+  - `bcq_hc_down_lo_m4` (`vulkan/bcq_q8r_1row.comp`, `HC_LO`-only `r`-outer `f16vec2`): `34.63 -> 32.16 ms`
+    (-7.1%; `M=4` KLD `0.010905`, top-1 `98.031%`, dNLL `-0.0161`). `q8r_1row_m4` kept FP32 (+0.38 ms).
+  - `vulkan/router_topk_dedup.comp` (wave64 + `subgroupBallot`, fused into `router_topk` for `M=2..4`):
+    `10.28 -> 9.57 ms` (-6.9%), eliminating 1,320 dispatches; bit-exact (0 KLD delta).
+  - `vulkan/delta_net_decode_reg_coal.comp` (E3 coalesced `j`-inner, gated `n_tok <= 4`):
+    `13.06 -> 11.68 ms` (-10.6%, plain `M=1` `103.97 -> 104.82 t/s`, +5.5% vs baseline); bit-exact
+    (0 KLD delta), prefill untouched.
+  - Reverted `q6r_m4` `RN=2/4` experiments (`99.7 -> 120.7 / 131.8 ms`).
+- **Round 5 HC combine+norm fusion & `-DU8_SC` MoE dedup** (`634.83 -> 630.31 ms` GPU, `-15.8%` vs baseline `748.70 ms`):
+  - `vulkan/qwen4_hc_combine_norm.comp` (`vec4` + `subgroupAdd`, 1 barrier; `P36_HC_COMBINE_NORM=0` fallback):
+    `combine` + `norm` decode `11.96 -> 7.62 ms` (-36.3%, `-2,881` decode barriers), prefill+decode
+    `82.23 -> 54.13 ms` (-34.2%); host `record_ms` `87.7 -> 77.7 ms`. KLD bisect (254 tokens): exact-order
+    scalar `0.000006` (100% top-1), `vec4 + subgroupAdd` `0.019432` (PPL `11.5730` vs `11.5279`).
+  - Single-dispatch `-DU8_SC` `bcq_moe_{gate_up,down}_dedup_u8.spv` (auto-selected when all experts in a
+    layer use `u8` scales, generic fallback kept): `gu` `92.65 -> 91.09 ms` (-1.7%), `dn` `49.30 -> 47.77 ms`
+    (-3.1%), bit-exact, zero extra dispatches/barriers.
+  - Rejected 2-dispatch `pv3_u8` + `other_u8` split (`+9.0 ms`: RADV raised VGPRs `80->128` / `64->80`) and
+    `xv[2]` / `[[dont_unroll]] while(rem)` dedup loops (`gu_u8_xv2` `103.3 ms`, `dn_loop_u8` `54.6 ms`).
+- Qwen 4 BCQ-M (`unbound14-bcq-m`, 64K SealKV K4V2, `--prefill-chunk 1024 --mtp-draft 5
+  --mtp-margin 1.0`): sampled chat MTP median `126.45 -> 148.95 t/s` (+17.8%), mean `128.03 -> 152.63 t/s`
+  (+19.2%, 0 loops), plain `M=1` `99.36 -> 105.29 t/s` (+6.0%), greedy MTP `2K` `167.43 -> 194.21 t/s`
+  (`R4: 196.34`, `R3: 197.56`, +16.0–18.0%), startup `21.10 s`, decode GPU `748.7 -> 630.3 ms` (-15.8%).
+  43K 3-needle gate passed 3/3 exact on `final_r4` (`42.12 s`, `405.3 MiB` free). Full ledger:
+  [tests/bcq_bench/RESULTS.md](tests/bcq_bench/RESULTS.md).
+
 ### Exact Qwen pre-tokenizer (ported from HOT ROD by OVERLKD Studio)
 
 - Text tokenization on the Qwen3.5-family tokenizers (GGUF `tokenizer.ggml.pre = qwen35`, BCQ Qwen4)

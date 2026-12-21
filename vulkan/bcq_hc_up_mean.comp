@@ -84,6 +84,65 @@ void main() {
     if (j == 0u) {
         y[m0 * N_EMBD + i] = mean_acc * 0.25;
     }
+#elif BM == 4 || BM == 2
+    /* E9a/L3: f16vec2 lo cache + v_pk_fma_f16 inner dots widened to FP32 per stream. */
+    f16vec2 lx[BM][8];
+    float mean_acc[BM];
+    [[unroll]] for (uint t = 0u; t < uint(BM); t++) {
+        const uint m = min(m0 + t, pc.M - 1u);
+        const uint lb = m * (K_DIM >> 2u) + (j << 2u);
+        const vec4 x0 = lo4[lb];
+        const vec4 x1 = lo4[lb + 1u];
+        const vec4 x2 = lo4[lb + 2u];
+        const vec4 x3 = lo4[lb + 3u];
+        lx[t][0] = f16vec2(x0.xy); lx[t][1] = f16vec2(x0.zw);
+        lx[t][2] = f16vec2(x1.xy); lx[t][3] = f16vec2(x1.zw);
+        lx[t][4] = f16vec2(x2.xy); lx[t][5] = f16vec2(x2.zw);
+        lx[t][6] = f16vec2(x3.xy); lx[t][7] = f16vec2(x3.zw);
+        mean_acc[t] = 0.0;
+    }
+
+    [[unroll]] for (uint s = 0u; s < 4u; s++) {
+        const uint row = s * N_EMBD + i;
+        const uvec4 w = w4[bw4 + row * NL + j];
+        const float sc = read_scale(row, g);
+        const i8vec4 b0 = unpack8(int(w.x));
+        const i8vec4 b1 = unpack8(int(w.y));
+        const i8vec4 b2 = unpack8(int(w.z));
+        const i8vec4 b3 = unpack8(int(w.w));
+        const f16vec2 w0 = f16vec2(b0.xy), w1_ = f16vec2(b0.zw);
+        const f16vec2 w2 = f16vec2(b1.xy), w3  = f16vec2(b1.zw);
+        const f16vec2 w4_ = f16vec2(b2.xy), w5 = f16vec2(b2.zw);
+        const f16vec2 w6 = f16vec2(b3.xy), w7  = f16vec2(b3.zw);
+        [[unroll]] for (uint t = 0u; t < uint(BM); t++) {
+            f16vec2 a0 = f16vec2(0.0hf), a1 = f16vec2(0.0hf);
+            a0 = fma(w0,  lx[t][0], a0);
+            a1 = fma(w1_, lx[t][1], a1);
+            a0 = fma(w2,  lx[t][2], a0);
+            a1 = fma(w3,  lx[t][3], a1);
+            a0 = fma(w4_, lx[t][4], a0);
+            a1 = fma(w5,  lx[t][5], a1);
+            a0 = fma(w6,  lx[t][6], a0);
+            a1 = fma(w7,  lx[t][7], a1);
+            float a = sc * ((float(a0.x) + float(a0.y)) + (float(a1.x) + float(a1.y)));
+            a += subgroupShuffleXor(a, 8u);
+            a += subgroupShuffleXor(a, 4u);
+            a += subgroupShuffleXor(a, 2u);
+            a += subgroupShuffleXor(a, 1u);
+            if (j == 0u) {
+                const uint m = m0 + t;
+                if (m < pc.M) {
+                    mean_acc[t] += xn[m * (4u * N_EMBD) + s * N_EMBD + i] * (1.0 / (1.0 + exp(-a)));
+                }
+            }
+        }
+    }
+    if (j == 0u) {
+        [[unroll]] for (uint t = 0u; t < uint(BM); t++) {
+            const uint m = m0 + t;
+            if (m < pc.M) y[m * N_EMBD + i] = mean_acc[t] * 0.25;
+        }
+    }
 #else
     /* Load lo[BM][4 vec4s] ONCE into registers, reuse across all 4 streams (4x less lo4 traffic,
      * 100% bit-exact FP32 with BM=1). */

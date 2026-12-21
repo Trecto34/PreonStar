@@ -439,6 +439,7 @@ static void p36_vulkan_runtime_free(p36_vulkan_runtime *rt) {
         p36_gpu_tensor_free(rt->qsa_spec_kraw_tail[il]);
         p36_gpu_tensor_free(rt->qsa_spec_qk_rows[il]);
     }
+    free(rt->q4_mtp_vocab_cats);
     free(rt);
 }
 

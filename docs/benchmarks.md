@@ -108,6 +108,9 @@ same build reads about 20-28% slower and looks like a regression.
 
 | Model | Context | Measurement | Result | Date / source |
 |---|---:|---|---:|---|
+| Qwen4-35B-A3B BCQ-M (SealKV K4V2, 64K) | 2048 | `p36-bench` prefill (`chunk=1024`) / plain `tg128` / MTP `d5 m1.0` | **957 (974 plain) / 105.3 / 194.2 t/s** *(R4: 196.3, R3: 197.6)* | 2026-12-21, `p36-bench` |
+| | 256×6 | `p36-server` sampled chat MTP (temp 0.6, top-p 0.95, top-k 20) | **149.0 med / 152.6 mean t/s** *(0 loops)* | 2026-12-21, `p36-server` |
+| | 43075 | `p36-server` 3-needle retrieval (MTP on, SealKV K4V2) | **3/3 exact**, 42.1 s (405 MiB free, R4) | 2026-12-21, `p36-server` |
 | Sage-A1.5 NanoPlus-V2.1 (Qwen3.6-35B-A3B finetune) | 4096 | warm 2048-tok prefill / tg128 | **985-1105 / 118.2 t/s** (cold first frontier ~450-550) | 2026-11-24, `p36-bench` |
 | Inkling-2-Mini MiniPlus-R2 (`Q4_1` KV) | 2048 | 0→2k prefill (`chunk=1024` / `2048`) / tg128 | **792.7 / 859.0 t/s** (+8.4%) / **78.9 t/s** | 2026-12-02, `p36-bench` (PR #5) |
 | | 8192 | 2k→8k prefill (`chunk=1024` / `2048`) / tg128 | **669.9 / 731.1 t/s** (+9.1%) / **76.4 t/s** | 2026-12-02, `p36-bench` (PR #5) |

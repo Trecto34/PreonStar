@@ -734,23 +734,36 @@ recurrent_update:
 
 /* mix: out_dst = block input; rt->q4_inj = per-stream combine weights
  * (down_inject's last 4 rows), absent for the output head mixer. */
-static bool p36_qwen4_mix_vulkan_into(p36_engine *e, p36_vulkan_runtime *rt,
-                                      const p36_gpu_tensor *x_in, p36_gpu_tensor *out_dst,
-                                      const p36_tensor *norm_w, const p36_tensor *down,
-                                      const p36_tensor *up, uint32_t n_tok) {
+static bool p36_qwen4_mix_vulkan_cbn(p36_engine *e, p36_vulkan_runtime *rt,
+                                     p36_gpu_tensor *x_in, const p36_gpu_tensor *combine_b,
+                                     p36_gpu_tensor *out_dst,
+                                     const p36_tensor *norm_w, const p36_tensor *down,
+                                     const p36_tensor *up, uint32_t n_tok) {
+    static int cbn_on = -1;
+    if (cbn_on < 0) {
+        const char *v = getenv("P36_HC_COMBINE_NORM");
+        cbn_on = !(v && v[0] == '0' && v[1] == '\0');
+    }
     const uint32_t hc_dim = P36_Q4_HC * P36_N_EMBD;
     const uint32_t ld = (uint32_t)down->dim[1];   /* 260 with inject, 256 head */
     rt->inp_q8_valid = false;
+    bool norm_ok;
+    if (combine_b && cbn_on) {
+        norm_ok = p36_gpu_qwen4_hc_combine_norm_tensor(rt->q4_xn, x_in, combine_b, rt->q4_inj,
+                                                       e->model.map, e->model.size,
+                                                       norm_w->abs_offset, n_tok, P36_RMS_EPS) != 0;
+    } else {
+        norm_ok = (!combine_b || p36_gpu_qwen4_hc_combine_tensor(x_in, combine_b, rt->q4_inj, n_tok) != 0) &&
+                  p36_gpu_qwen4_hc_norm_tensor(rt->q4_xn, x_in, e->model.map, e->model.size,
+                                               norm_w->abs_offset, n_tok, P36_RMS_EPS) != 0;
+    }
+    if (!norm_ok) return false;
     if (e->model.is_bcq && n_tok <= 4u && ld == 260u &&
         down->type == P36_TENSOR_BCQ_Q8R && up->type == P36_TENSOR_BCQ_Q8R) {
-        return p36_gpu_qwen4_hc_norm_tensor(rt->q4_xn, x_in, e->model.map, e->model.size,
-                                            norm_w->abs_offset, n_tok, P36_RMS_EPS) &&
-               p36_gpu_bcq_hc_down_lo_tensor(rt->q4_lo, rt->q4_inj, rt->q4_xn, down->bcq_id, n_tok) != 0 &&
+        return p36_gpu_bcq_hc_down_lo_tensor(rt->q4_lo, rt->q4_inj, rt->q4_xn, down->bcq_id, n_tok) != 0 &&
                p36_gpu_bcq_hc_up_mean_tensor(out_dst, rt->q4_lo, rt->q4_xn, up->bcq_id, n_tok) != 0;
     }
-    return p36_gpu_qwen4_hc_norm_tensor(rt->q4_xn, x_in, e->model.map, e->model.size,
-                                        norm_w->abs_offset, n_tok, P36_RMS_EPS) &&
-           p36_gpu_tensor_matmul_scaled(&e->model, down, rt->q4_xn, rt->q4_li,
+    return p36_gpu_tensor_matmul_scaled(&e->model, down, rt->q4_xn, rt->q4_li,
                                         hc_dim, ld, n_tok, 1.0f) &&
            p36_gpu_qwen4_hc_lo_tensor(rt->q4_lo, ld > P36_Q4_HC_LOW_RANK ? rt->q4_inj : NULL,
                                       rt->q4_li, ld, n_tok) &&
@@ -759,10 +772,11 @@ static bool p36_qwen4_mix_vulkan_into(p36_engine *e, p36_vulkan_runtime *rt,
            p36_gpu_qwen4_hc_mean_tensor(out_dst, rt->q4_xn, rt->q4_gate, n_tok);
 }
 
-static bool p36_qwen4_mix_vulkan(p36_engine *e, p36_vulkan_runtime *rt,
-                                 const p36_tensor *norm_w, const p36_tensor *down,
-                                 const p36_tensor *up, uint32_t n_tok) {
-    return p36_qwen4_mix_vulkan_into(e, rt, rt->q4_x, rt->norm, norm_w, down, up, n_tok);
+static bool p36_qwen4_mix_vulkan_into(p36_engine *e, p36_vulkan_runtime *rt,
+                                      p36_gpu_tensor *x_in, p36_gpu_tensor *out_dst,
+                                      const p36_tensor *norm_w, const p36_tensor *down,
+                                      const p36_tensor *up, uint32_t n_tok) {
+    return p36_qwen4_mix_vulkan_cbn(e, rt, x_in, NULL, out_dst, norm_w, down, up, n_tok);
 }
 
 /* PLE n-gram rows for token t (0..n_tok-1 of this chunk at pos0): the

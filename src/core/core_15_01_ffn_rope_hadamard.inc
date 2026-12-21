@@ -448,10 +448,14 @@ static bool p36_forward_ffn_vulkan_model(p36_vulkan_runtime *rt,
                                          P36_N_EMBD, P36_N_FF_SHARED, n_tok, 1.0f) &&
             p36_gpu_tensor_matmul_scaled(m, l->ffn_up_shexp, inp, rt->ffn_shared_up,
                                          P36_N_EMBD, P36_N_FF_SHARED, n_tok, 1.0f) &&
-            /* Next wave: router_topk and swiglu run in parallel! */
-            p36_gpu_router_topk_tensor(rt->ffn_selected, rt->ffn_weights, rt->ffn_gate_logits,
-                                       P36_N_EXPERT, P36_N_EXPERT_USED, n_tok,
-                                       expert_weights_scale) &&
+            /* Next wave: router_topk (+ fused dedup on M=2..4) and swiglu run in parallel! */
+            ((n_tok >= 2u && n_tok <= 4u && P36_N_EXPERT <= 256u && P36_N_EXPERT_USED <= 8u)
+                 ? p36_gpu_bcq_router_topk_dedup_tensor(rt->ffn_selected, rt->ffn_weights, rt->ffn_gate_logits,
+                                                        P36_N_EXPERT, P36_N_EXPERT_USED, n_tok,
+                                                        expert_weights_scale)
+                 : p36_gpu_router_topk_tensor(rt->ffn_selected, rt->ffn_weights, rt->ffn_gate_logits,
+                                              P36_N_EXPERT, P36_N_EXPERT_USED, n_tok,
+                                              expert_weights_scale)) &&
             p36_gpu_swiglu_tensor(rt->ffn_shared_mid, rt->ffn_shared_gate, rt->ffn_shared_up,
                                   n_tok * P36_N_FF_SHARED, 0.0f, 1.0f) &&
             p36_gpu_tensor_matmul_scaled(m, l->ffn_down_shexp, rt->ffn_shared_mid, rt->ffn_shared_out,
