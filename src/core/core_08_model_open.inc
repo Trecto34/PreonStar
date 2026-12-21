@@ -258,20 +258,13 @@ static uint64_t p36_vision_resident_bytes(const p36_model *m) {
     return total;
 }
 
-/* Decide whether to upload/use the full GPU-resident sidecar buffer.
- * P36_VISION_RESIDENT=0 forces staged, =1 forces resident, unset/other
- * auto-selects based on available memory headroom (UMA: min(MemAvailable,
- * Vulkan free); discrete GPU: Vulkan free) minus a safety margin. */
-static bool p36_vision_try_resident_gpu(p36_engine *e, uint64_t act_bytes,
-                                        const char *label) {
-    if (e->vision_gpu_buf && e->vision_gpu_offsets) return true;
-    const int mode = p36_vision_resident_mode_parse(getenv("P36_VISION_RESIDENT"));
-    uint64_t sidecar_bytes = p36_vision_resident_bytes(&e->vision_model);
-    uint64_t avail_bytes = 0, vk_free = 0, os_avail = 0, need_bytes = 0;
+static int p36_vision_read_avail_bytes(uint64_t *avail_bytes_out) {
+    uint64_t vk_free = 0, os_avail = 0;
     int is_uma = 0;
     int have_vk = p36_gpu_memory_headroom(&vk_free, &is_uma);
     int have_os = p36_vision_resident_read_mem_avail(&os_avail);
     int have_avail = 0;
+    uint64_t avail_bytes = 0;
     if (have_vk && !is_uma) {
         avail_bytes = vk_free;
         have_avail = 1;
@@ -285,6 +278,21 @@ static bool p36_vision_try_resident_gpu(p36_engine *e, uint64_t act_bytes,
             have_avail = 1;
         }
     }
+    if (have_avail && avail_bytes_out) *avail_bytes_out = avail_bytes;
+    return have_avail;
+}
+
+/* Decide whether to upload/use the full GPU-resident sidecar buffer.
+ * P36_VISION_RESIDENT=0 forces staged, =1 forces resident, unset/other
+ * auto-selects based on available memory headroom (UMA: min(MemAvailable,
+ * Vulkan free); discrete GPU: Vulkan free) minus a safety margin. */
+static bool p36_vision_try_resident_gpu(p36_engine *e, uint64_t act_bytes,
+                                        const char *label) {
+    if (e->vision_gpu_buf && e->vision_gpu_offsets) return true;
+    const int mode = p36_vision_resident_mode_parse(getenv("P36_VISION_RESIDENT"));
+    uint64_t sidecar_bytes = p36_vision_resident_bytes(&e->vision_model);
+    uint64_t avail_bytes = 0, need_bytes = 0;
+    int have_avail = p36_vision_read_avail_bytes(&avail_bytes);
     if (!p36_vision_resident_decide(mode, sidecar_bytes, act_bytes,
                                     have_avail, avail_bytes, &need_bytes)) {
         if (mode == 0) {
@@ -1099,15 +1107,6 @@ static int p36_vision_encode_image(p36_engine *e, const p36_image *image,
         const uint64_t qwen_act_bytes =
             ((uint64_t)rows * (768u + 1152u + 1152u + 3456u + 4304u) +
              (uint64_t)merged * P36_N_EMBD) * sizeof(float);
-        bool resident = p36_vision_try_resident_gpu(e, qwen_act_bytes, "Qwen3-VL");
-        p36_gpu_tensor *gpatch = p36_gpu_tensor_alloc_uninitialized((uint64_t)rows * 768u * sizeof(float));
-        p36_gpu_tensor *gx = p36_gpu_tensor_alloc_uninitialized(base_values * sizeof(float));
-        p36_gpu_tensor *gnorm = p36_gpu_tensor_alloc_uninitialized(base_values * sizeof(float));
-        p36_gpu_tensor *gqkv = p36_gpu_tensor_alloc_uninitialized((uint64_t)rows * 3456u * sizeof(float));
-        p36_gpu_tensor *gwide = p36_gpu_tensor_alloc_uninitialized((uint64_t)rows * 4304u * sizeof(float));
-        p36_gpu_tensor *gout = p36_gpu_tensor_alloc_uninitialized((uint64_t)merged * P36_N_EMBD * sizeof(float));
-        p36_gpu_tensor *g1d = NULL;
-        uint8_t *host_1d = NULL;
         const uint64_t d_stride = (((uint64_t)1152u * sizeof(float)) + 255u) & ~255ull;
         const uint64_t qkv_stride = (((uint64_t)3456u * sizeof(float)) + 255u) & ~255ull;
         const uint64_t ff_stride = (((uint64_t)4304u * sizeof(float)) + 255u) & ~255ull;
@@ -1115,6 +1114,38 @@ static int p36_vision_encode_image(p36_engine *e, const p36_image *image,
         const uint64_t pos_stride = (((uint64_t)2304u * 1152u * sizeof(float)) + 255u) & ~255ull;
         const uint64_t hdr_bytes = 3u * d_stride + mm0_stride + pos_stride;
         const uint64_t layer_1d_stride = 6u * d_stride + qkv_stride + ff_stride;
+        const uint64_t total_1d_bytes = hdr_bytes + 27u * layer_1d_stride;
+        /* Drain idle pooled scratch (up to 512 MiB on device-local heap) before
+         * probing headroom so cached prefill/decode buffers don't starve vision
+         * or trip the Linux UMA OOM killer. */
+        p36_gpu_trim_scratch();
+        bool resident = p36_vision_try_resident_gpu(e, qwen_act_bytes, "Qwen3-VL");
+        if (!resident) {
+            uint64_t avail_bytes = 0, staged_need = 0;
+            int have_avail = p36_vision_read_avail_bytes(&avail_bytes);
+            if (!p36_vision_staged_fits(qwen_act_bytes, total_1d_bytes,
+                                        have_avail, avail_bytes, &staged_need)) {
+                double av_mib = (double)avail_bytes / (1024.0 * 1024.0);
+                double nd_mib = (double)staged_need / (1024.0 * 1024.0);
+                fprintf(stderr,
+                        "p36: Qwen3-VL vision refused (avail=%.0f MiB < staged_need=%.0f MiB; "
+                        "lower --ctx or image_max_tokens)\n",
+                        av_mib, nd_mib);
+                if (err && errlen)
+                    snprintf(err, errlen,
+                             "insufficient free memory to encode image "
+                             "(avail=%.0f MiB, need=%.0f MiB); lower --ctx or image_max_tokens",
+                             av_mib, nd_mib);
+                goto done;
+            }
+        }
+        p36_gpu_tensor *gpatch = p36_gpu_tensor_alloc_uninitialized((uint64_t)rows * 768u * sizeof(float));
+        p36_gpu_tensor *gx = p36_gpu_tensor_alloc_uninitialized(base_values * sizeof(float));
+        p36_gpu_tensor *gnorm = p36_gpu_tensor_alloc_uninitialized(base_values * sizeof(float));
+        p36_gpu_tensor *gqkv = p36_gpu_tensor_alloc_uninitialized((uint64_t)rows * 3456u * sizeof(float));
+        p36_gpu_tensor *gwide = p36_gpu_tensor_alloc_uninitialized((uint64_t)rows * 4304u * sizeof(float));
+        p36_gpu_tensor *gout = p36_gpu_tensor_alloc_uninitialized((uint64_t)merged * P36_N_EMBD * sizeof(float));
+        p36_gpu_tensor *g1d = NULL;
         const uint32_t gx_e = (uint32_t)((base_values + 255u) / 256u);
         const uint32_t gx_f = (uint32_t)(((uint64_t)rows * 4304u + 255u) / 256u);
         const uint32_t gx_q = (uint32_t)(((uint64_t)rows * 3456u + 255u) / 256u);
@@ -1127,24 +1158,24 @@ static int p36_vision_encode_image(p36_engine *e, const p36_image *image,
         if (gpu_ok && !resident) {
             /* Streamed Q8_0 reads hit the mmap directly; restore sequential
              * readahead (it is opened MADV_RANDOM) without forcing the whole
-             * sidecar into page cache via MADV_WILLNEED. */
+             * sidecar into page cache via MADV_WILLNEED. Write directly into
+             * the mapped GTT buffer to avoid an extra 11.7 MiB host copy. */
             madvise((void *)m->map, (size_t)m->size, MADV_SEQUENTIAL);
-            const uint64_t total_1d_bytes = hdr_bytes + 27u * layer_1d_stride;
-            host_1d = calloc(1, (size_t)total_1d_bytes);
             g1d = p36_gpu_tensor_alloc_uninitialized(total_1d_bytes);
+            uint8_t *dst_1d = g1d ? (uint8_t *)p36_gpu_tensor_contents(g1d) : NULL;
             const float *pbias_p = p36_vision_f32(m, model_find_tensor(m, "v.patch_embd.bias"), 1152u);
             const float *postw_p = p36_vision_f32(m, model_find_tensor(m, "v.post_ln.weight"), 1152u);
             const float *postb_p = p36_vision_f32(m, model_find_tensor(m, "v.post_ln.bias"), 1152u);
             const float *mm0b_p = p36_vision_f32(m, model_find_tensor(m, "mm.0.bias"), 4608u);
             const float *pos_p = p36_vision_f32(m, model_find_tensor(m, "v.position_embd.weight"), 1152u * 2304u);
-            if (!host_1d || !g1d || !pbias_p || !postw_p || !postb_p || !mm0b_p || !pos_p) {
+            if (!dst_1d || !pbias_p || !postw_p || !postb_p || !mm0b_p || !pos_p) {
                 gpu_ok = 0;
             } else {
-                memcpy(host_1d + 0u * d_stride, pbias_p, 1152u * sizeof(float));
-                memcpy(host_1d + 1u * d_stride, postw_p, 1152u * sizeof(float));
-                memcpy(host_1d + 2u * d_stride, postb_p, 1152u * sizeof(float));
-                memcpy(host_1d + 3u * d_stride, mm0b_p, 4608u * sizeof(float));
-                memcpy(host_1d + 3u * d_stride + mm0_stride, pos_p, (size_t)2304u * 1152u * sizeof(float));
+                memcpy(dst_1d + 0u * d_stride, pbias_p, 1152u * sizeof(float));
+                memcpy(dst_1d + 1u * d_stride, postw_p, 1152u * sizeof(float));
+                memcpy(dst_1d + 2u * d_stride, postb_p, 1152u * sizeof(float));
+                memcpy(dst_1d + 3u * d_stride, mm0b_p, 4608u * sizeof(float));
+                memcpy(dst_1d + 3u * d_stride + mm0_stride, pos_p, (size_t)2304u * 1152u * sizeof(float));
                 for (uint32_t il = 0; il < 27u && gpu_ok; il++) {
                     const float *v6[6] = {
                         p36_vision_f32(m, p36_vision_tensorf(m, il, "ln1.weight"), 1152u),
@@ -1160,14 +1191,11 @@ static int p36_vision_encode_image(p36_engine *e, const p36_image *image,
                     if (!qkvb_p || !upb_p || !gpu_ok) { gpu_ok = 0; break; }
                     uint64_t lbase = hdr_bytes + (uint64_t)il * layer_1d_stride;
                     for (int k = 0; k < 6; k++)
-                        memcpy(host_1d + lbase + (uint64_t)k * d_stride, v6[k], 1152u * sizeof(float));
-                    memcpy(host_1d + lbase + 6u * d_stride, qkvb_p, 3456u * sizeof(float));
-                    memcpy(host_1d + lbase + 6u * d_stride + qkv_stride, upb_p, 4304u * sizeof(float));
+                        memcpy(dst_1d + lbase + (uint64_t)k * d_stride, v6[k], 1152u * sizeof(float));
+                    memcpy(dst_1d + lbase + 6u * d_stride, qkvb_p, 3456u * sizeof(float));
+                    memcpy(dst_1d + lbase + 6u * d_stride + qkv_stride, upb_p, 4304u * sizeof(float));
                 }
-                if (gpu_ok) gpu_ok = p36_gpu_tensor_write(g1d, 0, host_1d, total_1d_bytes);
             }
-            free(host_1d);
-            host_1d = NULL;
         }
         bool batched = false;
         if (gpu_ok) {
@@ -1292,7 +1320,6 @@ static int p36_vision_encode_image(p36_engine *e, const p36_image *image,
         } else if (err && errlen) {
             snprintf(err, errlen, "Qwen3-VL GPU vision encoder failed");
         }
-        free(host_1d);
         p36_gpu_tensor_free(g1d);
         p36_gpu_tensor_free(gpatch); p36_gpu_tensor_free(gx);
         p36_gpu_tensor_free(gnorm);  p36_gpu_tensor_free(gqkv);

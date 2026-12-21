@@ -13,6 +13,10 @@
  * upload does not push UMA systems (e.g. BC-250) into reclaim stalls or OOM. */
 #define P36_VISION_RESIDENT_MARGIN_BYTES (512ull << 20)
 
+/* Minimum free headroom required above the staged GPU buffers (activations +
+ * g1d) so Linux UMA does not trip the global OOM killer during vision encode. */
+#define P36_VISION_STAGED_MARGIN_BYTES (128ull << 20)
+
 /* Returns 0 = force staged, 1 = force resident, -1 = auto (default). */
 static inline int p36_vision_resident_mode_parse(const char *v) {
     if (!v || !v[0]) return -1;
@@ -46,6 +50,20 @@ static inline int p36_vision_resident_decide(int mode,
     if (need_out) *need_out = need;
     if (mode == 0) return 0;
     if (mode == 1) return 1;
+    if (!have_avail) return 1;
+    return avail_bytes >= need ? 1 : 0;
+}
+
+/* Pre-flight guard before allocating staged GPU vision buffers. Returns 1 if
+ * the allocation fits (or availability is unknown), 0 to refuse cleanly. */
+static inline int p36_vision_staged_fits(uint64_t act_bytes,
+                                         uint64_t extra_bytes,
+                                         int have_avail,
+                                         uint64_t avail_bytes,
+                                         uint64_t *need_out) {
+    uint64_t need = p36_vision_resident_need_bytes(
+        act_bytes, extra_bytes, P36_VISION_STAGED_MARGIN_BYTES);
+    if (need_out) *need_out = need;
     if (!have_avail) return 1;
     return avail_bytes >= need ? 1 : 0;
 }

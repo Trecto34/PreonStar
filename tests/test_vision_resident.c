@@ -57,6 +57,20 @@ int main(void) {
     CHECK(p36_vision_resident_decide(-1, UINT64_MAX, 1u, 1, 1024ull * mib, &need) == 0 && need == UINT64_MAX,
           "auto with overflow need -> staged");
 
+    /* Staged pre-flight guard */
+    const uint64_t g1d = 12ull * mib;
+    const uint64_t s_need = 125ull * mib + g1d + P36_VISION_STAGED_MARGIN_BYTES;
+    CHECK(p36_vision_staged_fits(125ull * mib, g1d, 1, 12ull * mib, &need) == 0 && need == s_need,
+          "staged: 12 MiB avail (17:04 OOM repro) -> refuse");
+    CHECK(p36_vision_staged_fits(125ull * mib, g1d, 1, s_need - 1u, NULL) == 0,
+          "staged: 1 byte short -> refuse");
+    CHECK(p36_vision_staged_fits(125ull * mib, g1d, 1, s_need, NULL) == 1,
+          "staged: exact fit -> allow");
+    CHECK(p36_vision_staged_fits(125ull * mib, g1d, 0, 0, NULL) == 1,
+          "staged: unknown avail -> allow");
+    CHECK(p36_vision_staged_fits(UINT64_MAX, g1d, 1, 1024ull * mib, &need) == 0 && need == UINT64_MAX,
+          "staged: overflow need -> refuse");
+
     /* /proc/meminfo parser */
     uint64_t avail = 0;
     const char *sample =
