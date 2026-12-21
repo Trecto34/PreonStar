@@ -82,12 +82,10 @@ Sage is from 2026-11-24. Inkling-2-Mini was refreshed 2026-12-02 with default
 | Inkling-2-Mini, APEX-I-MiniPlus | 775 / **848 t/s** | **83.2 t/s** | — |
 | Inkling-2-Mini, MiniPlus-R2 | 793 / **859 t/s** | **78.9 t/s** | **121.5 t/s** *(4× concurrent)* |
 
-> **Endorsed quants:** PreonStar approves and endorses the
-> [IsValorum](https://huggingface.co/IsValorum) custom APEX-I quants,
-> **APEX-I-MiniPlus** and **APEX-I-NanoPlus**, for their speed and quality.
-> Every number above was measured on them. They load as-is, with no conversion
-> step, and use the engine's tuned Vulkan kernels. If you are choosing weights
-> for a 16 GB board, start there.
+> **Recommended quants:** Start with PreonStar's native **BCQ** quants on
+> [huggingface.co/Trecto](https://huggingface.co/Trecto), built for the 16 GB
+> BC-250 with [bcq-quant](https://github.com/Trecto34/bcq-quant). They load
+> as-is with no conversion step and use the engine's tuned Vulkan kernels.
 
 On the same board, the `llama.cpp` Inkling-2 fork decodes Inkling-2-Mini at
 47.1 t/s. PreonStar measured 77.1 t/s under the same `tg128` conditions (see
