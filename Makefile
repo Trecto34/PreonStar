@@ -1428,7 +1428,7 @@ p36_kld.o: src/p36_kld.c src/p36_kld.h
 	$(CC) -O3 -Wall -Wextra -std=c99 -D_GNU_SOURCE -c -o $@ src/p36_kld.c
 
 p36_perplexity.o: src/p36_perplexity.c src/p36.h src/p36_kld.h src/p36_cli_args.h
-p36_perplexity.o: CFLAGS += -DP36_VERSION='"$(P36_VERSION)"'
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_perplexity.c
 
 p36-perplexity: p36_perplexity.o p36_kld.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ p36_perplexity.o p36_kld.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
