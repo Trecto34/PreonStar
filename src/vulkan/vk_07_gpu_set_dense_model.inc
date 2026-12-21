@@ -74,6 +74,19 @@ uint64_t p36_gpu_recommended_working_set_size(void) {
     return p36_vk_memory_total();
 }
 
+int p36_gpu_memory_headroom(uint64_t *free_bytes, int *is_uma) {
+    if (!free_bytes || !p36_vk.ready) return 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    uint64_t total = p36_vk_memory_total();
+    uint64_t live = p36_gpu_live_bytes;
+    int uma = (p36_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) ? 1 : 0;
+    pthread_mutex_unlock(&p36_vk_mu);
+    if (!total) return 0;
+    *free_bytes = (total > live) ? (total - live) : 0;
+    if (is_uma) *is_uma = uma;
+    return 1;
+}
+
 uint32_t p36_gpu_stream_expert_cache_configured_count(void) {
     return p36_vk_stream.runtime_cap ? p36_vk_stream.runtime_cap : p36_vk_stream.budget;
 }

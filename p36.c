@@ -17,6 +17,7 @@
 #include "core_05_get_scale_min_k4.inc"
 #include "core_06_matmul_batch_worker.inc"
 #include "core_07_rms_norm_rows.inc"
+#include "p36_vision_resident.h"
 #include "core_08_model_open.inc"
 #include "core_09_weights_bind.inc"
 #include "core_10_hadamard_width_index.inc"

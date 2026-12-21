@@ -218,6 +218,7 @@ or `p36-server`. The engine reads them once at first use.
 | `P36_INK_KV_F16` | off | `=1` switches Inkling-2-Mini KV cache to `F16` (`32 KiB/tok`, `160 MiB` SWA). It takes precedence over `Q8`/`Q4`. |
 | `P36_INK_SESSION_BATCH` | on | `=0` forces Inkling-2-Mini `--batched-session` onto the ordered single-session fallback. |
 | `P36_INK_BATCH_VISION` | on | `=0` keeps Inkling-2-Mini vision sessions on the ordered fallback while text sessions still batch natively. |
+| `P36_VISION_RESIDENT` | auto | Controls Vulkan GPU-resident vs GPU-streamed staged vision encoding. Unset (auto) uses the resident path when available headroom covers the sidecar, activation buffers, and a `512 MiB` safety margin (on UMA: `min(MemAvailable, Vulkan free)`; on discrete GPUs: Vulkan free), and falls back to the GPU-streamed staged path otherwise (streams 2D weights sequentially through the existing stream buffer with a ~11.7 MiB `g1d` buffer for Qwen3-VL biases/norms/positions, avoiding the ~586 MiB GTT spike). `=0` forces staged; `=1` forces resident (still falling back if allocation fails). |
 | `P36_INK_Q8_NX` | on | `=0` disables the dense `q8_0` nx multi-row path during Inkling batched decode (debugging only). |
 | `P36_INK_BATCH_SPLIT` | off | `=1` runs the test oracle with one live row mirrored across the batch for bitwise row-independence checks. |
 | `P36_VK_SESSION_BATCH_LOG` | off | `=1` logs per-step session batch size and native vs ordered routing. |

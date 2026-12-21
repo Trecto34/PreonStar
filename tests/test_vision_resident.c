@@ -1,0 +1,78 @@
+/* Vision resident vs staged auto-selection and P36_VISION_RESIDENT override.
+ * Pure helpers only: no model, no GPU. */
+#include <stdint.h>
+#include <stdio.h>
+#include "../p36_vision_resident.h"
+
+static int fails, total;
+#define CHECK(c, msg) do { total++; if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); fails++; } } while (0)
+
+int main(void) {
+    /* Env parsing */
+    CHECK(p36_vision_resident_mode_parse(NULL) == -1, "NULL -> auto");
+    CHECK(p36_vision_resident_mode_parse("") == -1, "empty -> auto");
+    CHECK(p36_vision_resident_mode_parse("auto") == -1, "auto -> auto");
+    CHECK(p36_vision_resident_mode_parse("0") == 0, "0 -> force staged");
+    CHECK(p36_vision_resident_mode_parse("1") == 1, "1 -> force resident");
+    CHECK(p36_vision_resident_mode_parse("2") == -1, "unknown -> auto");
+
+    const uint64_t mib = 1024ull * 1024ull;
+    const uint64_t sidecar = 586ull * mib;
+    const uint64_t act = 100ull * mib;
+    uint64_t need = 0;
+
+    /* Exact boundary in auto mode */
+    const uint64_t want_need = sidecar + act + P36_VISION_RESIDENT_MARGIN_BYTES;
+    CHECK(p36_vision_resident_decide(-1, sidecar, act, 1, want_need - 1u, &need) == 0 && need == want_need,
+          "auto: 1 byte short -> staged");
+    CHECK(p36_vision_resident_decide(-1, sidecar, act, 1, want_need, &need) == 1 && need == want_need,
+          "auto: exact fit -> resident");
+    CHECK(p36_vision_resident_decide(-1, sidecar, act, 1, want_need + 256ull * mib, NULL) == 1,
+          "auto: ample headroom -> resident");
+
+    /* BC-250 scenarios: 64K ctx (~1.2 GiB avail) vs tight 90K ctx (~0.85 GiB avail) */
+    CHECK(p36_vision_resident_decide(-1, sidecar, 90ull * mib, 1, 1208ull * mib, NULL) == 1,
+          "auto: BC-250 64K headroom -> resident");
+    CHECK(p36_vision_resident_decide(-1, sidecar, 90ull * mib, 1, 870ull * mib, NULL) == 0,
+          "auto: BC-250 90K tight headroom -> staged");
+    /* Huge A4 page pushes activations past headroom */
+    CHECK(p36_vision_resident_decide(-1, sidecar, 700ull * mib, 1, 1208ull * mib, NULL) == 0,
+          "auto: huge A4 activations on tight UMA -> staged");
+
+    /* Explicit overrides ignore headroom */
+    CHECK(p36_vision_resident_decide(0, sidecar, act, 1, 64ull * 1024ull * mib, NULL) == 0,
+          "force 0 with 64 GiB avail -> staged");
+    CHECK(p36_vision_resident_decide(1, sidecar, act, 1, 128ull * mib, NULL) == 1,
+          "force 1 with 128 MiB avail -> resident");
+
+    /* Unknown availability preserves resident-first default */
+    CHECK(p36_vision_resident_decide(-1, sidecar, act, 0, 0, NULL) == 1,
+          "auto with unknown avail -> resident");
+
+    /* Overflow safety */
+    CHECK(p36_vision_resident_need_bytes(UINT64_MAX - 10u, 100u, 1u) == UINT64_MAX,
+          "need_bytes saturates on sidecar+act overflow");
+    CHECK(p36_vision_resident_need_bytes(10u, 10u, UINT64_MAX) == UINT64_MAX,
+          "need_bytes saturates on margin overflow");
+    CHECK(p36_vision_resident_decide(-1, UINT64_MAX, 1u, 1, 1024ull * mib, &need) == 0 && need == UINT64_MAX,
+          "auto with overflow need -> staged");
+
+    /* /proc/meminfo parser */
+    uint64_t avail = 0;
+    const char *sample =
+        "MemTotal:       15564800 kB\n"
+        "MemFree:         2048000 kB\n"
+        "MemAvailable:    1234567 kB\n"
+        "Buffers:          123456 kB\n";
+    CHECK(p36_vision_resident_parse_meminfo_avail(sample, &avail) == 1 && avail == 1234567ull * 1024ull,
+          "parse MemAvailable kB -> bytes");
+    CHECK(p36_vision_resident_parse_meminfo_avail("MemTotal: 100 kB\n", &avail) == 0,
+          "missing MemAvailable -> 0");
+    CHECK(p36_vision_resident_parse_meminfo_avail("MemAvailable: bad\n", &avail) == 0,
+          "malformed MemAvailable -> 0");
+    CHECK(p36_vision_resident_parse_meminfo_avail("MemAvailable: 999999999999999999999 kB\n", &avail) == 0,
+          "overflow MemAvailable -> 0");
+
+    printf("test_vision_resident: %d/%d passed\n", total - fails, total);
+    return fails ? 1 : 0;
+}

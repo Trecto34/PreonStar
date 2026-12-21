@@ -142,6 +142,9 @@ void p36_gpu_set_streaming_expert_cache_layout(uint64_t gate_bytes,
                                                uint64_t up_bytes,
                                                uint64_t down_bytes);
 uint64_t p36_gpu_recommended_working_set_size(void);
+/* Approximate free GPU memory (total minus live tracked tensors) and whether
+ * the active device is unified-memory (integrated). Returns 0 if unavailable. */
+int p36_gpu_memory_headroom(uint64_t *free_bytes, int *is_uma);
 uint32_t p36_gpu_stream_expert_cache_configured_count(void);
 uint32_t p36_gpu_stream_expert_cache_current_count(void);
 
