@@ -19,7 +19,7 @@ old paths need rewriting.
 | `vulkan/` | GLSL compute shaders (`*.comp`). The Makefile builds the `.spv` outputs, and git does not track them. |
 | `tools/` | `gguf-tools/` (quantize, imatrix, quality-testing) and `packaging/` (AUR PKGBUILD). |
 | `tests/` | Unit and parity tests (`make check`, `make test-distributed`). |
-| `scripts/` | Launchers, helper scripts (`run_swift*.sh`, `p36_prof.py`, ...), `download_model.sh`, and the `glslc` wrapper. |
+| `scripts/` | Helper scripts (`download_model.sh`, `bcq_gguf_pointer.py`, `p36_prof.py`) and the `glslc` wrapper. |
 | `docs/` | Guides, `changelog.md`, `AGENT.md`, `CLAUDE.md`, `MAP.md`, `COMPAT.md`, `MODEL_CARD.md`, `EVAL_DATA.md`, `QA_BEFORE_RELEASES.md`, `BUG_TRACKER.md`, `SPEEDUP.md`, `ROADMAP.md`, `roadmap/`, `assets/logo.svg`, historical `changelog.txt`, and `research/`. |
 | `docs/research/` | Optimization-campaign records, `evidence/`, `karpathy/`, `dir-steering/`, tracked `logs/`, historical `reports/`, and `speed-bench/`. Not part of the build. |
 | `.github/` | CI/release workflows, issue/PR templates, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, and `SECURITY.md`. |
@@ -43,6 +43,7 @@ Reduced the repo root from 99 tracked entries to 13 so users reach `README.md` w
 | `speed-bench/` | `docs/research/speed-bench/` |
 | `gguf-tools/` | `tools/gguf-tools/` |
 | `packaging/` (tracked files only) | `tools/packaging/` |
+| `scripts/{agent_prompt_tokens,bench_soak,run_swift*,setup_bc250_env}.sh` | removed (2026-12-21 cleanup: outdated/unused scripts) |
 | `.mcp.json`, `opencode.json` | untracked (machine-local configs; kept on disk and ignored by `*.json`) |
 
 ## Moved (2026-12-14 cleanup)

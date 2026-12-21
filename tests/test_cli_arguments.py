@@ -6,7 +6,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -139,8 +138,6 @@ def test_script_entrypoints() -> int:
         ("test_sampling", ("./tests/test_sampling", INVALID), "unknown option"),
         ("test_topk8", ("./tests/test_topk8", INVALID), "unknown option"),
         ("download_model", ("./scripts/download_model.sh", INVALID), "unknown"),
-        ("setup_bc250_env", ("./scripts/setup_bc250_env.sh", INVALID), "unknown option"),
-        ("bench_soak", ("./scripts/bench_soak.sh", INVALID), "unknown option"),
         ("build_direction", (sys.executable, "docs/research/dir-steering/tools/build_direction.py",
                              "--good-file", "good", "--bad-file", "bad", INVALID),
          "unrecognized arguments"),
@@ -154,15 +151,6 @@ def test_script_entrypoints() -> int:
     for name, args, needle in direct:
         require_failure(name, run(args), needle)
         checks += 1
-
-    with tempfile.NamedTemporaryFile(prefix="p36-cli-model-", dir=ROOT) as model:
-        model.write(b"not a real model\n")
-        model.flush()
-        env = os.environ.copy()
-        env["P36_SWIFT_MODEL"] = model.name
-        for script in ("run_swift.sh", "run_swift_iq3_xxs.sh", "run_swift_iq4_xs.sh"):
-            require_failure(script, run((f"./scripts/{script}", INVALID), env), "unknown option")
-            checks += 1
 
     require_failure(
         "download_model missing --token value",

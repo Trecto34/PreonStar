@@ -62,11 +62,11 @@ Targets:
   swift
        Swift-Qwen3.8-27B IQ4_XS quant from $SWIFT_REPO. This is the
        highest-quality Swift tier supported by the bounded-memory BC-250
-       profile; use ./scripts/run_swift_iq4_xs.sh.
+       profile.
 
   swift-iq3
        Swift-Qwen3.8-27B IQ3_XXS quant from $SWIFT_REPO. This is the
-       recommended faster Swift tier for the BC-250; use ./scripts/run_swift_iq3_xxs.sh.
+       recommended faster Swift tier for the BC-250.
 
   qwen36-vision
        Qwen3.6 35B A3B F16 vision projector from $VISION_REPO.
