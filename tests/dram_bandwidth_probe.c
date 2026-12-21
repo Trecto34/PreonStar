@@ -9,7 +9,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include "../p36_cli_args.h"
+#include "../src/p36_cli_args.h"
 
 #define NTH 8
 #define REPS 20

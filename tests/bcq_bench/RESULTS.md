@@ -1,11 +1,11 @@
 # BCQ P0 results (BC-250, RADV GFX1013, 40 CU, governor active, 2026-12-06)
 
-Raw logs: `~/q36-runs/pq-p0/`. Plan: `roadmap/bcq-quant.md`.
+Raw logs: `~/q36-runs/pq-p0/`. Plan: `docs/roadmap/bcq-quant.md`.
 
 ## P0.1 routing skew — PASS
 
 `llama-imatrix` expert counts on the NanoPlus V3 GGUF, 41K tokens of
-`gguf-tools/imatrix/dataset/rendered_prompts.txt`. Share of selections held by the
+`tools/gguf-tools/imatrix/dataset/rendered_prompts.txt`. Share of selections held by the
 most-selected experts, mean over 40 layers: top10% 0.431, **top20% 0.614**
 (range 0.502-0.713), top30% 0.739; 1-6 experts per layer never selected.
 Gate (top20% >= 0.35) passes. Caveats: counts not routing mass, quantised router,
@@ -300,7 +300,7 @@ Takeaways:
 
 ## P6 pack + pure-NumPy verify (`short_v3`, 2026-12-07) — PASS
 
-Packer: `gguf-tools/bcq_pack.py`; pure-NumPy verifier: `tests/bcq_decode.py`.
+Packer: `tools/gguf-tools/bcq_pack.py`; pure-NumPy verifier: `tests/bcq_decode.py`.
 Packed `q_allocshort_v2-v3` on CPU in **90.3 s** into `~/bcq/packed/qwen4-35b-bcq-short-v3` on `pc`:
 - **Format v1 (`XCOAL` layout matching `bcq_gemv.comp`):** `bcq.json`, `trunk.safetensors` (`1.485 GiB`, 1002 tensors incl. packed 1-bit WHT-32 sign masks), 40 × `experts_LL.safetensors` (`10.013 GiB`, 64B-aligned blobs + device-side `expert_table[256, 8]` u32 in hot→cold routing order, `mlp.gate.weight` rows permuted to match), `head.safetensors` (`lm_head` `q8r` `0.481 GiB` + host-only BF16 `embed_tokens` `970 MiB`).
 - **Resident total:** **`11.978 GiB`** (`11.68 GiB` once `lm_head` is frequency-bucketed in P7).
@@ -350,8 +350,8 @@ Model card written to `/home/server/bcq-models/qwen4-35b-bcq-short-v3/README.md`
 
 ## P9 Qwen4 BCQ MTP + BCQ-native FlashHead (BC-250, 2026-12-07) — PASS (short & long context, opt-in)
 
-Pieces: `gguf-tools/bcq_pack_mtp.py` (MTP layer -> `mtp.safetensors`, 259.6 MiB GPU; fixed an
-expert column-permutation bug, rel_err 1.37 -> 0.32), `gguf-tools/bcq_pack_flashhead.py`
+Pieces: `tools/gguf-tools/bcq_pack_mtp.py` (MTP layer -> `mtp.safetensors`, 259.6 MiB GPU; fixed an
+expert column-permutation bug, rel_err 1.37 -> 0.32), `tools/gguf-tools/bcq_pack_flashhead.py`
 (`head.safetensors` lm_head rows re-ordered into 512 x 485 spherical k-means clusters, +2.95 MiB;
 the runtime un-permutes ids, so **this head no longer works with p36 before this commit**; the
 unclustered pack stays on pc `~/bcq/packed/qwen4-35b-bcq-short-v3`), FlashHead draft scoring

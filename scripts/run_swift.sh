@@ -16,7 +16,7 @@ MARGIN=${P36_SWIFT_MTP_MARGIN:-3}
 
 if [ ! -s "$MODEL" ]; then
     echo "Swift model not found: $MODEL" >&2
-    echo "Download it with: $ROOT/download_model.sh swift" >&2
+    echo "Download it with: $ROOT/scripts/download_model.sh swift" >&2
     exit 1
 fi
 

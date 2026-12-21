@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "quants.h"
-#include "../p36_cli_args.h"
+#include "../../src/p36_cli_args.h"
 
 #include <ctype.h>
 #include <errno.h>

@@ -1,13 +1,11 @@
 # Agent Notes
 
-**Looking for a file?** `MAP.md` has the repo layout and an old-path to new-path table (launchers are in `scripts/`,
-campaign records in `research/`, the old `bcq/` copy is gone: use the `bcq-quant` repo). Read it before rebasing or
-moving work.
+**Looking for a file?** `docs/MAP.md` has the repo layout and an old-path to new-path table (engine sources in `src/`, vendored `linenoise`/`rax` in `third_party/`, launchers/`glslc`/`download_model.sh` in `scripts/`, tools/packaging in `tools/`, docs/changelog/roadmaps/research in `docs/`). Read it before rebasing or moving work.
 
-**Working on performance?** Read `research/karpathy/CAMPAIGN.md` first — it is the map
+**Working on performance?** Read `docs/research/karpathy/CAMPAIGN.md` first — it is the map
 for the optimization campaign: current state, the files that track it, the rules
 that decide a verdict, the open items ranked, the exact commands, and the closed
-dead ends (do not re-litigate those). `research/karpathy/AlreadyTried.md` is the
+dead ends (do not re-litigate those). `docs/research/karpathy/AlreadyTried.md` is the
 authoritative rejection ledger and must be read before proposing a change.
 
 `p36.c` is a Qwen3.6-35B-A3B specific inference engine. It is not a generic
@@ -51,14 +49,15 @@ GGUF runner. The goal is a small, readable, high-performance C codebase.
 
 ## Layout
 
-- `p36.c`: model loading, tokenizer, CPU reference code, Vulkan graph scheduling,
+- `src/p36.c`: model loading, tokenizer, CPU reference code, Vulkan graph scheduling,
   sessions, disk-cache payload serialization.
-- `p36_cli.c`: command line, linenoise REPL, interactive transcript handling.
-- `p36_server.c`: OpenAI/Anthropic compatible HTTP API, worker queue, streaming,
+- `src/p36_cli.c`: command line, linenoise REPL, interactive transcript handling.
+- `src/p36_server.c`: OpenAI/Anthropic compatible HTTP API, worker queue, streaming,
   tool-call mapping, disk KV cache policy.
-- `p36_vulkan.c`: Vulkan runtime and kernel wrappers.
+- `src/p36_vulkan.c`: Vulkan runtime and kernel wrappers.
 - `vulkan/*.comp`: compute kernels.
 - `tests/`: unit and live integration tests.
+- `third_party/`: vendored `iris/`, `linenoise.{c,h}`, `rax.{c,h,malloc.h}`.
 - `misc/`: ignored notes, experiments, and old planning material.
 
 ## Hardware Targets

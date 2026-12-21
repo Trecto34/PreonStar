@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Model-free checks for gguf-tools/qwen36-quantize: atomic output, flag validation.
+"""Model-free checks for tools/gguf-tools/qwen36-quantize: atomic output, flag validation.
 
 Builds a tiny synthetic GGUF (one F32 norm tensor, copied verbatim by the
 quantizer), so no model and no GPU are needed.
@@ -16,7 +16,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-QUANT = os.environ.get("P36_QUANT_BIN") or os.path.join(ROOT, "gguf-tools", "qwen36-quantize")
+QUANT = os.environ.get("P36_QUANT_BIN") or os.path.join(ROOT, "tools", "gguf-tools", "qwen36-quantize")
 
 
 def gstr(s: str) -> bytes:

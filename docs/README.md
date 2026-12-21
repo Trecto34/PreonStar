@@ -31,9 +31,16 @@ to run it. This directory contains the other documents.
 |---|---|
 | [architecture.md](architecture.md) | how the engine works, and why |
 | [testing.md](testing.md) | test targets and the CI gate |
-| [../CONTRIBUTING.md](../CONTRIBUTING.md) | correctness and speed regression rules for contributors |
-| [../QA_BEFORE_RELEASES.md](../QA_BEFORE_RELEASES.md) | the release test matrix |
-| [../research/karpathy/CAMPAIGN.md](../research/karpathy/CAMPAIGN.md) | the measurement campaign: gates, noise floors, and exact commands |
+| [../.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) | correctness and speed regression rules for contributors |
+| [QA_BEFORE_RELEASES.md](QA_BEFORE_RELEASES.md) | the release test matrix |
+| [MAP.md](MAP.md) | repository layout and old-to-new path map |
+| [COMPAT.md](COMPAT.md) | supported models and compatibility matrix |
+| [MODEL_CARD.md](MODEL_CARD.md) | model details and limitations |
+| [BUG_TRACKER.md](BUG_TRACKER.md) | tracked bugs and status |
+| [EVAL_DATA.md](EVAL_DATA.md) | evaluation datasets and licenses |
+| [SPEEDUP.md](SPEEDUP.md) | speed measurement protocol and tuning notes |
+| [ROADMAP.md](ROADMAP.md) | active roadmaps and links into `docs/roadmap/` |
+| [docs/research/karpathy/CAMPAIGN.md](research/karpathy/CAMPAIGN.md) | the measurement campaign: gates, noise floors, and exact commands |
 
 ## Hardware support
 

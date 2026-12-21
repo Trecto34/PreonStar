@@ -42,7 +42,7 @@ def write(path: Path, entries: list[tuple[int, int, int]]) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("profile", type=Path)
-    ap.add_argument("--out", type=Path, default=Path("p36_streaming_hotlist.inc"))
+    ap.add_argument("--out", type=Path, default=Path("src/p36_streaming_hotlist.inc"))
     ap.add_argument("--limit", type=int, default=4096)
     args = ap.parse_args()
     if args.limit <= 0:

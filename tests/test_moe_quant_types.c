@@ -29,9 +29,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "../p36.h"
-#include "../p36_gpu.h"
-#include "../p36_quant.h"
+#include "../src/p36.h"
+#include "../src/p36_gpu.h"
+#include "../src/p36_quant.h"
 
 enum {
     QK = 256,

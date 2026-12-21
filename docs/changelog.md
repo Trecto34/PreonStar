@@ -56,7 +56,7 @@
   (+19.2%, 0 loops), plain `M=1` `99.36 -> 105.29 t/s` (+6.0%), greedy MTP `2K` `167.43 -> 194.21 t/s`
   (`R4: 196.34`, `R3: 197.56`, +16.0–18.0%), startup `21.10 s`, decode GPU `748.7 -> 630.3 ms` (-15.8%).
   43K 3-needle gate passed 3/3 exact on `final_r4` (`42.12 s`, `405.3 MiB` free). Full ledger:
-  [tests/bcq_bench/RESULTS.md](tests/bcq_bench/RESULTS.md).
+  [tests/bcq_bench/RESULTS.md](../tests/bcq_bench/RESULTS.md).
 
 ### Exact Qwen pre-tokenizer (ported from HOT ROD by OVERLKD Studio)
 
@@ -79,7 +79,7 @@
 
 - New releases are under the GNU AGPL v3.0 only, with one additional term: a fork, modified version
   or product that contains PreonStar must show visible credit to Trecto (Adan de Oliveira) with a
-  link. See [NOTICE](NOTICE). Releases up to `393480d` stay available under MIT.
+  link. See [NOTICE](../NOTICE). Releases up to `393480d` stay available under MIT.
 
 ### Server: the system checkpoint works on Qwen4
 
@@ -105,7 +105,7 @@
   uninterrupted session; without the window copy they differ by up to 5.0), `tests/test_payload_roundtrip`
   with `P36_TEST_CTK/CTV` (bitwise, MTP off and on), `tests/sealkv/reuse_gate.sh`. SealKV off and on:
   greedy logprobs byte-identical to e752557 (Axion GGUF, fable BCQ-M). Evidence:
-  [logs/sealkv-ckpt/](logs/sealkv-ckpt/). See [docs/sealkv.md](docs/sealkv.md#prompt-cache).
+  [logs/sealkv-ckpt/](research/logs/sealkv-ckpt/). See [docs/sealkv.md](sealkv.md#prompt-cache).
 
 ### Optional repetition guard for chat answers
 
@@ -132,7 +132,7 @@
 
 - Opt-in compressed KV cache for Qwen4 on Vulkan: `-ctk sealkv4 -ctv sealkv2` (K4V2) and
   `-ctk sealkv2 -ctv sealkv2` (K2V2). On BCQ-M it holds about 175K (K4V2) and 250K (K2V2) tokens.
-  See [docs/sealkv.md](docs/sealkv.md).
+  See [docs/sealkv.md](sealkv.md).
 
 ## 2026-12-12
 
@@ -204,7 +204,7 @@
   finish with tool names, prefill/decode totals and thinking tokens) instead of
   a line per 50 tokens; live progress as one rewritten row on a terminal;
   `WARN` for costly events. `-v` brings back progress lines, `--debug` adds a
-  line per token and the full trace on stderr. See [docs/server.md](docs/server.md).
+  line per token and the full trace on stderr. See [docs/server.md](server.md).
 - **Vision sessions no longer replay from token 0 after a tool turn:** when the
   next prompt leaves the live tokens (a sampled Qwen4 reply re-tokenized with
   another split, or a retried request), the server rolls back to a mark taken
@@ -225,7 +225,7 @@
   that run a llama.cpp folder. It translates llama.cpp flags, drops the ones
   that don't apply, and refuses TLS, `-hf` and starting without `-m`. Tested
   end to end with Unsloth Studio on an Inkling-2 GGUF and a Qwen4 BCQ. See
-  [docs/llama-compat.md](docs/llama-compat.md).
+  [docs/llama-compat.md](llama-compat.md).
 - **BCQ pointer GGUFs:** `scripts/bcq_gguf_pointer.py DIR` writes a tensor-less
   GGUF naming the BCQ directory, so UIs that only accept `.gguf` can load BCQ.
 - **`p36-server`:** `GET /health` ready probe; `--api-key` / `--api-key-file`

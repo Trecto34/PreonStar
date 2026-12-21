@@ -3,7 +3,7 @@
  * qs_ra_fits, tested below too. */
 #include <stdio.h>
 #include <string.h>
-#include "../p36_qstage_pick.h"
+#include "../src/p36_qstage_pick.h"
 
 static int fails;
 #define CHECK(c, msg) do { if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); fails++; } } while (0)

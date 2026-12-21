@@ -9,19 +9,41 @@ old paths need rewriting.
 
 | Path | What it is |
 |---|---|
-| `p36.c`, `p36.h`, `p36_*.c/.h` | Engine entry points, protocol and helper headers (unity build). |
+| `src/` | Engine entry points, protocol and helper headers (`p36.c`, `p36.h`, `p36_*.c/.h/.inc`), unity build. |
 | `src/core/` | Engine core slices (`core_*.inc`): loaders (GGUF, BCQ), CPU/GPU forward, Qwen4 pool and stages. |
 | `src/vulkan/` | Vulkan backend slices (`vk_*.inc`). |
 | `src/server/` | `p36-server` slices (`server_*.inc`): HTTP, chat API, option parsing (`server_18`), `main()` (`server_19_main.inc`), and the server unit tests (`server_20`..`server_24`, built by `p36_test --server`). |
 | `src/agent/` | `p36-agent` slices. |
-| `src/eval/` | `p36-eval` slices (`eval_01..07_*.inc`): options, TUI, prompt building, answer extraction, regrading, self-tests/run loop, case reports. `p36_eval.c` keeps the includes, types, globals and `main()`. |
+| `src/eval/` | `p36-eval` slices (`eval_01..07_*.inc`): options, TUI, prompt building, answer extraction, regrading, self-tests/run loop, case reports. `src/p36_eval.c` keeps the includes, types, globals and `main()`. |
+| `third_party/` | Vendored libraries: `iris/` image decoders, `linenoise.{c,h}`, `rax.{c,h,malloc.h}`. |
 | `vulkan/` | GLSL compute shaders (`*.comp`). The Makefile builds the `.spv` outputs, and git does not track them. |
-| `gguf-tools/` | GGUF quantize / imatrix / quality-testing tools. |
+| `tools/` | `gguf-tools/` (quantize, imatrix, quality-testing) and `packaging/` (AUR PKGBUILD). |
 | `tests/` | Unit and parity tests (`make check`, `make test-distributed`). |
-| `scripts/` | Launchers and helper scripts (`run_swift*.sh`, `p36_prof.py`, ...). |
-| `docs/`, `roadmap/`, `reports/` | Documentation, plans, dated reports (reports are historical: not edited after the fact). |
-| `research/` | Optimization-campaign records and steering experiments, not part of the build. |
-| `download_model.sh` | Stays at the repo root: it is the public entry point in the README. |
+| `scripts/` | Launchers, helper scripts (`run_swift*.sh`, `p36_prof.py`, ...), `download_model.sh`, and the `glslc` wrapper. |
+| `docs/` | Guides, `changelog.md`, `AGENT.md`, `CLAUDE.md`, `MAP.md`, `COMPAT.md`, `MODEL_CARD.md`, `EVAL_DATA.md`, `QA_BEFORE_RELEASES.md`, `BUG_TRACKER.md`, `SPEEDUP.md`, `ROADMAP.md`, `roadmap/`, `assets/logo.svg`, historical `changelog.txt`, and `research/`. |
+| `docs/research/` | Optimization-campaign records, `evidence/`, `karpathy/`, `dir-steering/`, tracked `logs/`, historical `reports/`, and `speed-bench/`. Not part of the build. |
+| `.github/` | CI/release workflows, issue/PR templates, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, and `SECURITY.md`. |
+
+## Moved (2026-12-21 repo root redesign)
+
+Reduced the repo root from 99 tracked entries to 13 so users reach `README.md` without excessive scrolling.
+
+| Old path | New path |
+|---|---|
+| `p36.c`, `p36.h`, `p36_*.c/.h/.inc` | `src/` (same names) |
+| `linenoise.{c,h}`, `rax.{c,h,malloc.h}` | `third_party/` (same names) |
+| `glslc`, `download_model.sh` | `scripts/` (same names) |
+| `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md` | `.github/` (same names) |
+| `AGENT.md`, `CLAUDE.md`, `BUG_TRACKER.md`, `COMPAT.md`, `EVAL_DATA.md`, `MAP.md`, `MODEL_CARD.md`, `QA_BEFORE_RELEASES.md`, `ROADMAP.md`, `SPEEDUP.md`, `changelog.md`, `changelog.txt` | `docs/` (same names) |
+| `logo.svg` | `docs/assets/logo.svg` |
+| `roadmap/` | `docs/roadmap/` |
+| `research/` | `docs/research/` |
+| `logs/` (tracked files only) | `docs/research/logs/` |
+| `reports/` | `docs/research/reports/` |
+| `speed-bench/` | `docs/research/speed-bench/` |
+| `gguf-tools/` | `tools/gguf-tools/` |
+| `packaging/` (tracked files only) | `tools/packaging/` |
+| `.mcp.json`, `opencode.json` | untracked (machine-local configs; kept on disk and ignored by `*.json`) |
 
 ## Moved (2026-12-14 cleanup)
 

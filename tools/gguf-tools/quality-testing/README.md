@@ -30,17 +30,17 @@ reference is pinned to Parasail FP8 without provider fallback:
 make reference-openrouter
 ```
 
-The default output is `gguf-tools/quality-testing/local/openrouter/`, which is
+The default output is `tools/gguf-tools/quality-testing/local/openrouter/`, which is
 ignored by Git. Override `OPENROUTER_MODEL`, `OPENROUTER_OUT`, or
 `OPENROUTER_COUNT` when needed.
 
 The collector writes:
 
 ```text
-gguf-tools/quality-testing/local/openrouter/manifest.tsv
-gguf-tools/quality-testing/local/openrouter/prompts/case_*.txt
-gguf-tools/quality-testing/local/openrouter/continuations/case_*.txt
-gguf-tools/quality-testing/local/openrouter/responses/case_*.json
+tools/gguf-tools/quality-testing/local/openrouter/manifest.tsv
+tools/gguf-tools/quality-testing/local/openrouter/prompts/case_*.txt
+tools/gguf-tools/quality-testing/local/openrouter/continuations/case_*.txt
+tools/gguf-tools/quality-testing/local/openrouter/responses/case_*.json
 ```
 
 `manifest.tsv` is the input for local scoring. The prompt text is rendered
@@ -58,10 +58,10 @@ make p36-quality-score
 Score the mixed model with Vulkan and SSD streaming:
 
 ```sh
-gguf-tools/quality-testing/score_openrouter \
+tools/gguf-tools/quality-testing/score_openrouter \
   gguf/Qwen3.6-35B-A3B-AntirezExperts-IQ2XXS-gateup-Q2K-down-Q8rest.gguf \
-  gguf-tools/quality-testing/data/qwen36-openrouter/manifest.tsv \
-  gguf-tools/quality-testing/data/qwen36-standard.tsv \
+  tools/gguf-tools/quality-testing/data/qwen36-openrouter/manifest.tsv \
+  tools/gguf-tools/quality-testing/data/qwen36-standard.tsv \
   4096 \
   --vulkan \
   --ssd-streaming \
@@ -75,9 +75,9 @@ using the runtime SSD-streaming mode and a bounded expert cache.
 To compare two local score files:
 
 ```sh
-python3 gguf-tools/quality-testing/compare_scores.py \
-  gguf-tools/quality-testing/data/old.tsv \
-  gguf-tools/quality-testing/data/new.tsv
+python3 tools/gguf-tools/quality-testing/compare_scores.py \
+  tools/gguf-tools/quality-testing/data/old.tsv \
+  tools/gguf-tools/quality-testing/data/new.tsv
 ```
 
 Lower `avg_nll` is better. The scorer also reports local-vs-API target-logprob
@@ -91,11 +91,11 @@ tool-format cases request a generic JSON schema.
 Render it for manual generation checks:
 
 ```sh
-python3 gguf-tools/quality-testing/render_p36_quality_prompts.py
+python3 tools/gguf-tools/quality-testing/render_p36_quality_prompts.py
 ```
 
 These prompts are for quality checks. The imatrix workflow uses the larger
-P36 imatrix dataset under `gguf-tools/imatrix/dataset/`.
+P36 imatrix dataset under `tools/gguf-tools/imatrix/dataset/`.
 
 ## Strict validation and rendered prompts
 

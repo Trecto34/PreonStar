@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 
-SOURCE = (Path(__file__).resolve().parents[1] / 'download_model.sh').read_text()
+SOURCE = (Path(__file__).resolve().parents[1] / 'scripts' / 'download_model.sh').read_text()
 PAYLOAD = b'GGUF test weights\n'
 FILES = dict(re.findall(r'^(\w+_FILE)="([^"]+)"$', SOURCE, re.M))
 # Targets whose file has a published SHA-256 in download_model.sh.

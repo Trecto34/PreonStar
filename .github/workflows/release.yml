@@ -4,7 +4,7 @@ name: release
 # their own folder. A manual run (Actions > release > Run workflow) only uploads the tarball as a
 # workflow artifact, for a dry run. Pushing a v* tag also creates a DRAFT GitHub Release with the
 # tarball attached; a maintainer reviews it and clicks Publish.
-# Hosted runners have no GPU: run the BC-250 check in QA_BEFORE_RELEASES.md before tagging.
+# Hosted runners have no GPU: run the BC-250 check in docs/QA_BEFORE_RELEASES.md before tagging.
 on:
   push:
     tags: ['v*']

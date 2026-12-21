@@ -5,7 +5,7 @@ LDLIBS ?= -lm -pthread
 
 all: qwen36-quantize mtp-head-extract
 
-qwen36-quantize: qwen36-quantize.c quants.c quants.h ../p36_cli_args.h
+qwen36-quantize: qwen36-quantize.c quants.c quants.h ../../src/p36_cli_args.h
 	$(CC) $(CFLAGS) -o $@ qwen36-quantize.c quants.c $(LDFLAGS) $(LDLIBS)
 
 mtp-head-extract: mtp-head-extract.c quants.c quants.h

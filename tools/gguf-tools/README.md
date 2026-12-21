@@ -41,7 +41,7 @@ Keep-list BF16/F16 tensors become Q8_0, while F32 tensors remain F32, producing
 the same target type layout as the Q8-source recipe.
 
 ```sh
-gguf-tools/qwen36-quantize \
+tools/gguf-tools/qwen36-quantize \
   --in gguf/Qwen3.6-35B-A3B-BF16-00001-of-00002.gguf \
   --in gguf/Qwen3.6-35B-A3B-BF16-00002-of-00002.gguf \
   --imatrix gguf/Qwen3.6-35B-A3B-chat-v2-routed-moe-p36.dat \
@@ -61,14 +61,14 @@ gguf/Qwen3.6-35B-A3B-Q8_0.gguf
 2. Build the JSONL calibration corpus:
 
 ```sh
-python3 gguf-tools/imatrix/dataset/build_p36_imatrix_dataset.py
+python3 tools/gguf-tools/imatrix/dataset/build_p36_imatrix_dataset.py
 ```
 
 3. Render the corpus with the Qwen3.6 chat template:
 
 ```sh
-python3 gguf-tools/imatrix/dataset/render_p36_prompts.py \
-  --in gguf-tools/imatrix/dataset/prompts.jsonl
+python3 tools/gguf-tools/imatrix/dataset/render_p36_prompts.py \
+  --in tools/gguf-tools/imatrix/dataset/prompts.jsonl
 ```
 
 This writes `rendered_prompts.txt`, `rendered_prompts_think.txt`, and
@@ -79,7 +79,7 @@ This writes `rendered_prompts.txt`, `rendered_prompts_think.txt`, and
 ```sh
 llama.cpp/build/bin/llama-imatrix \
   -m gguf/Qwen3.6-35B-A3B-Q8_0.gguf \
-  -f gguf-tools/imatrix/dataset/rendered_prompts.txt \
+  -f tools/gguf-tools/imatrix/dataset/rendered_prompts.txt \
   --mmap \
   --parse-special \
   --output-format dat \
@@ -89,7 +89,7 @@ llama.cpp/build/bin/llama-imatrix \
 5. Dry-run and audit the quantization plan:
 
 ```sh
-gguf-tools/qwen36-quantize \
+tools/gguf-tools/qwen36-quantize \
   --in gguf/Qwen3.6-35B-A3B-Q8_0.gguf \
   --imatrix gguf/p36-qwen36-imatrix.dat \
   --imatrix-strict \
@@ -103,7 +103,7 @@ tensors to `Q2_K`, and all remaining tensors kept Q8.
 For the last-six Q4 expert variant:
 
 ```sh
-gguf-tools/qwen36-quantize \
+tools/gguf-tools/qwen36-quantize \
   --in gguf/Qwen3.6-35B-A3B-Q8_0.gguf \
   --imatrix gguf/imatrix_unsloth.gguf_file \
   --imatrix-strict \
@@ -119,7 +119,7 @@ remaining tensors kept at their source type.
 6. Write the mixed GGUF:
 
 ```sh
-gguf-tools/qwen36-quantize \
+tools/gguf-tools/qwen36-quantize \
   --in gguf/Qwen3.6-35B-A3B-Q8_0.gguf \
   --imatrix gguf/p36-qwen36-imatrix.dat \
   --imatrix-strict \
@@ -130,7 +130,7 @@ gguf-tools/qwen36-quantize \
 Or write the last-six Q4 expert variant:
 
 ```sh
-gguf-tools/qwen36-quantize \
+tools/gguf-tools/qwen36-quantize \
   --in gguf/Qwen3.6-35B-A3B-Q8_0.gguf \
   --imatrix gguf/imatrix_unsloth.gguf_file \
   --imatrix-strict \
@@ -140,7 +140,7 @@ gguf-tools/qwen36-quantize \
 ```
 
 7. Run quality testing with the OpenRouter reference set and the native P36
-scorer. See `gguf-tools/quality-testing/README.md`.
+scorer. See `tools/gguf-tools/quality-testing/README.md`.
 
 ## Community Fine-tunes & Abliterated Models (41 Layers / MTP)
 
@@ -154,7 +154,7 @@ To quantize these fine-tunes for P36:
 
 1. **Quantize with `--strip-nextn`:**
 ```sh
-gguf-tools/qwen36-quantize \
+tools/gguf-tools/qwen36-quantize \
   --in /path/to/Community-Qwen3.6-35B-A3B-Q8_0.gguf \
   --strip-nextn \
   --threads 8 \

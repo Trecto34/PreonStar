@@ -21,5 +21,5 @@
 
 ## Documentation
 
-- [ ] Updated relevant docs / `--help` / `changelog.md` (or N/A).
+- [ ] Updated relevant docs / `--help` / `docs/changelog.md` (or N/A).
 - [ ] AI-assisted work is disclosed here, and I have reviewed, built and tested it.

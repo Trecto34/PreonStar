@@ -43,7 +43,7 @@ feature, not a decode-throughput one.
      saving is expected here: weights are mmap-backed, so a masked expert's
      pages are simply not touched.
 
-3. **Offline pruning tool** (`gguf-tools/prune-experts`)
+3. **Offline pruning tool** (`tools/gguf-tools/prune-experts`)
    - Inputs: source GGUF, one or more profiles, and a policy (fraction to
      remove, or a saliency threshold). Saliency follows REAP
      (router-weighted expert activation) and is ranked per layer.

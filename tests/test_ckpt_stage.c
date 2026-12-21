@@ -16,8 +16,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "../p36.h"
-#include "../p36_ckpt.h"
+#include "../src/p36.h"
+#include "../src/p36_ckpt.h"
 
 #define N_STEPS 8
 #define MAX_FILES 3

@@ -6,7 +6,7 @@ needle script (oom_score_adj 1000, kill below 250 MiB MemAvailable, `/` above 23
 time). Packs: BCQ-S `qwen4-35b-bcq-v4a-cal4a-u8` (11.81 GiB), BCQ-M `qwen4-35b-bcq-m` (12.43 GiB).
 Caches: Q8/Q4 (`-ctk q8_0 -ctv q4_0`, default), Q4/Q4, K4V2 (`sealkv4`/`sealkv2`), K2V2 (`sealkv2`/`sealkv2`).
 Step-by-step log with commands and receipts: [sealkv-log.md](sealkv-log.md). Copied receipts:
-[logs/sealkv-20261218/](../logs/sealkv-20261218/).
+[logs/sealkv-20261218/](../research/logs/sealkv-20261218/).
 
 ## Approval
 

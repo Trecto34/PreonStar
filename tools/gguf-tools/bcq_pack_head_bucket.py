@@ -14,8 +14,8 @@ Hot set: the fewest rows whose teacher mass (--mass, float64[V]) reaches --hot-m
 ids in --extra-hot (.npy). Cold rows: q8r rows dequantised to f32, then nf4b with one f16 scale
 per 128 weights; the scale is absmax * c, with c chosen per group from --clips to minimise SSE.
 
-  python3 gguf-tools/bcq_pack_head_bucket.py --src PACK --out NEWPACK --mass lm_head_mass.npy
-  python3 gguf-tools/bcq_pack_head_bucket.py --verify NEWPACK --src PACK   # bit/err check only
+  python3 tools/gguf-tools/bcq_pack_head_bucket.py --src PACK --out NEWPACK --mass lm_head_mass.npy
+  python3 tools/gguf-tools/bcq_pack_head_bucket.py --verify NEWPACK --src PACK   # bit/err check only
 """
 import argparse, json, multiprocessing as mp, os, struct, sys, time
 import numpy as np

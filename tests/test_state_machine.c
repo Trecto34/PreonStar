@@ -4,7 +4,7 @@
  * are hand-built structs, and the cancel hook keeps prefill off the engine.
  *   make tests/test_state_machine && ./tests/test_state_machine */
 #define P36_DEBUG_ASSERT 1
-#include "../p36.c"
+#include "../src/p36.c"
 #include <sys/wait.h>
 
 static int failures;

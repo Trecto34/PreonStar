@@ -23,8 +23,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../p36.h"
-#include "../p36_ckpt.h"
+#include "../src/p36.h"
+#include "../src/p36_ckpt.h"
 
 #define CTX 4096
 #define PROMPT_LEN 1998

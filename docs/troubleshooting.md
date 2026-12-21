@@ -53,5 +53,5 @@ first answer:
 A GPU hang (most often the kernel watchdog firing) destroys the Vulkan
 context. The backend latches this and refuses further GPU work instead of
 returning uncomputed results. Restart the process. See
-[CONTRIBUTING.md](../CONTRIBUTING.md#reporting-session-bugs) for the full
+[CONTRIBUTING.md](../.github/CONTRIBUTING.md#reporting-session-bugs) for the full
 device-loss diagnosis flow.

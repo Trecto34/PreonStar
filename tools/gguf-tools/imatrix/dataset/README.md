@@ -18,13 +18,13 @@ first.
 ## 1. Build `prompts.jsonl`
 
 ```sh
-python3 gguf-tools/imatrix/dataset/build_p36_imatrix_dataset.py
+python3 tools/gguf-tools/imatrix/dataset/build_p36_imatrix_dataset.py
 ```
 
 This writes:
 
-- `gguf-tools/imatrix/dataset/prompts.jsonl`
-- `gguf-tools/imatrix/dataset/manifest.json`
+- `tools/gguf-tools/imatrix/dataset/prompts.jsonl`
+- `tools/gguf-tools/imatrix/dataset/manifest.json`
 
 Expected count: `4690` JSONL records, split as `2345` `think` and `2345`
 `nothink`, matching P36 inference modes.
@@ -32,8 +32,8 @@ Expected count: `4690` JSONL records, split as `2345` `think` and `2345`
 ## 2. Render Qwen3.6 Chat Prompts
 
 ```sh
-python3 gguf-tools/imatrix/dataset/render_p36_prompts.py \
-  --in gguf-tools/imatrix/dataset/prompts.jsonl
+python3 tools/gguf-tools/imatrix/dataset/render_p36_prompts.py \
+  --in tools/gguf-tools/imatrix/dataset/prompts.jsonl
 ```
 
 The renderer follows the Qwen3.6 chat template shape: `<|im_start|>` /
@@ -56,7 +56,7 @@ update the renderer first and regenerate all three rendered files.
 For a balanced streaming-router profile without processing the full corpus:
 
 ```sh
-python3 gguf-tools/imatrix/dataset/render_p36_prompts.py \
+python3 tools/gguf-tools/imatrix/dataset/render_p36_prompts.py \
   --sample-per-category-mode 2 \
   --out /tmp/p36-streaming-prompts.txt
 ```
@@ -67,7 +67,7 @@ After collecting `P36_VK_STREAMING_EXPERT_HOTLIST_OUT`, regenerate the
 built-in eviction profile with:
 
 ```sh
-python3 gguf-tools/imatrix/dataset/profile_to_p36_hotlist.py \
+python3 tools/gguf-tools/imatrix/dataset/profile_to_p36_hotlist.py \
   /tmp/p36-balanced-hotlist.txt \
   --out p36_streaming_hotlist.inc \
   --limit 4096
@@ -80,21 +80,21 @@ Use the local Q8 GGUF and keep mmap enabled:
 ```sh
 llama.cpp/build/bin/llama-imatrix \
   -m gguf/Qwen3.6-35B-A3B-Q8_0.gguf \
-  -f gguf-tools/imatrix/dataset/rendered_prompts.txt \
+  -f tools/gguf-tools/imatrix/dataset/rendered_prompts.txt \
   --mmap \
   --parse-special \
   --output-format dat \
   -o gguf/p36-qwen36-imatrix.dat
 ```
 
-The `dat` output is the format consumed by `gguf-tools/qwen36-quantize`.
+The `dat` output is the format consumed by `tools/gguf-tools/qwen36-quantize`.
 
 ## 4. Quantize With The Imatrix
 
 ```sh
 make -C gguf-tools
 
-gguf-tools/qwen36-quantize \
+tools/gguf-tools/qwen36-quantize \
   --in gguf/Qwen3.6-35B-A3B-Q8_0.gguf \
   --imatrix gguf/p36-qwen36-imatrix.dat \
   --imatrix-strict \

@@ -18,7 +18,7 @@ static int test_unlock(pthread_mutex_t *m) {
 }
 #define pthread_mutex_unlock(m) test_unlock(m)
 
-#include "../p36_vulkan.c"
+#include "../src/p36_vulkan.c"
 
 static int failures;
 #define CHECK(expr) do { if (!(expr)) { failures++; \

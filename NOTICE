@@ -71,4 +71,4 @@ of the ported block in src/core/core_16_next_pow2.inc.
 
 Other bundled components (linenoise, rax, iris image decoders, Vulkan headers,
 evaluation data) keep the licenses stated in their own files and in
-EVAL_DATA.md.
+docs/EVAL_DATA.md.

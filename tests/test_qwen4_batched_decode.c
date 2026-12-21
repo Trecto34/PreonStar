@@ -25,7 +25,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "../p36.h"
+#include "../src/p36.h"
 
 #define N_PROMPT 4
 #define CTX 4096

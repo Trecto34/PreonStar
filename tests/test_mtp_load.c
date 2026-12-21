@@ -5,9 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../p36_mtp_load.h"
-#include "../p36_qstage_proto.h"
-#include "../p36_qstage_sample.h"
+#include "../src/p36_mtp_load.h"
+#include "../src/p36_qstage_proto.h"
+#include "../src/p36_qstage_sample.h"
 
 static int fails;
 #define CHECK(c, msg) do { if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); fails++; } } while (0)

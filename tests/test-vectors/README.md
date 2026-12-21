@@ -71,5 +71,5 @@ make test-llama-long LLAMA_BUILD_DIR=llama.cpp/build
 ```
 
 OpenRouter reference collection and scoring are documented in
-`gguf-tools/quality-testing/README.md`; API keys and raw private captures must
+`tools/gguf-tools/quality-testing/README.md`; API keys and raw private captures must
 not be committed.

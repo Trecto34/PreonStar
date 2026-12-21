@@ -9,8 +9,8 @@ live in this repository.
 
 Three decisions explain most of the code layout.
 
-**One translation unit per binary.** `p36.c`, `p36_server.c`, `p36_agent.c` and
-`p36_vulkan.c` are manifests that #include ordered fragments from `src/core`,
+**One translation unit per binary.** `src/p36.c`, `src/p36_server.c`, `src/p36_agent.c` and
+`src/p36_vulkan.c` are manifests that #include ordered fragments from `src/core`,
 `src/server`, `src/agent` and `src/vulkan`. The fragments are not separate
 compilation units on purpose. This build has no LTO, so promoting a function
 into its own `.c` file would force it to be exported. It would also give up
@@ -31,10 +31,10 @@ support is opportunistic rather than a matrix.
 
 | module | manifest | owns |
 |---|---|---|
-| core | `p36.c` | GGUF loading and metadata, quantization and dequant kernels, CPU forward pass, RoPE, sampling, sessions |
-| server | `p36_server.c` | HTTP and SSE, Anthropic and OpenAI request parsing, tool schemas, trace events, disk KV cache |
-| agent | `p36_agent.c` | agent loop, tool dispatch, workspace jail, editor, history |
-| vulkan | `p36_vulkan.c` | device and pipeline setup, tensor arena, attention and MoE dispatch |
+| core | `src/p36.c` | GGUF loading and metadata, quantization and dequant kernels, CPU forward pass, RoPE, sampling, sessions |
+| server | `src/p36_server.c` | HTTP and SSE, Anthropic and OpenAI request parsing, tool schemas, trace events, disk KV cache |
+| agent | `src/p36_agent.c` | agent loop, tool dispatch, workspace jail, editor, history |
+| vulkan | `src/p36_vulkan.c` | device and pipeline setup, tensor arena, attention and MoE dispatch |
 
 Each directory has a `README.md` that lists every fragment. Do not reorder the
 manifests. The include order is the declaration order, and later fragments use

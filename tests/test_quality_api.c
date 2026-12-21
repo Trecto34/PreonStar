@@ -1,5 +1,5 @@
 #define main quality_scorer_main
-#include "../gguf-tools/quality-testing/score_openrouter.c"
+#include "../tools/gguf-tools/quality-testing/score_openrouter.c"
 #undef main
 #include <assert.h>
 

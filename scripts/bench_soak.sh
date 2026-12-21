@@ -6,7 +6,7 @@
 #
 #   scripts/bench_soak.sh LABEL -- ./p36-bench --vulkan -m ... --gen-tokens 128
 #
-# Env: SOAK_TEMP (default 55), SOAK_LOG (default logs/thermal_run_log.csv)
+# Env: SOAK_TEMP (default 55), SOAK_LOG (default docs/research/logs/thermal_run_log.csv)
 set -uo pipefail
 
 TARGET="${SOAK_TEMP:-55}"
@@ -50,7 +50,7 @@ case "$1" in
         exit 2
         ;;
 esac
-LOG="${SOAK_LOG:-logs/thermal_run_log.csv}"
+LOG="${SOAK_LOG:-docs/research/logs/thermal_run_log.csv}"
 
 NODE=$(ls /sys/class/drm/card*/device/hwmon/hwmon*/temp1_input 2>/dev/null | head -1)
 if [ -z "$NODE" ]; then

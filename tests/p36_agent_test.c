@@ -4,7 +4,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include "../p36_agent.c"
+#include "../src/p36_agent.c"
 #include <sys/resource.h>
 
 static void test_tool_arg(agent_tool_call *call, const char *name, const char *value) {

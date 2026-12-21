@@ -25,7 +25,7 @@ A short description of the bug and what you expected instead.
 ## Output
 
 Paste the error, the wrong output, or the crash backtrace. For a GPU hang, see
-the GPU device loss section of CONTRIBUTING.md and include `journalctl -k` lines.
+the GPU device loss section of .github/CONTRIBUTING.md and include `journalctl -k` lines.
 
 ## Anything else
 

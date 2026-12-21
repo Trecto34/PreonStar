@@ -41,10 +41,10 @@ not evidence of parity.
 
 - Run `make test-reference` against the committed llama.cpp vectors.
 - Run the 100-case OpenRouter fixture for every released GGUF using
-  `gguf-tools/quality-testing/score_openrouter`.
+  `tools/gguf-tools/quality-testing/score_openrouter`.
 - Keep the `summary` and `api_summary` lines for every model.
 - Compare the candidate TSV with the previous release using
-  `python3 gguf-tools/quality-testing/compare_scores.py OLD.tsv NEW.tsv`.
+  `python3 tools/gguf-tools/quality-testing/compare_scores.py OLD.tsv NEW.tsv`.
 - Treat a material NLL, first-token, API top-1, pair-order, or extra-logit
   regression as blocking, unless the release notes describe an intentional
   quality tradeoff.
@@ -177,7 +177,7 @@ not evidence of parity.
 
 ## 10. Model files and download workflow
 
-- Run `./download_model.sh --help` and one resumable download in a disposable
+- Run `./scripts/download_model.sh --help` and one resumable download in a disposable
   directory.
 - Check the published filename, size, checksum, tensor count, architecture,
   context length, and embedded Qwen template.

@@ -1,6 +1,6 @@
 /* Model-free unit tests for p36_web.c state handling (no browser, no GPU).
  * Includes the .c so static helpers are reachable. */
-#include "../p36_web.c"
+#include "../src/p36_web.c"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)

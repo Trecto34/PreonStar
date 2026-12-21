@@ -34,7 +34,7 @@ and writes a CSV.
   --ctx-start 2048 --ctx-max 32768 --step-incr 2048 \
   --gen-tokens 128 \
   -ctk q8_0 -ctv q4_0 \
-  --csv speed-bench/bc250.csv
+  --csv docs/research/speed-bench/bc250.csv
 ```
 
 The bundled story prompt tokenizes to 34392 tokens, so 32768 is the last
@@ -67,7 +67,7 @@ attribution and run final end-to-end A/B comparisons without it.
 Plot a CSV:
 
 ```sh
-python3 speed-bench/plot_speed.py speed-bench/bc250.csv --title "BC-250 Q2 t/s"
+python3 docs/research/speed-bench/plot_speed.py docs/research/speed-bench/bc250.csv --title "BC-250 Q2 t/s"
 ```
 
 ## A/B protocol
@@ -77,7 +77,7 @@ replaces, alternating A and B so host drift hits both equally.
 
 ```sh
 tests/bench_ab.sh ./p36-old ./p36-new gguf/<MODEL>.gguf 7 \
-  > research/karpathy/evidence/raw/ab-<slug>.csv 2> ab-<slug>.summary
+  > docs/research/karpathy/evidence/raw/ab-<slug>.csv 2> ab-<slug>.summary
 ```
 
 - **7 interleaved reps** minimum.
@@ -85,12 +85,12 @@ tests/bench_ab.sh ./p36-old ./p36-new gguf/<MODEL>.gguf 7 \
 - **Noise floors**: MoE prefill 3.4%, dense 27B prefill 0.7%, decode up to
   9.4%. A result below the floor is not a result.
 
-The rejection ledger in research/karpathy/AlreadyTried.md records ideas already
+The rejection ledger in docs/research/karpathy/AlreadyTried.md records ideas already
 measured and dropped. Read it before benchmarking an idea that sounds new.
 
 ## Result table
 
-Copy this block into a PR or a new file under `speed-bench/` and fill every
+Copy this block into a PR or a new file under `docs/research/speed-bench/` and fill every
 field. **Do not add a row with unknown hardware or an unstated KV cache type.**
 
 ```markdown
@@ -127,7 +127,7 @@ same build reads about 20-28% slower and looks like a regression.
 | | 4096 | 2k→4k prefill (`chunk=1024` / `2048`) / tg128 | **714.7 / 814.7 t/s** (+14.0%) / **82.6 t/s** | 2026-12-02, `p36-bench` (PR #5) |
 | Inkling-2-Mini GSQ-RCO-IQ3_S | 2048 | prefill (`matmul_bf16_t8`) | **725.7 t/s** (+6.49% vs 681.4) | 2026-11-30, `a0610a5` |
 | | 4096 | `p36-server --batched-session 4`, K=2 gen 48 | **92.7 t/s** sum decode (`2/2 OK`, `IQ1_S`/`Q2_0` native) | 2026-12-02, `2668f01` |
-| Axion-1.0-35B (Qwen3.6-35B-A3B finetune) | 1024 | decode, gen 64 | **111.78 t/s** (from ~103.9 at sprint start, bit-identical) | 2026-11-20, ROADMAP.md |
+| Axion-1.0-35B (Qwen3.6-35B-A3B finetune) | 1024 | decode, gen 64 | **111.78 t/s** (from ~103.9 at sprint start, bit-identical) | 2026-11-20, [ROADMAP.md](ROADMAP.md) |
 | Inkling-2-Mini NanoPlus-V2.1 *(earlier baseline)* | 1024 | pp1024 / tg128 @ 1k / 2k | 655.41 / 77.08 / 76.89 t/s | llama.cpp inkling2 fork: 47.06 t/s |
 | Inkling-2-Mini MiniPlus-V2.1 *(earlier baseline)* | 1024 | pp1024 / tg128 @ 1k / 2k | 634.28 / 75.42 / 75.09 t/s | 6.5k needle: 582.61 pp / 66.53 tg t/s |
 
@@ -148,7 +148,7 @@ chunk hard clamp to `4096` (with bit-exact `chunk=2048` prefill gains of `+7.6%`
 `18648e8` attention prefill, `4931f3d` `IQ1_S`/`Q2_0` MoE kernels, `a0610a5`
 `matmul_bf16_t8`) are included in the 2026-12-02 builds.
 
-Older Qwen3.6-35B-A3B Q2 imatrix sweep (`speed-bench/bc250.csv`,
+Older Qwen3.6-35B-A3B Q2 imatrix sweep (`docs/research/speed-bench/bc250.csv`,
 `--gen-tokens 128`, prefill / decode t/s): 2048 640 / 82, 8192 502 / 75, 32768
 244 / 51.
 

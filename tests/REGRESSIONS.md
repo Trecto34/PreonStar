@@ -7,7 +7,7 @@ limits, prefix parsing, quantization guards, scoring validators, and eval grader
 No additional Python packages are needed.
 
 Model tests use the standard Qwen3.6 MoE unless `--model` overrides it. Run one
-heavy process at a time, as required by [SPEEDUP.md](../SPEEDUP.md).
+heavy process at a time, as required by [docs/SPEEDUP.md](../docs/SPEEDUP.md).
 
 ```sh
 python3 tests/test_server_vision.py --output /tmp/p36-vision-check

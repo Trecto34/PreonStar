@@ -1,5 +1,5 @@
-#include "../p36.h"
-#include "../p36_cli_args.h"
+#include "../src/p36.h"
+#include "../src/p36_cli_args.h"
 
 #include <math.h>
 #include <stdint.h>

@@ -19,9 +19,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <math.h>
-#include "../p36.h"
-#include "../p36_gpu.h"
-#include "../p36_cli_args.h"
+#include "../src/p36.h"
+#include "../src/p36_gpu.h"
+#include "../src/p36_cli_args.h"
 
 #define IQ1_M 29u /* P36_VK_TENSOR_IQ1_M, p36_vulkan.c:39 */
 #define Q8K_WORDS 74u

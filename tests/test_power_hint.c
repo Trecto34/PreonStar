@@ -8,7 +8,7 @@
  * usage: test_power_hint          listener mode
  *        test_power_hint off      off mode */
 #define _POSIX_C_SOURCE 200809L
-#include "../p36_power_hint.h"
+#include "../src/p36_power_hint.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>

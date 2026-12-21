@@ -7,7 +7,7 @@
  * tools, tool_choice, reasoning_effort, chat_template_kwargs, think. */
 #define P36_SERVER_TEST
 #define P36_SERVER_TEST_NO_MAIN
-#include "../p36_server.c"
+#include "../src/p36_server.c"
 
 static char *slurp(const char *path) {
     FILE *f = fopen(path, "rb");

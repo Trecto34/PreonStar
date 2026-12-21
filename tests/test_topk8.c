@@ -11,8 +11,8 @@
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
-#include "../p36_gpu.h"
-#include "../p36_cli_args.h"
+#include "../src/p36_gpu.h"
+#include "../src/p36_cli_args.h"
 
 static int better(float av, int ai, float bv, int bi) {
     return av > bv || (av == bv && ai < bi);

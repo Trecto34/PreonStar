@@ -139,8 +139,8 @@ SealKV also uses a fixed 28 MiB for the sink and window rows.
 
 All results come from one BC-250 (15.34 GiB UMA), with the BCQ-S
 (`qwen4-35b-bcq-v4a-cal4a-u8`) and BCQ-M (`qwen4-35b-bcq-m`) packs. The full
-log is [roadmap/sealkv-log.md](../roadmap/sealkv-log.md). The tables are in
-[roadmap/sealkv-results.md](../roadmap/sealkv-results.md).
+log is [roadmap/sealkv-log.md](roadmap/sealkv-log.md). The tables are in
+[roadmap/sealkv-results.md](roadmap/sealkv-results.md).
 
 ### Quality
 
@@ -201,7 +201,7 @@ both packs. "Killed" means the 250 MiB memory guard stopped the run.
 The BCQ-M K2V2 2K decode mean includes one slow run (52.2); the other two are
 96.7 and 97.0. MTP decode changes by up to 15 percent between caches, because
 draft acceptance changes. It has no consistent direction. The 8K column and the
-spread of each cell are in [roadmap/sealkv-results.md](../roadmap/sealkv-results.md).
+spread of each cell are in [roadmap/sealkv-results.md](roadmap/sealkv-results.md).
 
 Context ceiling on BCQ-M (12.43 GiB), MTP off. Each row is one `p36-server`
 needle run with the context filled:
@@ -253,7 +253,7 @@ tests/sealkv/reuse_gate.sh OUT PACK 870 -ctk sealkv4 -ctv sealkv2 [server args] 
 ```
 
 The receipts, summaries and reports of the validation runs are in
-[logs/sealkv-20261218/](../logs/sealkv-20261218/).
+[docs/research/logs/sealkv-20261218/](research/logs/sealkv-20261218/).
 
 ## References
 

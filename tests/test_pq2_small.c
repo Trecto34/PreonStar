@@ -13,9 +13,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "../p36.h"
-#include "../p36_gpu.h"
-#include "../p36_cli_args.h"
+#include "../src/p36.h"
+#include "../src/p36_gpu.h"
+#include "../src/p36_cli_args.h"
 
 #define PQ2_0_TYPE 142u
 #define PQ2_BLK 34u

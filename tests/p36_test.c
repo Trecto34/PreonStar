@@ -1,9 +1,9 @@
 #define P36_SERVER_TEST
 #define P36_SERVER_TEST_NO_MAIN
-#include "../p36_server.c"
-#include "../p36_mmq_contract.h"
-#include "../p36_quant.h"
-#include "../p36_image.h"
+#include "../src/p36_server.c"
+#include "../src/p36_mmq_contract.h"
+#include "../src/p36_quant.h"
+#include "../src/p36_image.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <float.h>
@@ -18,7 +18,7 @@
 #include "llama.h"
 #endif
 #ifndef P36_NO_GPU
-#include "../p36_gpu.h"
+#include "../src/p36_gpu.h"
 #endif
 
 static bool test_is_cpu_only_build(void) {
@@ -703,7 +703,7 @@ static bool test_vector_case_selected(const char *id) {
 static int test_dump_case_main(int argc, char **argv) {
     test_dump_config cfg = {
         .model_path = test_model_path(),
-        .prompt_file = "gguf-tools/quality-testing/prompts.jsonl",
+        .prompt_file = "tools/gguf-tools/quality-testing/prompts.jsonl",
         .out_path = "-",
         .tokens = 4,
         .ctx = 32768,
@@ -851,7 +851,7 @@ static p36_engine *test_open_backend_engine(const char *model_path,
 
 static int test_layer_probe_main(int argc, char **argv) {
     const char *model_path = test_model_path();
-    const char *prompt_file = "gguf-tools/quality-testing/prompts.jsonl";
+    const char *prompt_file = "tools/gguf-tools/quality-testing/prompts.jsonl";
     const char *case_id = NULL;
     const char *json_out = NULL;
     bool hf_template = false;
@@ -1424,7 +1424,7 @@ static void parity_write_report(const parity_config *cfg,
         fprintf(fp, "Top-line result: **%s**.\n\n", all ? "PASS" : "FAIL");
         fprintf(fp, "Generated: %s\n\n", tbuf);
         fprintf(fp, "Model: `%s`\n\n", cfg->model_path);
-        fprintf(fp, "Corpus: `%d` prompts from `gguf-tools/quality-testing/prompts.jsonl` plus `%d` prompts from `tests/test-vectors/qwen3.6-35b-a3b/prompts`.\n\n",
+        fprintf(fp, "Corpus: `%d` prompts from `tools/gguf-tools/quality-testing/prompts.jsonl` plus `%d` prompts from `tests/test-vectors/qwen3.6-35b-a3b/prompts`.\n\n",
                 prompts->len - (cfg->skip_long ? 3 : 5), cfg->skip_long ? 3 : 5);
         fprintf(fp, "Run mode: empty system prompt, no-thinking chat rendering, greedy p36-token trajectory, max `%d` generated positions per prompt, ctx `%d`.\n\n", cfg->steps, cfg->ctx_size);
         fprintf(fp, "## Pass Criteria\n\n");
@@ -1528,7 +1528,7 @@ static int test_parity_report_main(int argc, char **argv) {
     int rc = 1;
 
     memset(cats, 0, sizeof(cats));
-    if (!parity_load_quality_prompts(&prompts, "gguf-tools/quality-testing/prompts.jsonl")) {
+    if (!parity_load_quality_prompts(&prompts, "tools/gguf-tools/quality-testing/prompts.jsonl")) {
         fprintf(stderr, "parity: failed to load quality prompts\n");
         goto done;
     }

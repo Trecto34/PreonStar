@@ -148,7 +148,7 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
 - New `docs/sealkv.md` in the STE style of `docs/ste100-rewrite`: use cases, flags, limits, how it works,
   memory per token, results (BCQ-S complete; BCQ-M rows and speed/context section pending), reproduce.
 - `docs/README.md` index row; `docs/configuration.md` KV section points to it.
-- `tests/sealkv/collect.sh`: copies run receipts/summaries/reports into `logs/sealkv-20261218/`
+- `tests/sealkv/collect.sh`: copies run receipts/summaries/reports into `docs/research/logs/sealkv-20261218/`
   (own .gitignore exceptions for *.log/*.json) and writes sha256 of the binary artifacts kept outside git.
 
 ## 2026-12-18T08:47Z — docs: SealKV paper link at the bottom of README, docs index and docs/sealkv.md (HEAD 08ecfef)
@@ -296,7 +296,7 @@ Every entry: UTC time, HEAD before the change, what changed, command, numbers, v
   no BF16 teacher on the BC-250). Recommendation: opt-in long-context mode, not the default.
 - `docs/sealkv.md`: speed and context section, measured usage values (-c 163840 K4V2, -c 229376 K2V2).
 - `README.md`: SealKV in the -ctk/-ctv row, two BCQ-M SealKV rows in "Fitting in 16 GB", docs list entry.
-- `tests/sealkv/collect.sh` → `logs/sealkv-20261218/` (314 text files, 1.5 MB; binary refs/KL dumps/prompts
+- `tests/sealkv/collect.sh` → `docs/research/logs/sealkv-20261218/` (314 text files, 1.5 MB; binary refs/KL dumps/prompts
   listed by sha256 in `binary-artifacts.sha256`, kept in ~/q36-runs/sealkv). Secret scan: clean.
 - Not merged, not pushed.
 

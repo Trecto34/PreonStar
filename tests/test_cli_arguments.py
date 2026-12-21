@@ -74,10 +74,10 @@ def test_compiled_entrypoints() -> int:
         CliCase("p36_agent_test", ("./p36_agent_test",), ("--help",), None,
                 ("--terminal-fixtures",), ("--terminal-fixturs",),
                 ("--host", "127.0.0.1"), ("--terminal-driver=true",)),
-        CliCase("qwen36-quantize", ("./gguf-tools/qwen36-quantize",), ("--help",),
+        CliCase("qwen36-quantize", ("./tools/gguf-tools/qwen36-quantize",), ("--help",),
                 ("--threads=1", "--help"), ("--threads",), ("--threds",),
                 ("--port", "9000"), ("--dry-run=true",)),
-        CliCase("score_openrouter", ("./gguf-tools/quality-testing/score_openrouter",),
+        CliCase("score_openrouter", ("./tools/gguf-tools/quality-testing/score_openrouter",),
                 ("--help",), ("model", "manifest", "out", "--threads=1", "--help"),
                 ("model", "manifest", "out", "--threads"),
                 ("model", "manifest", "out", "--threds"),
@@ -138,16 +138,16 @@ def test_script_entrypoints() -> int:
         ("test_quality_api", ("./tests/test_quality_api", INVALID), "unknown option"),
         ("test_sampling", ("./tests/test_sampling", INVALID), "unknown option"),
         ("test_topk8", ("./tests/test_topk8", INVALID), "unknown option"),
-        ("download_model", ("./download_model.sh", INVALID), "unknown"),
+        ("download_model", ("./scripts/download_model.sh", INVALID), "unknown"),
         ("setup_bc250_env", ("./scripts/setup_bc250_env.sh", INVALID), "unknown option"),
         ("bench_soak", ("./scripts/bench_soak.sh", INVALID), "unknown option"),
-        ("build_direction", (sys.executable, "research/dir-steering/tools/build_direction.py",
+        ("build_direction", (sys.executable, "docs/research/dir-steering/tools/build_direction.py",
                              "--good-file", "good", "--bad-file", "bad", INVALID),
          "unrecognized arguments"),
-        ("run_sweep", (sys.executable, "research/dir-steering/tools/run_sweep.py",
+        ("run_sweep", (sys.executable, "docs/research/dir-steering/tools/run_sweep.py",
                        "--direction", "direction", "--prompts", "prompts", INVALID),
          "unrecognized arguments"),
-        ("build_active_ledger", (sys.executable, "research/karpathy/tools/build_active_ledger.py",
+        ("build_active_ledger", (sys.executable, "docs/research/karpathy/tools/build_active_ledger.py",
                                  "source", "output", INVALID),
          "unrecognized arguments"),
     )
@@ -166,7 +166,7 @@ def test_script_entrypoints() -> int:
 
     require_failure(
         "download_model missing --token value",
-        run(("./download_model.sh", "q2-imatrix", "--token")),
+        run(("./scripts/download_model.sh", "q2-imatrix", "--token")),
         "missing value",
     )
     checks += 1

@@ -44,11 +44,11 @@ tradeoff is called out explicitly.
 ## Before You Start
 
 - **Working on performance?** Read
-  [`research/karpathy/CAMPAIGN.md`](research/karpathy/CAMPAIGN.md) and
-  [`research/karpathy/AlreadyTried.md`](research/karpathy/AlreadyTried.md) first
+  [`docs/research/karpathy/CAMPAIGN.md`](../docs/research/karpathy/CAMPAIGN.md) and
+  [`docs/research/karpathy/AlreadyTried.md`](../docs/research/karpathy/AlreadyTried.md) first
   so you know the measurement gates, noise floors, and already-tested dead ends.
-- **New to the codebase?** Skim [`docs/architecture.md`](docs/architecture.md)
-  and [`docs/README.md`](docs/README.md) to see how the engine and docs fit
+- **New to the codebase?** Skim [`docs/architecture.md`](../docs/architecture.md)
+  and [`docs/README.md`](../docs/README.md) to see how the engine and docs fit
   together.
 - **Large changes or format bumps?** Open an issue or discussion first if your
   change touches on-disk formats (KVC snapshots, BCQ manifests), public HTTP
@@ -56,7 +56,7 @@ tradeoff is called out explicitly.
 - **Found a security problem?** Do not open a public issue. Report it privately
   as described in [`SECURITY.md`](SECURITY.md).
 - **Contributing code?** You agree it ships under the project's AGPL-3.0
-  license ([`LICENSE`](LICENSE), [`NOTICE`](NOTICE)). See
+  license ([`LICENSE`](../LICENSE), [`NOTICE`](../NOTICE)). See
   [Licensing](#licensing) for the details.
 
 ---
@@ -68,12 +68,12 @@ tradeoff is called out explicitly.
 - **C toolchain:** GCC or Clang (`build-essential`), GNU `make`.
 - **Vulkan headers and loader:** `libvulkan-dev` and a working Vulkan 1.1+
   driver (Mesa/RADV on AMD Linux, with BC-250 setup in
-  [`docs/hardware/bc250.md`](docs/hardware/bc250.md)).
+  [`docs/hardware/bc250.md`](../docs/hardware/bc250.md)).
 - **Shader compiler:** `glslangValidator` **16.5.0 or newer** on `PATH` (called
-  by the repository's `./glslc` wrapper).
+  by the repository's `./scripts/glslc` wrapper).
   > Note: Ubuntu 24.04's packaged `glslang 15.1.0` rejects
   > `GL_EXT_integer_dot_product` under `--target-env vulkan1.1`. CI installs
-  > `glslang 16.5.0`. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+  > `glslang 16.5.0`. See [`.github/workflows/ci.yml`](workflows/ci.yml)
   > for the exact install snippet.
 
 ### Repository Layout
@@ -90,7 +90,7 @@ ordered `.inc` slices from `src/`:
 | `p36_cli.c`, `p36_help.c` | CLI runner, linenoise REPL, interactive transcript handling, `--help` output |
 | `p36_agent.c`, `src/agent/*.inc` | Native coding agent, tool execution, session budgets |
 | `p36_bench.c`, `p36_eval.c`, `src/eval/*.inc` | Throughput benchmark (`p36-bench`) and evaluation harness (`p36-eval`) |
-| `p36_stage.c`, `p36_rpc.c`, `p36_remote.c` | Distributed-inference node (`p36-stage`). See [`docs/distributed-inference.md`](docs/distributed-inference.md) |
+| `p36_stage.c`, `p36_rpc.c`, `p36_remote.c` | Distributed-inference node (`p36-stage`). See [`docs/distributed-inference.md`](../docs/distributed-inference.md) |
 | `tests/` | C test runner (`tests/p36_test.c`), committed reference vectors (`tests/test-vectors/`), regression guides |
 | `docs/` | User, hardware, API, architecture, testing, and benchmark documentation |
 
@@ -250,7 +250,7 @@ Only `make test-vectors-refresh` updates the tracked reference corpus. Review
 its JSON, manifest, and compact vector diff together.
 
 Hosted official-model comparisons use OpenRouter and the native p36 scorer.
-See `gguf-tools/quality-testing/README.md`. The API key and private response
+See `tools/gguf-tools/quality-testing/README.md`. The API key and private response
 captures stay outside version control.
 
 ### Release QA
@@ -275,8 +275,8 @@ make release-build-check     # generic/BC-250 Vulkan and CPU builds with -Werror
 benchmark-gate, and build gates. Run the session-batch, server-batching, and
 session-batch benchmark targets above separately. The manual hardware, server,
 agent, long-context, power, and sign-off checklist is in
-[`QA_BEFORE_RELEASES.md`](QA_BEFORE_RELEASES.md). Distributed inference
-([`docs/distributed-inference.md`](docs/distributed-inference.md)) is not a
+[`docs/QA_BEFORE_RELEASES.md`](../docs/QA_BEFORE_RELEASES.md). Distributed inference
+([`docs/distributed-inference.md`](../docs/distributed-inference.md)) is not a
 release feature yet: its multi-board runs are not part of release QA. A change
 to it must leave single-board output and speed unchanged, and `make check` runs
 its CPU tests (`test-distributed`).
@@ -285,11 +285,11 @@ its CPU tests (`test-distributed`).
 all 50. The original 92 cases remain the default `core` suite. Use
 `--list-cases`, `--validate-cases`, and `--source`, `--domain`, or `--case-id`
 to inspect or filter cases. `--retry-incomplete` retries answers that hit their
-output limit. [`EVAL_DATA.md`](EVAL_DATA.md) records sources and licenses.
+output limit. [`docs/EVAL_DATA.md`](../docs/EVAL_DATA.md) records sources and licenses.
 Server requests may set `ignore_eos: true` with an explicit `temperature: 0`
 for greedy generation of an exact length.
 
-See [`tests/REGRESSIONS.md`](tests/REGRESSIONS.md) for serial model and client
+See [`tests/REGRESSIONS.md`](../tests/REGRESSIONS.md) for serial model and client
 checks.
 
 ### Speed Regression Tests
@@ -344,14 +344,14 @@ drift from the binary.
 
 | What changed | Update these files |
 |---|---|
-| CLI, server, or agent flags / env vars | `p36_help.c` (help text), [`docs/configuration.md`](docs/configuration.md), and [`docs/server.md`](docs/server.md) or [`docs/agent.md`](docs/agent.md) |
-| HTTP endpoints, SSE streaming, or tool-calling | [`docs/server.md`](docs/server.md) and [`docs/llama-compat.md`](docs/llama-compat.md) (if compat wrapper affected) |
-| Supported models, quants, BCQ formats, or adapters | [`docs/models.md`](docs/models.md) and [`README.md`](README.md) (headline summary) |
-| Vulkan/CPU backend requirements or board tuning | [`docs/backends.md`](docs/backends.md) and [`docs/hardware/bc250.md`](docs/hardware/bc250.md) |
-| Engine internals, scheduling, or memory layout | [`docs/architecture.md`](docs/architecture.md) and inline comments next to the code |
-| Test targets, fixtures, or CI gates | [`docs/testing.md`](docs/testing.md) and this file (`CONTRIBUTING.md`) |
-| Performance experiments (kept or rejected) | [`docs/benchmarks.md`](docs/benchmarks.md), [`research/karpathy/CAMPAIGN.md`](research/karpathy/CAMPAIGN.md), and [`research/karpathy/AlreadyTried.md`](research/karpathy/AlreadyTried.md) |
-| User-visible features, resolved issues, or breaking format changes | [`changelog.md`](changelog.md) (and [`BUG_TRACKER.md`](BUG_TRACKER.md) if closing a tracked issue) |
+| CLI, server, or agent flags / env vars | `p36_help.c` (help text), [`docs/configuration.md`](../docs/configuration.md), and [`docs/server.md`](../docs/server.md) or [`docs/agent.md`](../docs/agent.md) |
+| HTTP endpoints, SSE streaming, or tool-calling | [`docs/server.md`](../docs/server.md) and [`docs/llama-compat.md`](../docs/llama-compat.md) (if compat wrapper affected) |
+| Supported models, quants, BCQ formats, or adapters | [`docs/models.md`](../docs/models.md) and [`README.md`](../README.md) (headline summary) |
+| Vulkan/CPU backend requirements or board tuning | [`docs/backends.md`](../docs/backends.md) and [`docs/hardware/bc250.md`](../docs/hardware/bc250.md) |
+| Engine internals, scheduling, or memory layout | [`docs/architecture.md`](../docs/architecture.md) and inline comments next to the code |
+| Test targets, fixtures, or CI gates | [`docs/testing.md`](../docs/testing.md) and this file (`CONTRIBUTING.md`) |
+| Performance experiments (kept or rejected) | [`docs/benchmarks.md`](../docs/benchmarks.md), [`docs/research/karpathy/CAMPAIGN.md`](../docs/research/karpathy/CAMPAIGN.md), and [`docs/research/karpathy/AlreadyTried.md`](../docs/research/karpathy/AlreadyTried.md) |
+| User-visible features, resolved issues, or breaking format changes | [`docs/changelog.md`](../docs/changelog.md) (and [`docs/BUG_TRACKER.md`](../docs/BUG_TRACKER.md) if closing a tracked issue) |
 
 ### Code Comments and Evidence
 
@@ -392,7 +392,7 @@ drift from the binary.
 - [ ] `make cpu` and `make release-build-check` (`-Werror`) pass with zero warnings.
 - [ ] Relevant correctness tests (`p36_test` groups for the area touched) pass.
 - [ ] For Vulkan/inference changes: before/after `p36-bench` results (`prefill_tps` and `gen_tps`) recorded on identical hardware/model/context.
-- [ ] Documentation (`docs/`, `p36_help.c`, `changelog.md`, etc.) updated for any user-visible or architectural change.
+- [ ] Documentation (`docs/`, `p36_help.c`, `docs/changelog.md`, etc.) updated for any user-visible or architectural change.
 - [ ] AI-assisted work disclosed: the PR says which parts were AI-written, and you reviewed, built, and tested them yourself.
 - [ ] Diff reviewed for stray debug prints, unrelated edits, or untracked artifacts.
 
@@ -420,7 +420,7 @@ Include the following details in your PR description:
 - **Notes / Tradeoffs:** (any known limitations, format version bumps, or follow-ups)
 
 ## Documentation
-- [ ] Updated relevant docs / `--help` / `changelog.md` (or N/A).
+- [ ] Updated relevant docs / `--help` / `docs/changelog.md` (or N/A).
 ```
 
 ---
@@ -428,7 +428,7 @@ Include the following details in your PR description:
 ## Reporting Issues
 
 - **Bugs and feature requests:** open a GitHub issue (templates are in
-  `.github/ISSUE_TEMPLATE/`). Check [`BUG_TRACKER.md`](BUG_TRACKER.md) and the
+  `.github/ISSUE_TEMPLATE/`). Check [`docs/BUG_TRACKER.md`](../docs/BUG_TRACKER.md) and the
   existing issues first.
 - **Security problems:** report privately, see [`SECURITY.md`](SECURITY.md).
 - **Questions and design discussions:** open an issue with the context and what
@@ -469,7 +469,7 @@ a real hang (diagnostic only).
 ## Disk KV Cache File Format
 
 The practical disk-KV-cache guide (what it does, cache-key scheme, tuning
-knobs) is in the [Disk KV Cache](docs/configuration.md#disk-kv-cache) section
+knobs) is in the [Disk KV Cache](../docs/configuration.md#disk-kv-cache) section
 of the configuration guide. This section gives the exact on-disk byte layout,
 for anyone who changes the format itself.
 
@@ -580,7 +580,7 @@ inference graph dump. It is expected to be portable only across compatible
 ## Licensing
 
 PreonStar is released under the GNU AGPL v3.0 only, with the attribution term
-in [`NOTICE`](NOTICE) (see [`LICENSE`](LICENSE)). By submitting a pull request
+in [`NOTICE`](../NOTICE) (see [`LICENSE`](../LICENSE)). By submitting a pull request
 you agree that:
 
 - your contribution is licensed under the same terms,

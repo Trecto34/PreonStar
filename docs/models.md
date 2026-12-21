@@ -5,7 +5,7 @@ Axion-1.0-35B and Sage (both finetunes of Qwen3.6-35B-A3B). It also works with
 dense Qwen3.8-27B (Swift-1.5 IQ3_S) and Inkling-2-Mini (`inkling2_loop`:
 NanoPlus-V2.1, MiniPlus-V2.1, MiniPlus-R2, GSQ-RCO-IQ3_S, with mmproj vision
 sidecars) GGUFs. Native BCQ model directories work for Qwen4-35B-A3B and
-Inkling-2-Mini ([BCQ quants](#bcq-quants)). See [COMPAT.md](../COMPAT.md) for the
+Inkling-2-Mini ([BCQ quants](#bcq-quants)). See [COMPAT.md](COMPAT.md) for the
 supported quantization matrix.
 
 It is not a general GGUF loader. Arbitrary GGUF files will not have the tensor
@@ -58,9 +58,9 @@ weight file is intended for SSD streaming on 16 GB machines.
 Download one main model.
 
 ```sh
-./download_model.sh q2-imatrix   # 16 GB unified memory machines
-./download_model.sh q2-q4-imatrix # higher quality; stream on 16 GB machines
-./download_model.sh 27b           # Dense Qwen3.8-27B IQ3_S
+./scripts/download_model.sh q2-imatrix   # 16 GB unified memory machines
+./scripts/download_model.sh q2-q4-imatrix # higher quality; stream on 16 GB machines
+./scripts/download_model.sh 27b           # Dense Qwen3.8-27B IQ3_S
 ```
 
 Choose one. The first target matches the compiled default path. Select the
@@ -81,7 +81,7 @@ For the reasoning-efficient Swift derivative, the practical tier for this
 16 GB BC-250 is IQ3_XXS, from `ukisai/Swift-Qwen3.8-27B-GGUF`:
 
 ```sh
-./download_model.sh swift-iq3
+./scripts/download_model.sh swift-iq3
 ./scripts/run_swift_iq3_xxs.sh -p "Explain why the sky is blue in two sentences." --nothink
 ```
 
@@ -171,11 +171,11 @@ supported GGUF from `./gguf/`. Run `./p36 --help` and
 
 If you want to regenerate GGUF files, quantize community fine-tunes or
 abliterated models (via `--strip-nextn`), or collect a new imatrix, see
-[gguf-tools/README.md](../gguf-tools/README.md). Those tools support offline
+[tools/gguf-tools/README.md](../tools/gguf-tools/README.md). Those tools support offline
 Qwen3.6 model-building work. The native quantizer accepts Q8, F16, or BF16
 inputs, and imatrix collection still uses the optional llama.cpp tooling.
 
-`./download_model.sh mtp` fetches the optional speculative decoding support
+`./scripts/download_model.sh mtp` fetches the optional speculative decoding support
 GGUF for Qwen 3.6 MoE. You can use it with the `q2-imatrix` and
 `q2-q4-imatrix` main models, but you must enable it explicitly with `--mtp`.
 The current MTP/speculative decoding path is still experimental. It is

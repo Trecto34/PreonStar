@@ -5,8 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../p36_qstage_proto.h"
-#include "../p36_qstage_sample.h"
+#include "../src/p36_qstage_proto.h"
+#include "../src/p36_qstage_sample.h"
 
 _Static_assert(sizeof(qs_json_wire) == 24, "qs_json_wire is 24 bytes on the wire");
 _Static_assert(QS_SF_JSON == 8u && (QS_SF_JSON & (QS_SF_IGNORE_EOS | QS_SF_USE_BIAS | QS_SF_BIAS_SET)) == 0u, "QS_SF_JSON is its own bit");

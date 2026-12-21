@@ -1,7 +1,7 @@
 /* Unit test of the response_format JSON prefix validator and the constrained pick (p36_json_mode.h). */
 #include <stdio.h>
 #include <string.h>
-#include "../p36_json_mode.h"
+#include "../src/p36_json_mode.h"
 
 static int fails, total;
 #define CHECK(c, msg) do { total++; if (!(c)) { fprintf(stderr, "FAIL: %s (line %d)\n", msg, __LINE__); fails++; } } while (0)

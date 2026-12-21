@@ -30,15 +30,15 @@ usage() {
 QuarkStar GGUF downloader
 
 Usage:
-  ./download_model.sh q2-imatrix [--token TOKEN]
-  ./download_model.sh q2-q4-imatrix [--token TOKEN]
-  ./download_model.sh kat-coder [--token TOKEN]
-  ./download_model.sh 27b [--token TOKEN]
-  ./download_model.sh swift [--token TOKEN]
-  ./download_model.sh swift-iq3 [--token TOKEN]
-  ./download_model.sh qwen36-vision [--token TOKEN]
-  ./download_model.sh qwen38-vision [--token TOKEN]
-  ./download_model.sh mtp [--token TOKEN]
+  ./scripts/download_model.sh q2-imatrix [--token TOKEN]
+  ./scripts/download_model.sh q2-q4-imatrix [--token TOKEN]
+  ./scripts/download_model.sh kat-coder [--token TOKEN]
+  ./scripts/download_model.sh 27b [--token TOKEN]
+  ./scripts/download_model.sh swift [--token TOKEN]
+  ./scripts/download_model.sh swift-iq3 [--token TOKEN]
+  ./scripts/download_model.sh qwen36-vision [--token TOKEN]
+  ./scripts/download_model.sh qwen38-vision [--token TOKEN]
+  ./scripts/download_model.sh mtp [--token TOKEN]
 
 Targets:
   q2-imatrix

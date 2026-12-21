@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo.svg" alt="PreonStar logo" width="220">
+  <img src="docs/assets/logo.svg" alt="PreonStar logo" width="220">
 </p>
 
 # PreonStar
@@ -154,7 +154,7 @@ validated on the BC-250 only. Unpack, check, and download a model into the same 
 ```sh
 tar xzf preonstar-*-linux-x86_64.tar.gz && cd preonstar-*-linux-x86_64
 sha256sum -c SHA256SUMS && ./p36 --version
-./download_model.sh q2-imatrix
+./scripts/download_model.sh q2-imatrix
 ```
 
 The binaries load their shaders from `vulkan/` next to them, so the folder can live anywhere.
@@ -164,7 +164,7 @@ To build from source on Debian/Ubuntu, install the toolchain, build, and downloa
 ```sh
 sudo apt-get update && sudo apt-get install -y build-essential glslang-tools libvulkan-dev
 git clone https://github.com/Trecto34/PreonStar.git && cd PreonStar
-make -j"$(nproc)" && ./download_model.sh q2-imatrix
+make -j"$(nproc)" && ./scripts/download_model.sh q2-imatrix
 ```
 
 `make` builds for Vulkan with runtime capability detection.
@@ -202,11 +202,11 @@ make -j"$(nproc)" all p36-perplexity
 sudo make install                  # PREFIX=/usr/local by default; DESTDIR= for packaging
 ```
 
-On Arch, [packaging/aur/preonstar-git](packaging/aur/preonstar-git/PKGBUILD)
+On Arch, [tools/packaging/aur/preonstar-git](tools/packaging/aur/preonstar-git/PKGBUILD)
 builds and installs a package from `main`:
 
 ```sh
-cd packaging/aur/preonstar-git && makepkg -si
+cd tools/packaging/aur/preonstar-git && makepkg -si
 ```
 
 ## Configuration
@@ -257,9 +257,9 @@ pages are still loading from SSD. On Sage it reads about 450 to 550 t/s.
 
 Axion-1.0-35B (Qwen3.6-35B-A3B finetune) at ctx 1024, 64 generated tokens,
 decodes at 111.78 t/s. That is up from about 103.9 at the start of the
-2026-11-20 decode-kernel sprint. Every step was bit-identical. See ROADMAP.md and the
+2026-11-20 decode-kernel sprint. Every step was bit-identical. See [docs/ROADMAP.md](docs/ROADMAP.md) and the
 kernel ledger in
-[research/karpathy/AlreadyTried.md](research/karpathy/AlreadyTried.md).
+[docs/research/karpathy/AlreadyTried.md](docs/research/karpathy/AlreadyTried.md).
 
 ### Qwen4-35B-A3B (BCQ native format)
 
@@ -308,8 +308,8 @@ That cuts the head from 492.6 to 322.0 MiB (−171 MiB), adding +4.5 % to decode
 and +7.7 % with MTP. It does not change eval6 KL. On held-out text in seven
 languages (pt/es/zh/ja/ru/ar/ko), KL vs v2.0 is 0.0021, with 99.2 % top-1
 agreement. To keep more rows at 8-bit for heavy CJK use, rebuild the head with
-`gguf-tools/bcq_pack_head_bucket.py` (about 2 minutes. See
-[roadmap/bcq-quant.md](roadmap/bcq-quant.md) §8.2).
+`tools/gguf-tools/bcq_pack_head_bucket.py` (about 2 minutes. See
+[docs/roadmap/bcq-quant.md](docs/roadmap/bcq-quant.md) §8.2).
 
 It is not lossless. On eval6 (six domains, BF16 teacher, top-4096), v3.0's
 assistant-turn tokens score **KL 0.0655, top-1 92.81 %, top-5 99.75 %** in the
@@ -327,7 +327,7 @@ the same GPU footprint:
 Measured 2026-12-07 on v1.0 (`short-v3`) on one BC-250 (default
 `prefill_chunk=1024`, `Q8_0`/`Q4_0` KV, governor active). v3.0 decodes faster at
 2K (table above). Its longer contexts were not re-measured. Full ledger in
-[roadmap/bcq-quant.md](roadmap/bcq-quant.md) and
+[docs/roadmap/bcq-quant.md](docs/roadmap/bcq-quant.md) and
 [tests/bcq_bench/RESULTS.md](tests/bcq_bench/RESULTS.md):
 
 | Workload | Prefill | Decode (MTP off) | Decode (MTP `--mtp-draft 5 --mtp-margin 1.0`) |
@@ -523,15 +523,18 @@ result row must record.
 ## Project layout
 
 ```text
-p36.c            manifest -> src/core/     GGUF, kernels, forward pass, sampling
-p36_server.c     manifest -> src/server/   HTTP, SSE, API parsing, tool schemas
-p36_agent.c      manifest -> src/agent/    agent loop, tools, workspace jail
-p36_vulkan.c     manifest -> src/vulkan/   device, pipelines, dispatch
-p36_cli.c  p36_web.c  p36_eval.c  p36_kvstore.c  p36_ssd.c   support
-src/*/*.inc      71 fragments, included in order into one translation unit
-tests/           unit, kernel, server and parity tests
-speed-bench/     CSV results and the plotting script
-research/karpathy/        measurement campaign, evidence and the rejection ledger
+src/p36.c            manifest -> src/core/     GGUF, kernels, forward pass, sampling
+src/p36_server.c     manifest -> src/server/   HTTP, SSE, API parsing, tool schemas
+src/p36_agent.c      manifest -> src/agent/    agent loop, tools, workspace jail
+src/p36_vulkan.c     manifest -> src/vulkan/   device, pipelines, dispatch
+src/p36_*.c/.h       engine support modules, CLI, eval, bench, stage, headers
+src/*/*.inc          71 fragments, included in order into one translation unit
+third_party/         iris/, linenoise, rax
+scripts/             launchers, profiling helpers, glslc wrapper
+tests/               unit, kernel, server and parity tests
+docs/                guides, changelog, AGENT/CLAUDE, roadmaps, QA matrix, model card, map
+tools/               gguf-tools/, packaging/
+docs/research/       campaign records, evidence, logs, dated reports, speed-bench
 ```
 
 The fragments form a single translation unit on purpose. The build has no LTO,
@@ -552,15 +555,15 @@ shaped this way and what each module owns.
 - [Streaming](docs/streaming.md): running models larger than memory.
 - [Models](docs/models.md): supported families, quants, vision.
 - [Troubleshooting](docs/troubleshooting.md): steering, debug switches, failure modes.
-- [CONTRIBUTING.md](CONTRIBUTING.md): read this before sending a pull request.
-- [QA_BEFORE_RELEASES.md](QA_BEFORE_RELEASES.md): the release test matrix.
-- [MODEL_CARD.md](MODEL_CARD.md): model details and limitations.
-- [changelog.md](changelog.md): what changed and when.
+- [CONTRIBUTING.md](.github/CONTRIBUTING.md): read this before sending a pull request.
+- [docs/QA_BEFORE_RELEASES.md](docs/QA_BEFORE_RELEASES.md): the release test matrix.
+- [docs/MODEL_CARD.md](docs/MODEL_CARD.md): model details and limitations.
+- [changelog.md](docs/changelog.md): what changed and when.
 
 ## Status
 
 Alpha. The code changes quickly and may be unstable. Each release goes through
-a full QA run. See [QA_BEFORE_RELEASES.md](QA_BEFORE_RELEASES.md).
+a full QA run. See [docs/QA_BEFORE_RELEASES.md](docs/QA_BEFORE_RELEASES.md).
 
 ## Lineage and acknowledgements
 

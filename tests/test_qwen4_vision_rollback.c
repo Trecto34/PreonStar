@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../p36.h"
+#include "../src/p36.h"
 
 #define CTX 4096
 #define N_STEP 8

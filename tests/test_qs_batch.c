@@ -7,9 +7,9 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#include "../p36_qstage_proto.h"
-#include "../p36_qstage_sample.h"
-#include "../p36_qstage_pick.h"
+#include "../src/p36_qstage_proto.h"
+#include "../src/p36_qstage_sample.h"
+#include "../src/p36_qstage_pick.h"
 
 _Static_assert(QS_PICK_STEP_BATCH == QS_STEP_BATCH, "pick constant follows the protocol");
 

@@ -137,7 +137,7 @@ the launcher too:
 
 ## Limits
 
-- Only the model families in [COMPAT.md](../COMPAT.md) load. Any other GGUF that
+- Only the model families in [COMPAT.md](COMPAT.md) load. Any other GGUF that
   a UI offers fails at load with p36's loader error.
 - `--chat-template` takes a file in p36. In llama-server it takes a built-in
   template name (`chatml`, ...), so pass that as `--chat-template-file` or leave

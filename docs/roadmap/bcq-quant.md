@@ -4,7 +4,7 @@
 - v3 pipeline (`bcq-quant: code/recipes/qwen4_moe.json`: `q8r` attn/shared/HC/router, `q6r` GDN, WHT-32 on BOTH `gate_up` and `down`, adaptive per-expert GPTQ damping, P2-weighted normalized P3 allocation) runs P4 in **~23 min** on the local RTX 3080.
 - `allocshort_v2-v3` (`2.67 bpw` experts, ~11.97 GiB GPU weights + 10.13 GiB host-mmap `ple_ngram.bin` → fits **192K ctx** with default Q8/Q4 KV on BC-250): **non-chat KLD 0.118** (reasoning `0.055`, docs `0.066`, code `0.075`, top1 `0.892`).
 - `alloc500k_v2-v3` + P5 polish (`2.27 bpw` experts, ~10.2 GiB weights → full **500K ctx**): **non-chat KLD 0.176** (code `0.097`, reasoning `0.107`, docs `0.111`, top1 `0.867`; 40/40 polish layers kept).
-- **P6 PASS:** `gguf-tools/bcq_pack.py` packed `short_v3` in 90 s (`11.978 GiB` resident); `tests/bcq_decode.py` verified bit-exact XCOAL decode (`max_abs_diff ≤ 5.96e-7` across all 40 layers + 2,048 experts) and single-layer forward parity at pos 0 & 1 (`rel_err ≤ 2.0e-7` on L0 GDN & L3 IndexedAttn).
+- **P6 PASS:** `tools/gguf-tools/bcq_pack.py` packed `short_v3` in 90 s (`11.978 GiB` resident); `tests/bcq_decode.py` verified bit-exact XCOAL decode (`max_abs_diff ≤ 5.96e-7` across all 40 layers + 2,048 experts) and single-layer forward parity at pos 0 & 1 (`rel_err ≤ 2.0e-7` on L0 GDN & L3 IndexedAttn).
 - **P7 PASS:** Production `p36` Vulkan runtime (`vk_16_bcq.inc`, `core_bcq.inc`, 2D LDS `f16vec2` GEMMs, GPU-side expert-grouped MoE prefill, fused HC/MoE-tail decode, 1-row-per-WG small-N `q8r`, packed-FP16 `0x64006400` + 2-way pipelined `q6r`/`q8r`, and **Qwen4 QSA sparse attention** with pooled Q8 indexer keys, parallel radix top-512, GQA-8 shared-KV prefill, and 8-span decode). Short-ctx decode jumped `63.9 -> 95.3 t/s` (peak `103.0 t/s`), prefill `186 -> 751 t/s`.
 - **P8 PASS (head-to-head vs `Qwen4-35B-A3B-VAL-APEX-NanoPlus-V3` on NVMe, BC-250):**
   - **WikiText-2 PPL (`-c 512`, 10,200 tok):** BCQ **`6.9547 ± 0.1854`** vs NanoPlus V3 `7.4121 ± 0.1976` (**-0.457 PPL / -6.2%**, top-1 target acc `57.52%` vs `56.61%`, BCQ wins per-token NLL on `57.2%` of tokens).
@@ -132,7 +132,7 @@ tokenizer.json, chat_template.jinja, config.json
 | Local disk | NVMe has **18 GB free**: final BCQ (~12 GB) + scratch need ~30 GB | free space on `/` before P8 |
 | GPU | **RTX 3080 10 GB + 32 GB RAM on the pc (owner decision 2026-12-07)**, layer-major per §5.1 | decided |
 | GPU budget (rough) | `--fast`: stats pass ~0.5-1 h, GPTQ pass ~1.5-3 h; polish ~0.5-1 h; overnight `--distill` only if gated in | estimate; refine after the first P1 run |
-| Calibration corpus | 128K-256K tokens (`--fast`; more only for `--distill`): chat, agent/tool, code, multilingual, long docs; reuse `gguf-tools/imatrix/dataset` + EVAL_DATA sources | assemble |
+| Calibration corpus | 128K-256K tokens (`--fast`; more only for `--distill`): chat, agent/tool, code, multilingual, long docs; reuse `tools/gguf-tools/imatrix/dataset` + EVAL_DATA sources | assemble |
 | Eval corpus | ~32 × 1K tokens (short-bench rule) + 128K/500K needle; held out from calibration | assemble |
 | Python | numpy + safetensors on the BC-250; torch + CUDA on the pc | check on the pc |
 | p36 work | BCQ loader, codec kernels, fused MoE dispatch, QSA sparse attention, dispatch reduction | §6 P7 |
@@ -274,7 +274,7 @@ Cost for a fine-tune of a supported base: P1 + P3 + P4 (+ optional polish) ≈ 2
 
 ### P6 — pack + verify (BC-250, CPU)
 
-12. `gguf-tools/bcq-pack` (Python or C): emit §4.4 files in tile layout, router
+12. `tools/gguf-tools/bcq-pack` (Python or C): emit §4.4 files in tile layout, router
     rows permuted, norms stored as `1+w` where Qwen4 applies `x*(1+w)`
     (gated GDN norm stays plain `w`).
 13. NumPy reference decoder (`tests/bcq_decode.py`): decode every tensor back,
@@ -314,7 +314,7 @@ no new semantic flags.
 ### P9 — Qwen4 BCQ MTP (optional companion `mtp.safetensors` + `p36` runtime)
 
 - **Quantizer (`bcq/p4_quant.py`):** Quantize `mtp.layers.0` (1 full-attention MoE layer + `nextn_fc_embedding` / `nextn_fc_hidden` + norms) as an optional 41st layer; experts can use `pv2` (~0.25–0.30 GiB total) since MTP never alters output quality (main model verifies every drafted token).
-- **Packer (`gguf-tools/bcq_pack.py`):** Emit optional companion `mtp.safetensors` alongside `bcq.json` (`0 GiB` VRAM overhead when not enabled; ~`0.28 GiB` when enabled, still fitting ~128K–160K context on `short-v3` and ~450K on `500K`).
+- **Packer (`tools/gguf-tools/bcq_pack.py`):** Emit optional companion `mtp.safetensors` alongside `bcq.json` (`0 GiB` VRAM overhead when not enabled; ~`0.28 GiB` when enabled, still fitting ~128K–160K context on `short-v3` and ~450K on `500K`).
 - **Runtime (`p36`):** Add Qwen4 MTP draft + 2-token batched verify path (`BM=2` reuses dense trunk + `lm_head` weights once across both tokens; MoE experts are only 14% of BCQ decode time, projecting ~115–140 t/s on code/structured text).
 - Cooling/undervolt if P0.5 shows clock sag.
 
@@ -503,7 +503,7 @@ The `ci.py` paired difference is +0.0001 assistant KL, 95 % CI [0.0000, 0.0001].
 rows are emitted as `nf4b` by the packer, and the runtime gets the existing `OUT_PERM` `q8r` path plus an `nf4b`
 perm variant. Then an interleaved A/B, M=1 and MTP.
 **Bucketed `lm_head`: LANDED 2026-12-10 (pack `qwen4-35b-bcq-v4a-cal4a-u8-hb995ml995`).**
-`gguf-tools/bcq_pack_head_bucket.py` rewrites an existing pack's `head.safetensors`: hot rows are copied
+`tools/gguf-tools/bcq_pack_head_bucket.py` rewrites an existing pack's `head.safetensors`: hot rows are copied
 bit-exact from the `q8r` head, cold rows go to `nf4b` (one f16 scale per XCOAL lane group, i.e. lanes `4g..4g+3`
 as the shader reads them, not 128 contiguous columns; 7-point clip search; rel_err 0.093), plus `lm_head_perm`.
 `bcq.json` gets a `head_bucket` block. The runtime keeps one `weights.output`, and `p36_gpu_bcq_dense_tensor`
@@ -784,7 +784,7 @@ shaders (only if the ladder above stalls); P5 polish tuning (~2% KLD, done).
 ## 10. PreonStar-native v5 plan (BC-250, 2026-12-09)
 
 BCQ's real advantage is full-stack ownership of all three layers for one target board: the quantizer
-(`~/bcq-quant`), the container (`gguf-tools/bcq_pack.py`), and the RDNA 2 wave32 Vulkan runtime (`p36`).
+(`~/bcq-quant`), the container (`tools/gguf-tools/bcq_pack.py`), and the RDNA 2 wave32 Vulkan runtime (`p36`).
 On the BC-250 (gfx1013, 16 GiB UMA / 14.84 GiB usable per §3, 40 unlocked CUs = 80 SIMD32 units, no matrix
 cores) every one of those 40 CUs is strictly GDDR6-bandwidth-bound at `M=1` decode, so extra VGPR/VALU work
 during dequantization is practically free, while resident UMA bytes and trunk reads govern both interactive

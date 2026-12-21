@@ -5,7 +5,7 @@ the first layers, the LM head, and the sampler. A worker node runs the rest of
 the layers. Only the residual state crosses the network.
 
 **Status: an optional addition outside p36's release scope.** Nothing here is
-part of the single-node release gates in `QA_BEFORE_RELEASES.md`. A build
+part of the single-node release gates in `docs/QA_BEFORE_RELEASES.md`. A build
 without `--pool-connect` runs exactly the single-node code path. The pool is
 never opened, no thread or socket is created, and every hook returns at once
 when the engine has no pool. `make check` runs the CPU tests of the transport

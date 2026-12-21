@@ -14,7 +14,7 @@ The prof pass timestamps each dispatch group at the compute stage, which drains
 the pipe, so it serializes kernels that normally overlap.  Its gaps between
 kernels are partly an artifact; "wall ms/token" from pass 1 is the truth and
 "GPU busy" from pass 2 is an upper bound on kernel time.  Do not plan fusions
-from gap_us alone (see research/karpathy/AlreadyTried.md, decode barrier audit).
+from gap_us alone (see docs/research/karpathy/AlreadyTried.md, decode barrier audit).
 
 Usage:
   scripts/p36_prof.py -m MODEL.gguf [-m MODEL2.gguf ...] [--ctx 1024] [-n 64]
@@ -169,7 +169,7 @@ def run_ablation(model, name, dk, args, out_dir, rules):
     modes = [("empty", "-DP36_ABLATE_EMPTY"), ("loads", "-DP36_ABLATE_LOADS"), ("math", "-DP36_ABLATE_MATH")]
     ab_ctx = min(args.ctx, 512)
     ab_n = min(args.n, 32)
-    glslc = os.path.join(REPO, "glslc")
+    glslc = os.path.join(REPO, "scripts", "glslc")
     vk_src = os.path.join(REPO, "vulkan")
     per_mode = {}
 

@@ -1,5 +1,5 @@
 /* Model-independent tests for p36_kld.c (KL-divergence mode of p36-perplexity). */
-#include "../p36_kld.h"
+#include "../src/p36_kld.h"
 
 #include <math.h>
 #include <stdio.h>

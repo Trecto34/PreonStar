@@ -2,7 +2,7 @@
  * Pure helpers only: no model, no GPU. */
 #include <stdint.h>
 #include <stdio.h>
-#include "../p36_vision_resident.h"
+#include "../src/p36_vision_resident.h"
 
 static int fails, total;
 #define CHECK(c, msg) do { total++; if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); fails++; } } while (0)

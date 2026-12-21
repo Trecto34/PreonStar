@@ -28,9 +28,9 @@
 #include <unistd.h>
 #include <math.h>
 #include <time.h>
-#include "../p36.h"
-#include "../p36_gpu.h"
-#include "../p36_cli_args.h"
+#include "../src/p36.h"
+#include "../src/p36_gpu.h"
+#include "../src/p36_cli_args.h"
 
 #define IQ3_XXS 18u /* P36_VK_TENSOR_IQ3_XXS, p36_vulkan.c:33 (not exported in p36_gpu.h) */
 #define Q8K_WORDS 74u

@@ -14,8 +14,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../p36_ckpt.h"
-#include "../p36_ckpt_rep.h"
+#include "../src/p36_ckpt.h"
+#include "../src/p36_ckpt_rep.h"
 
 static int g_fail;
 #define CHECK(cond, ...) do { if (!(cond)) { g_fail++; fprintf(stderr, "FAIL: "); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)

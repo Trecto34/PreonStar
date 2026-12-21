@@ -1,7 +1,7 @@
 comma := ,
 CC ?= cc
 CXX ?= c++
-GLSLC ?= ./glslc
+GLSLC ?= ./scripts/glslc
 .DEFAULT_GOAL := all
 
 NATIVE_CPU_FLAG ?= -march=native
@@ -19,7 +19,7 @@ QWEN27B_LLAMA_BENCH ?= $(LLAMA_CPP_DIR)/build-vulkan/bin/llama-bench
 SAMPLING_TEST := tests/test_sampling
 WEB_STATE_TEST := tests/test_web_state
 OPENROUTER_MODEL ?= qwen/qwen3.6-35b-a3b
-OPENROUTER_OUT ?= gguf-tools/quality-testing/local/openrouter
+OPENROUTER_OUT ?= tools/gguf-tools/quality-testing/local/openrouter
 OPENROUTER_COUNT ?= 100
 LLAMA_INCLUDE := -I"$(LLAMA_CPP_DIR)/include" -I"$(LLAMA_CPP_DIR)/ggml/include"
 LLAMA_LIBS := \
@@ -31,7 +31,7 @@ LLAMA_LDLIBS := -lstdc++ -fopenmp
 # Split translation units keep their fragments under src/<module>/. The fragments
 # include project headers by bare name, so the tree root and each module directory
 # must be on the quoted-include search path for every compile.
-SRC_INCS := -I. -Isrc/core -Isrc/server -Isrc/agent -Isrc/vulkan
+SRC_INCS := -I. -Isrc -Isrc/core -Isrc/server -Isrc/agent -Isrc/vulkan -Ithird_party
 CPU_CFLAGS := $(filter-out -ffast-math,$(CFLAGS)) -D_GNU_SOURCE -fno-finite-math-only -DP36_NO_GPU $(SRC_INCS)
 GPU_CFLAGS := $(CFLAGS) -D_GNU_SOURCE -fno-finite-math-only $(SRC_INCS)
 # `PROG --version` prints this. ponytail: objects are not rebuilt when only the version changes; release builds
@@ -788,9 +788,9 @@ $(eval $(call p36_acc_rule,matmul_q8_0_mm_f16,matmul_q8_0_mm_f16,vulkan1.1,,))
 $(eval $(call p36_acc_rule,dense_kquant_mmq,dense_kquant_mmq,vulkan1.1,,))
 $(eval $(call p36_acc_rule,dense_iq3_xxs_mmq,dense_iq3_xxs_mmq,vulkan1.1,,))
 $(eval $(call p36_acc_rule,dense_iq3_xxs_mmq_pair,dense_iq3_xxs_mmq_pair,vulkan1.1,,))
-$(eval $(call p36_acc_rule,dense_iq3_s_mmq,dense_iq3_s_mmq,vulkan1.1,,p36_iq3s_grid_values.inc))
-$(eval $(call p36_acc_rule,dense_iq3_s_bm64_mmq,dense_iq3_s_mmq,vulkan1.1,-DP36_BM=64,p36_iq3s_grid_values.inc))
-$(eval $(call p36_acc_rule,dense_iq3_s_mmq_r4,dense_iq3_s_mmq,vulkan1.1,-DP36_BM=4 -DP36_BK=64,p36_iq3s_grid_values.inc))
+$(eval $(call p36_acc_rule,dense_iq3_s_mmq,dense_iq3_s_mmq,vulkan1.1,,src/p36_iq3s_grid_values.inc))
+$(eval $(call p36_acc_rule,dense_iq3_s_bm64_mmq,dense_iq3_s_mmq,vulkan1.1,-DP36_BM=64,src/p36_iq3s_grid_values.inc))
+$(eval $(call p36_acc_rule,dense_iq3_s_mmq_r4,dense_iq3_s_mmq,vulkan1.1,-DP36_BM=4 -DP36_BK=64,src/p36_iq3s_grid_values.inc))
 $(eval $(call p36_acc_rule,dense_iq4_xs_mmq,dense_iq4_xs_mmq,vulkan1.1,,))
 $(eval $(call p36_acc_rule,dense_extra_mmq,dense_extra_mmq,vulkan1.1,,))
 $(eval $(call p36_acc_rule,dense_extra_mmq_q2_0,dense_extra_mmq,vulkan1.1,-DP36_Q2_0_ONLY=1,))
@@ -1053,25 +1053,25 @@ vulkan/dense_iq3_xxs_decode_nx3.spv: vulkan/dense_iq3_xxs_decode_nx.comp
 vulkan/dense_iq3_xxs_decode_nx4.spv: vulkan/dense_iq3_xxs_decode_nx.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_NX_FIXED=1 -DP36_NX_NTOK=4u -o $@ $<
 
-vulkan/dense_iq3_s_decode.spv: vulkan/dense_iq3_s_decode.comp p36_iq3s_grid_values.inc
+vulkan/dense_iq3_s_decode.spv: vulkan/dense_iq3_s_decode.comp src/p36_iq3s_grid_values.inc
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
-vulkan/dense_iq3_s_decode_full.spv: vulkan/dense_iq3_s_decode.comp p36_iq3s_grid_values.inc
+vulkan/dense_iq3_s_decode_full.spv: vulkan/dense_iq3_s_decode.comp src/p36_iq3s_grid_values.inc
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_BOUNDS=0 -o $@ $<
 
-vulkan/dense_iq3_s_decode_r4.spv: vulkan/dense_iq3_s_decode.comp p36_iq3s_grid_values.inc
+vulkan/dense_iq3_s_decode_r4.spv: vulkan/dense_iq3_s_decode.comp src/p36_iq3s_grid_values.inc
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_ROWS=4 -DP36_BOUNDS=0 -o $@ $<
 
-vulkan/dense_iq3_s_decode_r1.spv: vulkan/dense_iq3_s_decode.comp p36_iq3s_grid_values.inc
+vulkan/dense_iq3_s_decode_r1.spv: vulkan/dense_iq3_s_decode.comp src/p36_iq3s_grid_values.inc
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_ROWS=1 -DP36_BOUNDS=0 -o $@ $<
 
-vulkan/dense_iq3_s_mmq.spv: vulkan/dense_iq3_s_mmq.comp p36_iq3s_grid_values.inc
+vulkan/dense_iq3_s_mmq.spv: vulkan/dense_iq3_s_mmq.comp src/p36_iq3s_grid_values.inc
 	$(GLSLC) -O --target-env=vulkan1.1 -o $@ $<
 
-vulkan/dense_iq3_s_bm64_mmq.spv: vulkan/dense_iq3_s_mmq.comp p36_iq3s_grid_values.inc
+vulkan/dense_iq3_s_bm64_mmq.spv: vulkan/dense_iq3_s_mmq.comp src/p36_iq3s_grid_values.inc
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_BM=64 -o $@ $<
 
-vulkan/dense_iq3_s_mmq_r4.spv: vulkan/dense_iq3_s_mmq.comp p36_iq3s_grid_values.inc
+vulkan/dense_iq3_s_mmq_r4.spv: vulkan/dense_iq3_s_mmq.comp src/p36_iq3s_grid_values.inc
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_BM=4 -DP36_BK=64 -o $@ $<
 
 vulkan/dense_iq4_xs_decode.spv: vulkan/dense_iq4_xs_decode.comp
@@ -1393,8 +1393,8 @@ vulkan-generic:
 vulkan-bc250:
 	$(MAKE) -B all VULKAN_CFLAGS=-DP36_VULKAN_REQUIRE_BC250
 
-p36_power_hint.o: p36_power_hint.c p36_power_hint.h
-	$(CC) $(CFLAGS) -c -o $@ p36_power_hint.c
+p36_power_hint.o: src/p36_power_hint.c src/p36_power_hint.h
+	$(CC) $(CFLAGS) -c -o $@ src/p36_power_hint.c
 
 p36: p36_cli.o p36_ssd.o p36_prompt_prefix.o linenoise.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ p36_cli.o p36_ssd.o p36_prompt_prefix.o linenoise.o $(CORE_OBJS) $(GPU_LDLIBS)
@@ -1406,12 +1406,12 @@ p36-server: p36_server.o rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 # translated flags.  Not part of `all`; build with `make llama-compat`.
 llama-compat: compat/llama-server p36-server
 
-compat/llama-server: p36_llama_server.c
+compat/llama-server: src/p36_llama_server.c
 	@mkdir -p compat
-	$(CC) -O2 -Wall -Wextra -std=c99 -o $@ p36_llama_server.c
+	$(CC) -O2 -Wall -Wextra -std=c99 -o $@ src/p36_llama_server.c
 
 test-llama-compat:
-	$(CC) -O2 -Wall -Wextra -std=c99 -DLLAMA_SHIM_TEST -o tests/test_llama_compat p36_llama_server.c
+	$(CC) -O2 -Wall -Wextra -std=c99 -DLLAMA_SHIM_TEST -o tests/test_llama_compat src/p36_llama_server.c
 	./tests/test_llama_compat
 
 p36-bench: p36_bench.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1424,10 +1424,10 @@ p36-eval: p36_eval.o p36_eval_cases.o p36_help.o p36_ssd.o p36_prompt_prefix.o $
 	$(CC) $(GPU_CFLAGS) -o $@ p36_eval.o p36_eval_cases.o p36_help.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
 # Built without -ffast-math: the KLD math relies on NaN and -inf semantics.
-p36_kld.o: p36_kld.c p36_kld.h
-	$(CC) -O3 -Wall -Wextra -std=c99 -D_GNU_SOURCE -c -o $@ p36_kld.c
+p36_kld.o: src/p36_kld.c src/p36_kld.h
+	$(CC) -O3 -Wall -Wextra -std=c99 -D_GNU_SOURCE -c -o $@ src/p36_kld.c
 
-p36_perplexity.o: p36_perplexity.c p36.h p36_kld.h p36_cli_args.h
+p36_perplexity.o: src/p36_perplexity.c src/p36.h src/p36_kld.h src/p36_cli_args.h
 p36_perplexity.o: CFLAGS += -DP36_VERSION='"$(P36_VERSION)"'
 
 p36-perplexity: p36_perplexity.o p36_kld.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1437,8 +1437,8 @@ p36-perplexity: p36_perplexity.o p36_kld.o p36_ssd.o p36_prompt_prefix.o $(CORE_
 # Not part of `make test`; run with `make test-kld`.
 KLD_TEST := tests/test_ppl_kld
 
-$(KLD_TEST): tests/test_ppl_kld.c p36_kld.c p36_kld.h
-	$(CC) -O3 -Wall -Wextra -std=c99 -Werror -D_GNU_SOURCE -I. -o $@ tests/test_ppl_kld.c p36_kld.c -lm
+$(KLD_TEST): tests/test_ppl_kld.c src/p36_kld.c src/p36_kld.h
+	$(CC) -O3 -Wall -Wextra -std=c99 -Werror -D_GNU_SOURCE -I. -Isrc -o $@ tests/test_ppl_kld.c src/p36_kld.c -lm
 
 .PHONY: test-kld
 test-kld: $(KLD_TEST)
@@ -1452,7 +1452,7 @@ tests/test_payload_roundtrip: tests/test_payload_roundtrip.c p36_ssd.o p36_promp
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_payload_roundtrip.c p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
 # Pipeline-stage worker and test coordinator (docs/distributed-inference.md).
-p36_stage.o: p36_stage.c p36_cli_args.h p36_stage_qwen4.inc src/core/p36_q4snap_fmt.h p36_qstage_proto.h p36_qstage_sample.h p36_qstage_pick.h p36.h p36_rpc.h p36_ckpt.h p36_ckpt_rep.h src/core/p36_rpc_boundary.h
+p36_stage.o: src/p36_stage.c src/p36_cli_args.h src/p36_stage_qwen4.inc src/core/p36_q4snap_fmt.h src/p36_qstage_proto.h src/p36_qstage_sample.h src/p36_qstage_pick.h src/p36.h src/p36_rpc.h src/p36_ckpt.h src/p36_ckpt_rep.h src/core/p36_rpc_boundary.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 p36-stage: p36_stage.o p36_ckpt_rep.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1463,7 +1463,7 @@ p36_test: p36_test.o rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 
 TOPK8_TEST := tests/test_topk8
 
-tests/test_topk8.o: tests/test_topk8.c p36_gpu.h p36_cli_args.h
+tests/test_topk8.o: tests/test_topk8.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(TOPK8_TEST): tests/test_topk8.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1471,7 +1471,7 @@ $(TOPK8_TEST): tests/test_topk8.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 
 ATTN_DECODE_TEST := tests/test_attn_decode
 
-tests/test_attn_decode.o: tests/test_attn_decode.c p36_gpu.h p36_cli_args.h
+tests/test_attn_decode.o: tests/test_attn_decode.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(ATTN_DECODE_TEST): tests/test_attn_decode.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1479,7 +1479,7 @@ $(ATTN_DECODE_TEST): tests/test_attn_decode.o p36_ssd.o p36_prompt_prefix.o $(CO
 
 ATTN_PREFILL_QTILE2_TEST := tests/test_attn_prefill_qtile2
 
-tests/test_attn_prefill_qtile2.o: tests/test_attn_prefill_qtile2.c p36_gpu.h p36_cli_args.h
+tests/test_attn_prefill_qtile2.o: tests/test_attn_prefill_qtile2.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(ATTN_PREFILL_QTILE2_TEST): tests/test_attn_prefill_qtile2.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1487,7 +1487,7 @@ $(ATTN_PREFILL_QTILE2_TEST): tests/test_attn_prefill_qtile2.o p36_ssd.o p36_prom
 
 PQ2_SMALL_TEST := tests/test_pq2_small
 
-tests/test_pq2_small.o: tests/test_pq2_small.c p36_gpu.h p36_cli_args.h
+tests/test_pq2_small.o: tests/test_pq2_small.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(PQ2_SMALL_TEST): tests/test_pq2_small.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1495,7 +1495,7 @@ $(PQ2_SMALL_TEST): tests/test_pq2_small.o p36_ssd.o p36_prompt_prefix.o $(CORE_O
 
 ATTN_FA_TEST := tests/test_attn_fa
 
-tests/test_attn_fa.o: tests/test_attn_fa.c p36_gpu.h p36_cli_args.h
+tests/test_attn_fa.o: tests/test_attn_fa.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(ATTN_FA_TEST): tests/test_attn_fa.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1503,7 +1503,7 @@ $(ATTN_FA_TEST): tests/test_attn_fa.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 
 NORM_ROPE_KV_TEST := tests/test_norm_rope_kv
 
-tests/test_norm_rope_kv.o: tests/test_norm_rope_kv.c p36_gpu.h p36_cli_args.h
+tests/test_norm_rope_kv.o: tests/test_norm_rope_kv.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(NORM_ROPE_KV_TEST): tests/test_norm_rope_kv.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1511,7 +1511,7 @@ $(NORM_ROPE_KV_TEST): tests/test_norm_rope_kv.o p36_ssd.o p36_prompt_prefix.o $(
 
 MATMUL_Q8_TEST := tests/test_matmul_q8
 
-tests/test_matmul_q8.o: tests/test_matmul_q8.c p36_gpu.h p36_cli_args.h
+tests/test_matmul_q8.o: tests/test_matmul_q8.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(MATMUL_Q8_TEST): tests/test_matmul_q8.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1519,7 +1519,7 @@ $(MATMUL_Q8_TEST): tests/test_matmul_q8.o p36_ssd.o p36_prompt_prefix.o $(CORE_O
 
 MOE_GATE_UP_TEST := tests/test_moe_gate_up
 
-tests/test_moe_gate_up.o: tests/test_moe_gate_up.c p36_gpu.h p36_cli_args.h
+tests/test_moe_gate_up.o: tests/test_moe_gate_up.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(MOE_GATE_UP_TEST): tests/test_moe_gate_up.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1527,13 +1527,13 @@ $(MOE_GATE_UP_TEST): tests/test_moe_gate_up.o p36_ssd.o p36_prompt_prefix.o $(CO
 
 MOE_DOWN_TEST := tests/test_moe_down
 
-tests/test_inkling2_batch_kernels.o: tests/test_inkling2_batch_kernels.c p36_gpu.h p36_cli_args.h
+tests/test_inkling2_batch_kernels.o: tests/test_inkling2_batch_kernels.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 tests/test_inkling2_batch_kernels: tests/test_inkling2_batch_kernels.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ $^ $(GPU_LDLIBS)
 
-tests/test_qwen4_kernels.o: tests/test_qwen4_kernels.c p36_gpu.h p36_cli_args.h
+tests/test_qwen4_kernels.o: tests/test_qwen4_kernels.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 tests/test_qwen4_kernels: tests/test_qwen4_kernels.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1541,20 +1541,20 @@ tests/test_qwen4_kernels: tests/test_qwen4_kernels.o p36_ssd.o p36_prompt_prefix
 
 # Qwen4 batched decode gate (model-backed, not part of check):
 # P36_TEST_MODEL=<qwen4 dir> P36_TEST_KV=q8_0,q8_0 ./tests/test_qwen4_batched_decode --np 2,3,4
-tests/test_qwen4_batched_decode.o: tests/test_qwen4_batched_decode.c p36.h
+tests/test_qwen4_batched_decode.o: tests/test_qwen4_batched_decode.c src/p36.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 tests/test_qwen4_batched_decode: tests/test_qwen4_batched_decode.o rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ $^ $(GPU_LDLIBS)
 
-tests/test_inkling2_stage_split.o: tests/test_inkling2_stage_split.c p36.h
+tests/test_inkling2_stage_split.o: tests/test_inkling2_stage_split.c src/p36.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 tests/test_inkling2_stage_split: tests/test_inkling2_stage_split.o rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ $^ $(GPU_LDLIBS)
 
 # Qwen4 BCQ stage gate (model-backed, not part of check): P36_TEST_MODEL=<bcq dir> ./tests/test_qwen4_stage_split --mode split|ranged|ref
-tests/test_qwen4_stage_split.o: tests/test_qwen4_stage_split.c p36.h
+tests/test_qwen4_stage_split.o: tests/test_qwen4_stage_split.c src/p36.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 tests/test_qwen4_stage_split: tests/test_qwen4_stage_split.o rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1562,19 +1562,19 @@ tests/test_qwen4_stage_split: tests/test_qwen4_stage_split.o rax.o p36_ssd.o p36
 
 # Pool batch stage driver gate (model-backed, not part of check): two stage engines in one process, batched
 # stage_run_f rows vs the single-session chain. P36_TEST_MODEL=<qwen4 BCQ dir> ./tests/test_qwen4_stage_batch --cut 21
-tests/test_qwen4_stage_batch.o: tests/test_qwen4_stage_batch.c p36.h
+tests/test_qwen4_stage_batch.o: tests/test_qwen4_stage_batch.c src/p36.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 tests/test_qwen4_stage_batch: tests/test_qwen4_stage_batch.o rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ $^ $(GPU_LDLIBS)
 
-tests/test_ckpt_stage.o: tests/test_ckpt_stage.c p36.h
+tests/test_ckpt_stage.o: tests/test_ckpt_stage.c src/p36.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 tests/test_ckpt_stage: tests/test_ckpt_stage.o rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ $^ $(GPU_LDLIBS)
 
-tests/test_moe_down.o: tests/test_moe_down.c p36_gpu.h p36_cli_args.h
+tests/test_moe_down.o: tests/test_moe_down.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(MOE_DOWN_TEST): tests/test_moe_down.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1584,7 +1584,7 @@ $(MOE_DOWN_TEST): tests/test_moe_down.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJ
 # pair and a throughput bench (--bench).  Needs a Vulkan device.
 MOE_QUANT_TYPES_TEST := tests/test_moe_quant_types
 
-tests/test_moe_quant_types.o: tests/test_moe_quant_types.c p36_gpu.h p36_quant.h
+tests/test_moe_quant_types.o: tests/test_moe_quant_types.c src/p36_gpu.h src/p36_quant.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(MOE_QUANT_TYPES_TEST): tests/test_moe_quant_types.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1592,7 +1592,7 @@ $(MOE_QUANT_TYPES_TEST): tests/test_moe_quant_types.o p36_ssd.o p36_prompt_prefi
 
 IQ3XXS_NX_TEST := tests/test_dense_iq3xxs_nx
 
-tests/test_dense_iq3xxs_nx.o: tests/test_dense_iq3xxs_nx.c p36_gpu.h p36_cli_args.h
+tests/test_dense_iq3xxs_nx.o: tests/test_dense_iq3xxs_nx.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(IQ3XXS_NX_TEST): tests/test_dense_iq3xxs_nx.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1600,7 +1600,7 @@ $(IQ3XXS_NX_TEST): tests/test_dense_iq3xxs_nx.o p36_ssd.o p36_prompt_prefix.o $(
 
 IQ1M_MMQ_TEST := tests/test_dense_iq1m_mmq
 
-tests/test_dense_iq1m_mmq.o: tests/test_dense_iq1m_mmq.c p36_gpu.h p36_cli_args.h
+tests/test_dense_iq1m_mmq.o: tests/test_dense_iq1m_mmq.c src/p36_gpu.h src/p36_cli_args.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 $(IQ1M_MMQ_TEST): tests/test_dense_iq1m_mmq.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
@@ -1612,11 +1612,11 @@ $(IQ1M_MMQ_TEST): tests/test_dense_iq1m_mmq.o p36_ssd.o p36_prompt_prefix.o $(CO
 STATE_MACHINE_TEST := tests/test_state_machine
 VK_STATE_TEST := tests/test_vk_state
 
-$(STATE_MACHINE_TEST): tests/test_state_machine.c p36.c p36.h p36_gpu.h $(CORE_INCS) p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o
+$(STATE_MACHINE_TEST): tests/test_state_machine.c src/p36.c src/p36.h src/p36_gpu.h $(CORE_INCS) p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o
 	$(CC) $(GPU_CFLAGS) -o $@ tests/test_state_machine.c p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o $(GPU_LDLIBS)
 
 # Opens a Vulkan device for one 16-byte dispatch; skips itself when none exists.
-$(VK_STATE_TEST): tests/test_vk_state.c p36_vulkan.c p36_gpu.h $(VK_INCS) p36_ssd.o p36_gpu_core.o p36_image.o
+$(VK_STATE_TEST): tests/test_vk_state.c src/p36_vulkan.c src/p36_gpu.h $(VK_INCS) p36_ssd.o p36_gpu_core.o p36_image.o
 	$(CC) $(GPU_CFLAGS) -o $@ tests/test_vk_state.c p36_ssd.o p36_gpu_core.o p36_image.o p36_prompt_prefix.o $(GPU_LDLIBS)
 
 test-state-machine: $(STATE_MACHINE_TEST) $(VK_STATE_TEST)
@@ -1624,10 +1624,10 @@ test-state-machine: $(STATE_MACHINE_TEST) $(VK_STATE_TEST)
 	./$(VK_STATE_TEST)
 
 
-p36-quality-score: gguf-tools/quality-testing/score_openrouter
+p36-quality-score: tools/gguf-tools/quality-testing/score_openrouter
 
-gguf-tools/quality-testing/score_openrouter: gguf-tools/quality-testing/score_openrouter.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
-	$(CC) $(GPU_CFLAGS) -I. -o $@ gguf-tools/quality-testing/score_openrouter.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
+tools/gguf-tools/quality-testing/score_openrouter: tools/gguf-tools/quality-testing/score_openrouter.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
+	$(CC) $(GPU_CFLAGS) -I. -o $@ tools/gguf-tools/quality-testing/score_openrouter.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
 # `make cpu` rebuilds the same binary names from the -DP36_NO_GPU objects.
 cpu: p36_cli_cpu.o linenoise_cpu.o p36_server_cpu.o rax_cpu.o p36_bench_cpu.o p36_agent_cpu.o p36_eval_cpu.o p36_eval_cases.o p36_help_cpu.o p36_kvstore_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o p36_web_cpu.o p36_remote_cpu.o p36_test_cpu.o $(CPU_CORE_OBJS)
@@ -1639,41 +1639,41 @@ cpu: p36_cli_cpu.o linenoise_cpu.o p36_server_cpu.o rax_cpu.o p36_bench_cpu.o p3
 	$(CC) $(CPU_CFLAGS) -o p36_test p36_test_cpu.o rax_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o $(CPU_CORE_OBJS) $(LDLIBS)
 
 # --- GPU (default) objects ---
-p36_gpu_core.o: p36.c p36.h p36_qstage_proto.h p36_qstage_sample.h p36_rpc.h p36_image.h p36_gpu.h p36_quant.h p36_ssd.h p36_iq_tables.h p36_iq3s_grid_values.inc p36_streaming_hotlist.inc $(CORE_INCS)
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36.c
+p36_gpu_core.o: src/p36.c src/p36.h src/p36_qstage_proto.h src/p36_qstage_sample.h src/p36_rpc.h src/p36_image.h src/p36_gpu.h src/p36_quant.h src/p36_ssd.h src/p36_iq_tables.h src/p36_iq3s_grid_values.inc src/p36_streaming_hotlist.inc $(CORE_INCS)
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36.c
 
-p36_vulkan.o: p36_vulkan.c p36_gpu.h p36_quant.h p36_iq2_tables_vulkan.inc p36_iq_tables.h p36_iq3s_grid_values.inc $(VULKAN_SHADERS) $(VK_INCS) src/vulkan/p36_q8k_stage.h src/vulkan/p36_vk_acc.h src/vulkan/p36_vk_pipeline_cache.h
-	$(CC) $(GPU_CFLAGS) $(VULKAN_CFLAGS) -c -o $@ p36_vulkan.c
+p36_vulkan.o: src/p36_vulkan.c src/p36_gpu.h src/p36_quant.h src/p36_iq2_tables_vulkan.inc src/p36_iq_tables.h src/p36_iq3s_grid_values.inc $(VULKAN_SHADERS) $(VK_INCS) src/vulkan/p36_q8k_stage.h src/vulkan/p36_vk_acc.h src/vulkan/p36_vk_pipeline_cache.h
+	$(CC) $(GPU_CFLAGS) $(VULKAN_CFLAGS) -c -o $@ src/p36_vulkan.c
 
-p36_cli.o: p36_prompt_prefix.h p36_cli.c p36.h p36_cli_args.h p36_ssd.h linenoise.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_cli.c
+p36_cli.o: src/p36_prompt_prefix.h src/p36_cli.c src/p36.h src/p36_cli_args.h src/p36_ssd.h third_party/linenoise.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_cli.c
 
-p36_server.o: p36_loopguard.h p36_server.c p36.h p36_cli_args.h rax.h p36_tool_text.h $(SERVER_INCS)
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_server.c
+p36_server.o: src/p36_loopguard.h src/p36_server.c src/p36.h src/p36_cli_args.h third_party/rax.h src/p36_tool_text.h $(SERVER_INCS)
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_server.c
 
-p36_bench.o: p36_bench.c p36.h p36_cli_args.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_bench.c
+p36_bench.o: src/p36_bench.c src/p36.h src/p36_cli_args.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_bench.c
 
-p36_agent.o: p36_loopguard.h p36_remote.h p36_prompt_prefix.h p36_agent.c p36.h p36_cli_args.h p36_help.h p36_kvstore.h p36_ssd.h p36_web.h linenoise.h p36_tool_text.h $(AGENT_INCS)
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_agent.c
+p36_agent.o: src/p36_loopguard.h src/p36_remote.h src/p36_prompt_prefix.h src/p36_agent.c src/p36.h src/p36_cli_args.h src/p36_help.h src/p36_kvstore.h src/p36_ssd.h src/p36_web.h third_party/linenoise.h src/p36_tool_text.h $(AGENT_INCS)
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_agent.c
 
-p36_eval.o: p36_eval_cases.h p36_eval.c p36.h p36_cli_args.h p36_help.h p36_ssd.h $(EVAL_INCS)
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_eval.c
+p36_eval.o: src/p36_eval_cases.h src/p36_eval.c src/p36.h src/p36_cli_args.h src/p36_help.h src/p36_ssd.h $(EVAL_INCS)
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_eval.c
 
-p36_help.o: p36_help.c p36_help.h p36.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_help.c
+p36_help.o: src/p36_help.c src/p36_help.h src/p36.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_help.c
 
-p36_kvstore.o: p36_kvstore.c p36_kvstore.h p36.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_kvstore.c
+p36_kvstore.o: src/p36_kvstore.c src/p36_kvstore.h src/p36.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_kvstore.c
 
-p36_ssd.o: p36_ssd.c p36_ssd.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_ssd.c
+p36_ssd.o: src/p36_ssd.c src/p36_ssd.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_ssd.c
 
-p36_web.o: p36_web.c p36_web.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_web.c
+p36_web.o: src/p36_web.c src/p36_web.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_web.c
 
-p36_remote.o: p36_remote.c p36_remote.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_remote.c
+p36_remote.o: src/p36_remote.c src/p36_remote.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_remote.c
 
 tests/test_q8k_stage: tests/test_q8k_stage.c src/vulkan/p36_q8k_stage.h
 	$(CC) $(CPU_CFLAGS) -o $@ tests/test_q8k_stage.c $(LDLIBS)
@@ -1687,25 +1687,25 @@ tests/test_vk_acc: tests/test_vk_acc.c src/vulkan/p36_vk_acc.h
 # Distributed inference (docs/distributed-inference.md): stage-to-stage RPC
 # transport and per-stage checkpoint store.  Both are CPU only; `check` runs
 # their loopback and crash-injection tests (test-distributed).
-p36_rpc.o: p36_rpc.c p36_rpc.h src/core/p36_rpc_boundary.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_rpc.c
+p36_rpc.o: src/p36_rpc.c src/p36_rpc.h src/core/p36_rpc_boundary.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_rpc.c
 
-p36_ckpt.o: p36_ckpt.c p36_ckpt.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_ckpt.c
+p36_ckpt.o: src/p36_ckpt.c src/p36_ckpt.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_ckpt.c
 
-p36_ckpt_rep.o: p36_ckpt_rep.c p36_ckpt_rep.h p36_ckpt.h p36_rpc.h src/core/p36_rpc_boundary.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_ckpt_rep.c
+p36_ckpt_rep.o: src/p36_ckpt_rep.c src/p36_ckpt_rep.h src/p36_ckpt.h src/p36_rpc.h src/core/p36_rpc_boundary.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_ckpt_rep.c
 
 tests/test_rpc_boundary_codec: tests/test_rpc_boundary_codec.c src/core/p36_rpc_boundary.h
 	$(CC) $(GPU_CFLAGS) -o $@ tests/test_rpc_boundary_codec.c $(LDLIBS)
 
-tests/test_rpc_transport: tests/test_rpc_transport.c p36_rpc.o p36_rpc.h src/core/p36_rpc_boundary.h
+tests/test_rpc_transport: tests/test_rpc_transport.c p36_rpc.o src/p36_rpc.h src/core/p36_rpc_boundary.h
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_rpc_transport.c p36_rpc.o $(LDLIBS)
 
-tests/test_ckpt_store: tests/test_ckpt_store.c p36_ckpt.o p36_ckpt.h
+tests/test_ckpt_store: tests/test_ckpt_store.c p36_ckpt.o src/p36_ckpt.h
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_ckpt_store.c p36_ckpt.o $(LDLIBS)
 
-tests/test_ckpt_rep: tests/test_ckpt_rep.c p36_ckpt.o p36_ckpt_rep.o p36_rpc.o p36_ckpt_rep.h p36_ckpt.h
+tests/test_ckpt_rep: tests/test_ckpt_rep.c p36_ckpt.o p36_ckpt_rep.o p36_rpc.o src/p36_ckpt_rep.h src/p36_ckpt.h
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_ckpt_rep.c p36_ckpt.o p36_ckpt_rep.o p36_rpc.o $(LDLIBS)
 
 test-rpc: tests/test_rpc_boundary_codec tests/test_rpc_transport
@@ -1726,23 +1726,23 @@ test-distributed: test-rpc tests/test_ckpt_store tests/test_ckpt_rep tests/test_
 	./tests/test_mtp_load
 
 # Qwen4 BCQ stage wire: pick policy and STEP frame code, no model, no GPU.
-tests/test_qs_pick: tests/test_qs_pick.c p36_qstage_pick.h
+tests/test_qs_pick: tests/test_qs_pick.c src/p36_qstage_pick.h
 	$(CC) $(CPU_CFLAGS) -o $@ tests/test_qs_pick.c
 
-tests/test_qs_sample: tests/test_qs_sample.c p36_qstage_proto.h p36_qstage_sample.h p36_qstage_pick.h p36_rpc.o p36_rpc.h src/core/p36_rpc_boundary.h
+tests/test_qs_sample: tests/test_qs_sample.c src/p36_qstage_proto.h src/p36_qstage_sample.h src/p36_qstage_pick.h p36_rpc.o src/p36_rpc.h src/core/p36_rpc_boundary.h
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_qs_sample.c p36_rpc.o $(LDLIBS)
 
 # Pool batch: QS_STEP_BATCH frame code, group size, pick lane. No model, no GPU.
-tests/test_qs_batch: tests/test_qs_batch.c p36_qstage_proto.h p36_qstage_sample.h p36_qstage_pick.h p36_rpc.o p36_rpc.h src/core/p36_rpc_boundary.h
+tests/test_qs_batch: tests/test_qs_batch.c src/p36_qstage_proto.h src/p36_qstage_sample.h src/p36_qstage_pick.h p36_rpc.o src/p36_rpc.h src/core/p36_rpc_boundary.h
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_qs_batch.c p36_rpc.o $(LDLIBS)
 
 # --qpool JSON mode: QS_SF_JSON frame code, the state on the wire, pool pick == single-node pick. No model, no GPU.
-tests/test_qs_json: tests/test_qs_json.c p36_qstage_proto.h p36_qstage_sample.h p36_json_mode.h p36_rpc.o p36_rpc.h src/core/p36_rpc_boundary.h
+tests/test_qs_json: tests/test_qs_json.c src/p36_qstage_proto.h src/p36_qstage_sample.h src/p36_json_mode.h p36_rpc.o src/p36_rpc.h src/core/p36_rpc_boundary.h
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_qs_json.c p36_rpc.o $(LDLIBS)
 
 # MTP by load (rebase/mtp_by_load/DESIGN.md): depth table, switching, replay schedule, MTP KV fill bookkeeping over
 # QS_STEP_BATCH rows (QS_BR_MTP_FILL); no model, no GPU.
-tests/test_mtp_load: tests/test_mtp_load.c p36_mtp_load.h p36_qstage_proto.h p36_qstage_sample.h p36_rpc.o p36_rpc.h src/core/p36_rpc_boundary.h
+tests/test_mtp_load: tests/test_mtp_load.c src/p36_mtp_load.h src/p36_qstage_proto.h src/p36_qstage_sample.h p36_rpc.o src/p36_rpc.h src/core/p36_rpc_boundary.h
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_mtp_load.c p36_rpc.o $(LDLIBS)
 
 # Qwen4 stage checkpoint record format (no model, no GPU). In check via test-distributed.
@@ -1759,26 +1759,26 @@ tests/test_qwen4_vision_rollback: tests/test_qwen4_vision_rollback.c rax.o p36_s
 	$(CC) $(GPU_CFLAGS) -I. -o $@ tests/test_qwen4_vision_rollback.c rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
 # Qwen4 stage snapshot model gate (not in check): P36_TEST_MODEL=<bcq dir> ./tests/test_qwen4_stage_snap [--config 0|1|2]
-tests/test_qwen4_stage_snap.o: tests/test_qwen4_stage_snap.c p36.h
+tests/test_qwen4_stage_snap.o: tests/test_qwen4_stage_snap.c src/p36.h
 	$(CC) $(GPU_CFLAGS) -I. -c -o $@ $<
 
 tests/test_qwen4_stage_snap: tests/test_qwen4_stage_snap.o rax.o p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ $^ $(GPU_LDLIBS)
 
-tests/test_json_mode: tests/test_json_mode.c p36_json_mode.h
+tests/test_json_mode: tests/test_json_mode.c src/p36_json_mode.h
 	$(CC) $(CPU_CFLAGS) -o $@ tests/test_json_mode.c
 
-p36_test.o: tests/p36_test.c tests/p36_tool_repair_test.inc p36_server.c p36.h p36_cli_args.h rax.h p36_gpu.h p36_tool_text.h $(SERVER_INCS)
+p36_test.o: tests/p36_test.c tests/p36_tool_repair_test.inc src/p36_server.c src/p36.h src/p36_cli_args.h third_party/rax.h src/p36_gpu.h src/p36_tool_text.h $(SERVER_INCS)
 	$(CC) $(GPU_CFLAGS) -Wno-unused-function -c -o $@ tests/p36_test.c
 
-gguf-tools/quality-testing/score_openrouter.o: gguf-tools/quality-testing/score_openrouter.c p36.h p36_cli_args.h p36_ssd.h p36_prompt_prefix.h
-	$(CC) $(GPU_CFLAGS) -I. -c -o $@ gguf-tools/quality-testing/score_openrouter.c
+tools/gguf-tools/quality-testing/score_openrouter.o: tools/gguf-tools/quality-testing/score_openrouter.c src/p36.h src/p36_cli_args.h src/p36_ssd.h src/p36_prompt_prefix.h
+	$(CC) $(GPU_CFLAGS) -I. -c -o $@ tools/gguf-tools/quality-testing/score_openrouter.c
 
-linenoise.o: linenoise.c linenoise.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ linenoise.c
+linenoise.o: third_party/linenoise.c third_party/linenoise.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ third_party/linenoise.c
 
-rax.o: rax.c rax.h rax_malloc.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ rax.c
+rax.o: third_party/rax.c third_party/rax.h third_party/rax_malloc.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ third_party/rax.c
 
 vulkan/%.spv: vulkan/%.comp
 	$(GLSLC) -O -o $@ $<
@@ -1854,67 +1854,67 @@ vulkan/matmul_f32_fast_w256.spv: vulkan/matmul_f32_fast.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_MFF_LOCAL=256 -o $@ $<
 
 # --- CPU-only objects (-DP36_NO_GPU) ---
-p36_cpu.o: p36.c p36.h p36_qstage_proto.h p36_qstage_sample.h p36_rpc.h p36_image.h p36_gpu.h p36_quant.h p36_ssd.h p36_iq_tables.h p36_iq3s_grid_values.inc p36_streaming_hotlist.inc $(CORE_INCS)
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36.c
+p36_cpu.o: src/p36.c src/p36.h src/p36_qstage_proto.h src/p36_qstage_sample.h src/p36_rpc.h src/p36_image.h src/p36_gpu.h src/p36_quant.h src/p36_ssd.h src/p36_iq_tables.h src/p36_iq3s_grid_values.inc src/p36_streaming_hotlist.inc $(CORE_INCS)
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36.c
 
-p36_image.o: p36_image.c p36_image.h third_party/iris/jpeg.h third_party/iris/png.h
-	$(CC) $(GPU_CFLAGS) -c -o $@ p36_image.c
+p36_image.o: src/p36_image.c src/p36_image.h third_party/iris/jpeg.h third_party/iris/png.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_image.c
 
-p36_cli_cpu.o: p36_prompt_prefix.h p36_cli.c p36.h p36_cli_args.h p36_ssd.h linenoise.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_cli.c
+p36_cli_cpu.o: src/p36_prompt_prefix.h src/p36_cli.c src/p36.h src/p36_cli_args.h src/p36_ssd.h third_party/linenoise.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_cli.c
 
-p36_server_cpu.o: p36_loopguard.h p36_server.c p36.h p36_cli_args.h rax.h p36_tool_text.h $(SERVER_INCS)
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_server.c
+p36_server_cpu.o: src/p36_loopguard.h src/p36_server.c src/p36.h src/p36_cli_args.h third_party/rax.h src/p36_tool_text.h $(SERVER_INCS)
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_server.c
 
-p36_bench_cpu.o: p36_bench.c p36.h p36_cli_args.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_bench.c
+p36_bench_cpu.o: src/p36_bench.c src/p36.h src/p36_cli_args.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_bench.c
 
-p36_agent_cpu.o: p36_loopguard.h p36_remote.h p36_prompt_prefix.h p36_agent.c p36.h p36_cli_args.h p36_help.h p36_kvstore.h p36_ssd.h p36_web.h linenoise.h p36_tool_text.h $(AGENT_INCS)
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_agent.c
+p36_agent_cpu.o: src/p36_loopguard.h src/p36_remote.h src/p36_prompt_prefix.h src/p36_agent.c src/p36.h src/p36_cli_args.h src/p36_help.h src/p36_kvstore.h src/p36_ssd.h src/p36_web.h third_party/linenoise.h src/p36_tool_text.h $(AGENT_INCS)
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_agent.c
 
-p36_eval_cpu.o: p36_eval_cases.h p36_eval.c p36.h p36_cli_args.h p36_help.h p36_ssd.h $(EVAL_INCS)
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_eval.c
+p36_eval_cpu.o: src/p36_eval_cases.h src/p36_eval.c src/p36.h src/p36_cli_args.h src/p36_help.h src/p36_ssd.h $(EVAL_INCS)
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_eval.c
 
-p36_help_cpu.o: p36_help.c p36_help.h p36.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_help.c
+p36_help_cpu.o: src/p36_help.c src/p36_help.h src/p36.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_help.c
 
-p36_kvstore_cpu.o: p36_kvstore.c p36_kvstore.h p36.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_kvstore.c
+p36_kvstore_cpu.o: src/p36_kvstore.c src/p36_kvstore.h src/p36.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_kvstore.c
 
-p36_ssd_cpu.o: p36_ssd.c p36_ssd.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_ssd.c
+p36_ssd_cpu.o: src/p36_ssd.c src/p36_ssd.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_ssd.c
 
-p36_web_cpu.o: p36_web.c p36_web.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_web.c
+p36_web_cpu.o: src/p36_web.c src/p36_web.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_web.c
 
-p36_remote_cpu.o: p36_remote.c p36_remote.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_remote.c
+p36_remote_cpu.o: src/p36_remote.c src/p36_remote.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_remote.c
 
-p36_test_cpu.o: tests/p36_test.c tests/p36_tool_repair_test.inc p36_server.c p36.h p36_cli_args.h rax.h p36_tool_text.h $(SERVER_INCS)
+p36_test_cpu.o: tests/p36_test.c tests/p36_tool_repair_test.inc src/p36_server.c src/p36.h src/p36_cli_args.h third_party/rax.h src/p36_tool_text.h $(SERVER_INCS)
 	$(CC) $(CPU_CFLAGS) -Wno-unused-function -c -o $@ tests/p36_test.c
 
-p36_sampling_test_core.o: p36.c p36.h p36_qstage_proto.h p36_qstage_sample.h p36_rpc.h p36_gpu.h p36_quant.h p36_ssd.h p36_iq_tables.h p36_iq3s_grid_values.inc p36_streaming_hotlist.inc $(CORE_INCS)
-	$(CC) $(CPU_CFLAGS) -Wno-unused-function -DP36_TEST_HOOKS -c -o $@ p36.c
+p36_sampling_test_core.o: src/p36.c src/p36.h src/p36_qstage_proto.h src/p36_qstage_sample.h src/p36_rpc.h src/p36_gpu.h src/p36_quant.h src/p36_ssd.h src/p36_iq_tables.h src/p36_iq3s_grid_values.inc src/p36_streaming_hotlist.inc $(CORE_INCS)
+	$(CC) $(CPU_CFLAGS) -Wno-unused-function -DP36_TEST_HOOKS -c -o $@ src/p36.c
 
-tests/test_sampling.o: tests/test_sampling.c p36.h p36_cli_args.h
+tests/test_sampling.o: tests/test_sampling.c src/p36.h src/p36_cli_args.h
 	$(CC) $(CPU_CFLAGS) -DP36_TEST_HOOKS -I. -c -o $@ $<
 
 $(SAMPLING_TEST): tests/test_sampling.o p36_sampling_test_core.o p36_ssd_cpu.o p36_prompt_prefix.o p36_image.o
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(WEB_STATE_TEST): tests/test_web_state.c p36_web.c p36_web.h
+$(WEB_STATE_TEST): tests/test_web_state.c src/p36_web.c src/p36_web.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -D_GNU_SOURCE -I. -o $@ $< $(LDLIBS)
 
 POWER_HINT_TEST := tests/test_power_hint
 
-$(POWER_HINT_TEST): tests/test_power_hint.c p36_power_hint.c p36_power_hint.h
-	$(CC) $(CFLAGS) $(LDFLAGS) -I. -o $@ tests/test_power_hint.c p36_power_hint.c -lpthread
+$(POWER_HINT_TEST): tests/test_power_hint.c src/p36_power_hint.c src/p36_power_hint.h
+	$(CC) $(CFLAGS) $(LDFLAGS) -I. -Isrc -o $@ tests/test_power_hint.c src/p36_power_hint.c -lpthread
 
-linenoise_cpu.o: linenoise.c linenoise.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ linenoise.c
+linenoise_cpu.o: third_party/linenoise.c third_party/linenoise.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ third_party/linenoise.c
 
-rax_cpu.o: rax.c rax.h rax_malloc.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ rax.c
+rax_cpu.o: third_party/rax.c third_party/rax.h third_party/rax_malloc.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ third_party/rax.c
 
 test-cli: all p36_agent_test p36-quality-score $(SAMPLING_TEST) $(TOPK8_TEST) test-quality
 	$(MAKE) -C gguf-tools qwen36-quantize
@@ -1934,7 +1934,7 @@ test: all p36_agent_test $(WEB_STATE_TEST) $(SAMPLING_TEST) $(TOPK8_TEST) test-q
 
 .PHONY: test-download
 test-download:
-	sh -n download_model.sh
+	sh -n scripts/download_model.sh
 	python3 tests/test_download_model.py
 
 test-quick: test
@@ -1947,13 +1947,13 @@ test-unit: test
 # model-backed suites in "test" stay on a workstation.
 # tiled vision flash attention (head_dim 72): host helpers + CPU emulation of the shader tiling vs a
 # double reference
-tests/test_vis_attn_tiled: tests/test_vis_attn_tiled.c p36_vis_attn_tiled.h
+tests/test_vis_attn_tiled: tests/test_vis_attn_tiled.c src/p36_vis_attn_tiled.h
 	$(CC) $(CPU_CFLAGS) -I. -o $@ tests/test_vis_attn_tiled.c -lm
 
-tests/test_image_cap: tests/test_image_cap.c p36_image.o p36_image.h
+tests/test_image_cap: tests/test_image_cap.c p36_image.o src/p36_image.h
 	$(CC) $(CPU_CFLAGS) -I. -o $@ tests/test_image_cap.c p36_image.o -lm
 
-tests/test_vision_resident: tests/test_vision_resident.c p36_vision_resident.h
+tests/test_vision_resident: tests/test_vision_resident.c src/p36_vision_resident.h
 	$(CC) $(CPU_CFLAGS) -I. -o $@ tests/test_vision_resident.c
 
 tests/test_bcq_ple_check: tests/test_bcq_ple_check.c src/core/p36_bcq_ple_check.h
@@ -2084,7 +2084,7 @@ test-vectors-local: .opencode-tmp/llama_qwen_logprobs_capture
 	python3 tests/test-vectors/fetch_llama_vectors.py --out tests/test-vectors/local --model $(REFERENCE_MODEL) --threads 8 --capture-bin .opencode-tmp/llama_qwen_logprobs_capture
 
 reference-openrouter:
-	python3 gguf-tools/quality-testing/collect_openrouter.py --model $(OPENROUTER_MODEL) --out $(OPENROUTER_OUT) --count $(OPENROUTER_COUNT) --max-tokens 24 --top-logprobs 20 --provider-order parasail/fp8 --require-parameters --reasoning-effort none
+	python3 tools/gguf-tools/quality-testing/collect_openrouter.py --model $(OPENROUTER_MODEL) --out $(OPENROUTER_OUT) --count $(OPENROUTER_COUNT) --max-tokens 24 --top-logprobs 20 --provider-order parasail/fp8 --require-parameters --reasoning-effort none
 
 test-llama: p36_llama_test
 	./p36_llama_test --llama-parity-seq
@@ -2104,26 +2104,26 @@ test-server: p36_test
 test-long: p36_test
 	./p36_test --long-context
 
-.opencode-tmp/llama_qwen_logprobs_capture: tests/test-vectors/llama_qwen_logprobs_capture.c p36_cli_args.h
+.opencode-tmp/llama_qwen_logprobs_capture: tests/test-vectors/llama_qwen_logprobs_capture.c src/p36_cli_args.h
 	@mkdir -p .opencode-tmp
 	$(CC) $(filter-out -ffast-math,$(CFLAGS)) $(LLAMA_INCLUDE) \
 		-o $@ tests/test-vectors/llama_qwen_logprobs_capture.c \
 		$(LLAMA_LIBS) $(LDLIBS) $(LLAMA_LDLIBS)
 
-p36_llama_test.o: tests/p36_test.c tests/p36_tool_repair_test.inc p36_server.c p36.h rax.h p36_gpu.h p36_tool_text.h $(SERVER_INCS)
+p36_llama_test.o: tests/p36_test.c tests/p36_tool_repair_test.inc src/p36_server.c src/p36.h third_party/rax.h src/p36_gpu.h src/p36_tool_text.h $(SERVER_INCS)
 	$(CC) $(CPU_CFLAGS) $(LLAMA_INCLUDE) -DP36_WITH_LLAMA -Wno-unused-function -c -o $@ tests/p36_test.c
 
 p36_llama_test: p36_llama_test.o rax_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o $(CPU_CORE_OBJS)
 	$(CC) $(CPU_CFLAGS) -o $@ p36_llama_test.o rax_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o $(CPU_CORE_OBJS) $(LLAMA_LIBS) $(LDLIBS) $(LLAMA_LDLIBS)
 
 # render a chat body with the server's prompt renderer (Qwen4 vs the built-in Qwen path), CPU build.
-tests/qwen4_render_dump: tests/qwen4_render_dump.c p36_server.c p36.h p36_tool_text.h $(SERVER_INCS) rax_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o $(CPU_CORE_OBJS)
+tests/qwen4_render_dump: tests/qwen4_render_dump.c src/p36_server.c src/p36.h src/p36_tool_text.h $(SERVER_INCS) rax_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o $(CPU_CORE_OBJS)
 	$(CC) $(CPU_CFLAGS) -Wno-unused-function -o $@ tests/qwen4_render_dump.c rax_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o $(CPU_CORE_OBJS) $(LDLIBS)
 
 p36_reference_test: p36_test_cpu.o rax_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o $(CPU_CORE_OBJS)
 	$(CC) $(CPU_CFLAGS) -o $@ p36_test_cpu.o rax_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o $(CPU_CORE_OBJS) $(LDLIBS)
 
-p36_agent_test.o: p36_loopguard.h p36_remote.h p36_prompt_prefix.h tests/p36_agent_test.c p36_agent.c p36.h p36_cli_args.h p36_help.h p36_kvstore.h p36_ssd.h p36_web.h linenoise.h p36_tool_text.h $(AGENT_INCS)
+p36_agent_test.o: src/p36_loopguard.h src/p36_remote.h src/p36_prompt_prefix.h tests/p36_agent_test.c src/p36_agent.c src/p36.h src/p36_cli_args.h src/p36_help.h src/p36_kvstore.h src/p36_ssd.h src/p36_web.h third_party/linenoise.h src/p36_tool_text.h $(AGENT_INCS)
 	$(CC) $(GPU_CFLAGS) -Wno-unused-function -c -o $@ tests/p36_agent_test.c
 
 p36_agent_test: p36_agent_test.o p36_help.o p36_kvstore.o p36_ssd.o p36_prompt_prefix.o p36_web.o p36_remote.o linenoise.o $(CORE_OBJS)
@@ -2153,30 +2153,30 @@ dist: $(INSTALL_BINS) $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS)
 	install -m644 $(VULKAN_SHADERS) dist/$(DIST_NAME)/vulkan/
 	install -m644 $(VULKAN_W32_SHADERS) dist/$(DIST_NAME)/vulkan_w32/
 	install -m644 LICENSE NOTICE README.md dist/$(DIST_NAME)/
-	install -m755 download_model.sh dist/$(DIST_NAME)/
+	install -m755 scripts/download_model.sh dist/$(DIST_NAME)/
 	cd dist/$(DIST_NAME) && sha256sum $(INSTALL_BINS) vulkan/*.spv vulkan_w32/*.spv > SHA256SUMS
 	tar -C dist -czf dist/$(DIST_NAME).tar.gz $(DIST_NAME)
 	cd dist && sha256sum $(DIST_NAME).tar.gz > $(DIST_NAME).tar.gz.sha256
 
 clean:
-	rm -f p36 p36-server compat/llama-server tests/test_llama_compat p36-perplexity p36-stage tests/test_rpc_boundary_codec tests/test_rpc_transport tests/test_ckpt_store tests/test_ckpt_rep tests/test_inkling2_stage_split tests/test_inkling2_stage_split.o tests/test_ckpt_stage tests/test_ckpt_stage.o tests/test_qwen4_stage_split tests/test_qwen4_stage_split.o tests/test_qs_pick tests/test_qs_sample tests/test_qs_batch tests/test_qwen4_stage_batch tests/test_qwen4_stage_batch.o tests/test_q4snap_fmt tests/test_qwen4_stage_snap tests/test_qwen4_stage_snap.o p36-bench p36-agent p36-eval p36_test p36_reference_test p36_llama_test p36_agent_test $(SAMPLING_TEST) tests/test_sampling.o tests/test_prompt_prefix tests/test_quality_api tests/test_json_mode tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_vision_resident tests/test_bcq_ple_check tests/test_ple_hint tests/test_inkling2_batch_kernels tests/test_inkling2_batch_kernels.o gguf-tools/quality-testing/score_openrouter gguf-tools/quality-testing/score_openrouter.o *.o $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS) tests/test_qs_json tests/test_mtp_load tests/test_vk_pipeline_cache
+	rm -f p36 p36-server compat/llama-server tests/test_llama_compat p36-perplexity p36-stage tests/test_rpc_boundary_codec tests/test_rpc_transport tests/test_ckpt_store tests/test_ckpt_rep tests/test_inkling2_stage_split tests/test_inkling2_stage_split.o tests/test_ckpt_stage tests/test_ckpt_stage.o tests/test_qwen4_stage_split tests/test_qwen4_stage_split.o tests/test_qs_pick tests/test_qs_sample tests/test_qs_batch tests/test_qwen4_stage_batch tests/test_qwen4_stage_batch.o tests/test_q4snap_fmt tests/test_qwen4_stage_snap tests/test_qwen4_stage_snap.o p36-bench p36-agent p36-eval p36_test p36_reference_test p36_llama_test p36_agent_test $(SAMPLING_TEST) tests/test_sampling.o tests/test_prompt_prefix tests/test_quality_api tests/test_json_mode tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_vision_resident tests/test_bcq_ple_check tests/test_ple_hint tests/test_inkling2_batch_kernels tests/test_inkling2_batch_kernels.o tools/gguf-tools/quality-testing/score_openrouter tools/gguf-tools/quality-testing/score_openrouter.o *.o $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS) tests/test_qs_json tests/test_mtp_load tests/test_vk_pipeline_cache
 
-p36_prompt_prefix.o: p36_prompt_prefix.c p36_prompt_prefix.h p36.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_prompt_prefix.c
+p36_prompt_prefix.o: src/p36_prompt_prefix.c src/p36_prompt_prefix.h src/p36.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_prompt_prefix.c
 
-tests/test_prompt_prefix: tests/test_prompt_prefix.c p36_prompt_prefix.o p36_cli_args.h
+tests/test_prompt_prefix: tests/test_prompt_prefix.c p36_prompt_prefix.o src/p36_cli_args.h
 	$(CC) $(CPU_CFLAGS) -I. -o $@ $< p36_prompt_prefix.o $(LDLIBS)
 
-tests/test_quality_api: tests/test_quality_api.c gguf-tools/quality-testing/score_openrouter.c p36.h p36_cli_args.h
+tests/test_quality_api: tests/test_quality_api.c tools/gguf-tools/quality-testing/score_openrouter.c src/p36.h src/p36_cli_args.h
 	$(CC) $(CPU_CFLAGS) -ffunction-sections -fdata-sections -I. -Wl$(comma)--gc-sections -o $@ $< $(LDLIBS)
 
 test-quality: tests/test_prompt_prefix tests/test_quality_api
 	./tests/test_prompt_prefix
 	./tests/test_quality_api
-	python3 -m unittest discover -s gguf-tools/quality-testing/tests
+	python3 -m unittest discover -s tools/gguf-tools/quality-testing/tests
 
-p36_eval_cases.o: p36_eval_cases.c p36_eval_cases.h
-	$(CC) $(CPU_CFLAGS) -c -o $@ p36_eval_cases.c
+p36_eval_cases.o: src/p36_eval_cases.c src/p36_eval_cases.h
+	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_eval_cases.c
 
 vulkan/moe_down_route_reduce_tail.spv: vulkan/moe_down_route_reduce.comp
 	$(GLSLC) -O --target-env=vulkan1.1 -DP36_ROUTE_TAIL -o $@ $<

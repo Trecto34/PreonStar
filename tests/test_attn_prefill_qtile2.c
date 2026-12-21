@@ -11,9 +11,9 @@
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
-#include "../p36.h"
-#include "../p36_gpu.h"
-#include "../p36_cli_args.h"
+#include "../src/p36.h"
+#include "../src/p36_gpu.h"
+#include "../src/p36_cli_args.h"
 
 static double get_time_us(void) {
     struct timespec ts;

@@ -40,7 +40,7 @@ make test-qwen27b-vulkan-parity
 make test-all
 ```
 
-Also run the full matrix in [QA_BEFORE_RELEASES.md](../QA_BEFORE_RELEASES.md).
+Also run the full matrix in [QA_BEFORE_RELEASES.md](QA_BEFORE_RELEASES.md).
 Release QA covers throughput too, so it needs the benchmark protocol in
 [benchmarks.md](benchmarks.md), not only a pass/fail test.
 

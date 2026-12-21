@@ -1,5 +1,5 @@
 /* Loopback tests for the p36 RPC transport.  No GPU, no external hosts. */
-#include "../p36_rpc.h"
+#include "../src/p36_rpc.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>

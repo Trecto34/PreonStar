@@ -24,7 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../p36.h"
+#include "../src/p36.h"
 
 #define N_DECODE 32
 #define PROMPT_LEN 1500

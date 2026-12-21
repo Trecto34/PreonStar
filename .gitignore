@@ -23,7 +23,6 @@ tests/__pycache__/
 *.o
 *.spv
 *.json
-!/opencode.json
 !/tests/test-vectors/*/llamacpp/*.llamacpp.json
 !/tests/test-vectors/*/manifest.json
 *.dSYM/
@@ -35,7 +34,7 @@ tests/__pycache__/
 /tests/p36_parity_report
 /tests/test_sampling
 /tests/test-vectors/local/
-/gguf-tools/quality-testing/local/
+/tools/gguf-tools/quality-testing/local/
 p36_agent_test
 TODO.md
 
@@ -57,7 +56,7 @@ TODO.md
 /tests/test_moe_down
 /tests/test_moe_quant_types
 /Karpathy
-/research/karpathy/__pycache__/
+/docs/research/karpathy/__pycache__/
 /.karpathy/
 
 # Working notes for the optimization effort: session logs, handoffs, raw
@@ -76,8 +75,6 @@ TODO.md
 /stop-server.sh
 .infino/
 
-# mem0-local MCP server for this repo (see .local/share/mem0-local/README.md)
-!.mcp.json
 
 # Maestri canvas session/role state (AGENTS.md, CLAUDE.md, scratchpad per
 # spawned role) -- regenerated per session, not repo work product.
@@ -87,18 +84,18 @@ TODO.md
 # .txt/.csv/.trace dumps, dmesg snapshots, and compiled probe binaries. The
 # curated scripts, patches, manifests and HANDOFF.md decision docs in the
 # same tree stay tracked.
-logs/bc250-sustained-20260918/*-validation/*.txt
-logs/bc250-sustained-20260918/*-validation/*.csv
-logs/bc250-sustained-20260918/*-validation/*.trace
-logs/bc250-sustained-20260918/*-validation/run-gpu-gates.sh
-logs/bc250-sustained-20260918/barrier-fix-*/*.txt
-logs/bc250-sustained-20260918/runs/
-logs/bc250-sustained-20260918/baseline/p36-bench
-logs/bc250-sustained-20260918/attn_parity
-logs/bc250-sustained-20260918/hadamard_parity
-logs/bc250-sustained-20260918/mmq_info
-logs/bc250-sustained-20260918/read_copy_bw
-logs/bc250-sustained-20260918/swiglu_hadamard_parity
+docs/research/logs/bc250-sustained-20260918/*-validation/*.txt
+docs/research/logs/bc250-sustained-20260918/*-validation/*.csv
+docs/research/logs/bc250-sustained-20260918/*-validation/*.trace
+docs/research/logs/bc250-sustained-20260918/*-validation/run-gpu-gates.sh
+docs/research/logs/bc250-sustained-20260918/barrier-fix-*/*.txt
+docs/research/logs/bc250-sustained-20260918/runs/
+docs/research/logs/bc250-sustained-20260918/baseline/p36-bench
+docs/research/logs/bc250-sustained-20260918/attn_parity
+docs/research/logs/bc250-sustained-20260918/hadamard_parity
+docs/research/logs/bc250-sustained-20260918/mmq_info
+docs/research/logs/bc250-sustained-20260918/read_copy_bw
+docs/research/logs/bc250-sustained-20260918/swiglu_hadamard_parity
 
 # Local sustained-rerun script: hardcodes this worktree's path, same as the
 # other local launcher scripts above.
@@ -106,7 +103,7 @@ logs/bc250-sustained-20260918/swiglu_hadamard_parity
 /mmq_info
 /tui.py
 /scripts/p36_tui.py
-/logs/sustained_2min_thermal_log.csv
+/docs/research/logs/sustained_2min_thermal_log.csv
 scripts/__pycache__/
 __pycache__/
 

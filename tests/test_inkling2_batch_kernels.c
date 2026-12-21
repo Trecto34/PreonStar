@@ -3,9 +3,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
-#include "../p36.h"
-#include "../p36_gpu.h"
-#include "../p36_cli_args.h"
+#include "../src/p36.h"
+#include "../src/p36_gpu.h"
+#include "../src/p36_cli_args.h"
 
 static uint32_t rng_state = 0x12345678u;
 static uint32_t xorshift32(void) {

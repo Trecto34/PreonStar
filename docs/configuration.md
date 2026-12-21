@@ -138,7 +138,7 @@ exact-replay map. The rendered text is both the lookup key source and the check
 against BPE re-tokenization drift. The payload holds checkpoint tokens,
 next-token logits, and per-layer K/V or recurrent state. The map lets restarted
 servers render client tool history byte-for-byte. See
-[CONTRIBUTING.md](../CONTRIBUTING.md#disk-kv-cache-file-format) for the exact
+[CONTRIBUTING.md](../.github/CONTRIBUTING.md#disk-kv-cache-file-format) for the exact
 on-disk byte layout.
 
 The server writes checkpoints at four points: `cold` (first stable prefix),

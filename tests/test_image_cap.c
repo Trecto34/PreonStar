@@ -3,7 +3,7 @@
  * Expected sizes come from an independent float64 re-implementation of smart_resize (factor 32, round half to even). */
 #include <stdio.h>
 #include <string.h>
-#include "../p36_image.h"
+#include "../src/p36_image.h"
 
 static int fails, total;
 #define CHECK(c, msg) do { total++; if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); fails++; } } while (0)

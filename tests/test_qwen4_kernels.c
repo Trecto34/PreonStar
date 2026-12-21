@@ -8,9 +8,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
-#include "../p36.h"
-#include "../p36_gpu.h"
-#include "../p36_cli_args.h"
+#include "../src/p36.h"
+#include "../src/p36_gpu.h"
+#include "../src/p36_cli_args.h"
 
 #define EMBD 2048u
 #define HC 4u
