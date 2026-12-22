@@ -45,6 +45,8 @@ int main(int argc, char **argv) {
 
     server_config cfg = parse_options(argc, argv);
     g_enable_cors = cfg.enable_cors;
+    g_exit_on_device_loss = cfg.exit_on_device_loss ? 1 : 0;
+    g_device_lost_exit = 0;
     if (g_model_alias && cfg.n_models_dirs) {
         server_log(P36_LOG_DEFAULT, "p36-server: --alias is ignored with --models-dir (catalog ids are used)");
         g_model_alias = NULL;
@@ -342,6 +344,8 @@ int main(int argc, char **argv) {
     server_log(P36_LOG_DEFAULT, "p36-server: listening on http://%s:%d", cfg.host, cfg.port);
 
     while (!g_stop_requested) {
+        server_check_device_loss_exit();
+        if (g_stop_requested) break;
         pthread_mutex_lock(&s.mu);
         bool srv_busy = s.clients > 0 || s.model_busy || s.decode_pending > 0;
         pthread_mutex_unlock(&s.mu);
@@ -426,7 +430,12 @@ int main(int argc, char **argv) {
     while (s.clients > 0) pthread_cond_wait(&s.clients_cv, &s.mu);
     pthread_mutex_unlock(&s.mu);
 
-    for (int i = 0; s.kv.enabled && i < s.slot_count; i++) {
+    const bool skip_kv_save = g_device_lost_exit != 0 || server_gpu_device_lost();
+    if (skip_kv_save) {
+        server_log(P36_LOG_DEFAULT,
+                   "p36-server: skipping shutdown KV disk save after Vulkan device loss");
+    }
+    for (int i = 0; !skip_kv_save && s.kv.enabled && i < s.slot_count; i++) {
         server_slot *slot = &s.slots[i];
         const p36_tokens *tokens = p36_session_tokens(slot->session);
         if (!tokens || tokens->len < s.kv.opt.min_tokens) continue;
@@ -435,7 +444,9 @@ int main(int argc, char **argv) {
                    i, tokens->len);
         server_kv_store_current(&s, slot, "shutdown");
     }
+    const int exit_code =
+        (g_device_lost_exit || (cfg.exit_on_device_loss && server_gpu_device_lost())) ? 75 : 0;
     server_close_resources(&s);
     p36_power_hint_shutdown();
-    return 0;
+    return exit_code;
 }

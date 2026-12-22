@@ -1,0 +1,36 @@
+[Unit]
+Description=PreonStar (p36-server) Vulkan LLM inference container
+Documentation=https://github.com/Trecto34/PreonStar
+After=network-online.target cyan-skillfish-governor-smu.service
+Wants=network-online.target cyan-skillfish-governor-smu.service
+
+[Container]
+# Build an image from this repo containing /usr/local/bin/p36-server and its
+# companion vulkan/*.spv shaders, or update Image= to your local/registry tag.
+Image=localhost/preonstar:latest
+ContainerName=preonstar
+
+# Expose the host Vulkan DRI device nodes and keep host render/video group access.
+AddDevice=/dev/dri
+GroupAdd=keep-groups
+
+# Mount models read-only and persist disk KV checkpoints on the host.
+Volume=/var/lib/preonstar/models:/models:ro
+Volume=/var/lib/preonstar/kv:/var/lib/preonstar/kv
+
+# Optional environment overrides (for example P36_EXTRA_ARGS); avoid inline secrets.
+EnvironmentFile=-/etc/preonstar.env
+
+PublishPort=127.0.0.1:8000:8000
+NoNewPrivileges=true
+
+Exec=/usr/local/bin/p36-server --vulkan -m /models/model.gguf --host 0.0.0.0 --port 8000 --ctx 32768 --kv-disk-dir /var/lib/preonstar/kv --kv-disk-space-mb 8192 --mem-guard-mib 256 --exit-on-device-loss
+
+[Service]
+# Restart on crash or Vulkan device loss (exit status 75 with --exit-on-device-loss).
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=default.target
