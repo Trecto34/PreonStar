@@ -100,15 +100,27 @@ ordered).
 
 Supported endpoints:
 
-- `GET /health` (also `/v1/health`, ready probe, no API key needed)
+- `GET /health` (also `/v1/health`, ready probe, no API key needed; returns HTTP `503` once `VK_ERROR_DEVICE_LOST` has latched)
 - `GET /v1/models`
 - `GET /v1/models/<loaded-model-id>`
 - `GET /metrics` (requires `--metrics`)
 - `GET /slots` (enabled by default)
+- `POST /tokenize` (`{"content": "...", "add_special": false, "parse_special": false, "with_pieces": false}` -> `{"tokens": [...]}`; caps: 8 MiB body, 1 MiB `content`)
+- `POST /detokenize` (`{"tokens": [...]}` -> `{"content": "..."}`; caps: 4 MiB body, 131072 tokens, vocabulary-checked)
+- `POST /apply-template` (accepts a chat-completions JSON body, max 8 MiB, and returns the rendered `{"prompt": "..."}`)
 - `POST /v1/chat/completions`
 - `POST /v1/responses`
 - `POST /v1/completions`
 - `POST /v1/messages`
+
+The HTTP/1.1 parser supports bounded persistent keep-alive connections (5 s idle
+timeout, up to 100 requests per connection, disabled above 32 concurrent clients
+or on streaming / `Connection: close` / `400`/`413`/`414`/`501` responses; 64 KiB
+max header, 64 MiB max body). `Transfer-Encoding: chunked` requests are decoded
+with strict anti-smuggling checks: conflicting `Transfer-Encoding` and
+`Content-Length` headers, whitespace before `:`, or malformed framing/trailers
+return HTTP `400`; unsupported or stacked `Transfer-Encoding` values return `501`;
+chunked bodies over 64 MiB return `413`.
 
 `/v1/chat/completions` accepts the usual OpenAI-style `messages`,
 `max_tokens`/`max_completion_tokens`, `temperature`, `top_p`, `top_k`,
@@ -187,9 +199,13 @@ sends the tool header first, then forwards each completed native parameter as a
 Anthropic endpoint streams thinking and text live, then emits structured
 `tool_use` blocks when the generated tool block is complete.
 
-Pass `--cors` to add `Access-Control-Allow-Origin`, methods, and headers and to
-answer browser `OPTIONS` preflight requests. CORS headers are disabled by
-default.
+Pass `--cors` to add `Access-Control-Allow-Origin: *`,
+`Access-Control-Allow-Methods: GET, POST, OPTIONS`, and explicit
+`Access-Control-Allow-Headers: Authorization, X-Api-Key, Content-Type, Accept`
+headers and to answer browser `OPTIONS` preflight requests. Use
+`--cors-origin ORIGIN[,ORIGIN]` (repeatable, implies `--cors`) to restrict
+`Access-Control-Allow-Origin` to matching origins with `Vary: Origin`. CORS
+headers are disabled by default.
 
 ### llama.cpp timings
 
@@ -254,19 +270,39 @@ the shared speculative commit path. They cover every model and draft source,
 and they stay at zero unless speculative decoding is in use. Aggregate prefill and
 decode rates are the `llamacpp:prompt_tokens_seconds` and
 `llamacpp:predicted_tokens_seconds` gauges, averaged over the interval since
-the previous scrape. When `--metrics` is absent, the endpoint returns HTTP 501
-with `type: not_supported_error` and `code: 501`.
+the previous scrape. Alongside `llamacpp:*`, PreonStar exports `p36:` metrics:
+`p36:host_mem_total_bytes`, `p36:host_mem_available_bytes`,
+`p36:host_swap_free_bytes`, `p36:gpu_clock_mhz`, `p36:gpu_temp_celsius`, and
+`p36:cpu_governor_performance` gauges; `p36:kv_disk_hits_total`,
+`p36:kv_disk_misses_total`, `p36:kv_disk_stores_total`, and
+`p36:kv_disk_evictions_total` counters; and `p36:ttft_seconds` and
+`p36:itl_seconds` histograms. When `--metrics` is absent, the endpoint returns
+HTTP 501 with `type: not_supported_error` and `code: 501`.
 
 `GET /slots` returns a JSON array with one object per configured slot. Objects
-include `id`, `n_ctx`, `speculative`, `is_processing`, and, for a slot with a
-request snapshot, `id_task`, `n_prompt_tokens`, `n_prompt_tokens_processed`,
-`n_prompt_tokens_cache`, `params`, and `next_token`. The default view omits
+include `id`, `n_ctx`, `speculative` (`true`/`false`), `is_processing`, and, for
+a slot with a request snapshot, `id_task`, `n_prompt_tokens`,
+`n_prompt_tokens_processed`, `n_prompt_tokens_cache`, `params` (including
+`speculative.types`: `"mtp"`, `"lookup"`, `"mtp,lookup"`, `"block"`, or
+`"none"`), and `next_token`. The default view omits
 prompt and generated text, matching llama.cpp's metrics-only slot view.
 `GET /props` reports the configured `total_slots`, which equals the array
 length. Remaining capacity is the number of entries with `is_processing` false.
 `GET /slots?fail_on_no_slot=1` returns HTTP 503 when every slot is busy. With
 `--no-slots` the endpoint returns HTTP 501 with the same error shape as
 `/metrics`.
+
+### Device-loss recovery and service templates
+
+Pass `--exit-on-device-loss` so `p36-server` latches Vulkan
+`VK_ERROR_DEVICE_LOST`, switches `GET /health` and `GET /v1/health` to HTTP
+`503` (`{"status":"error","error":"vulkan device lost"}`), stops accepting new
+connections, and exits with status `75` (`EX_TEMPFAIL`). Ready-to-use service
+templates with `Restart=on-failure`, BC-250 SMU governor ordering, and
+`--mem-guard-mib 256` live in
+[tools/packaging/systemd/preonstar.service](../tools/packaging/systemd/preonstar.service),
+[tools/packaging/quadlet/preonstar.container](../tools/packaging/quadlet/preonstar.container),
+and [tools/packaging/systemd/README.md](../tools/packaging/systemd/README.md).
 
 The client derives per-stream prefill and decode rates from successive
 `/slots` polls. The server does not export them as extra fields. Diff
@@ -561,6 +597,10 @@ All fields are optional and ignored unless sent:
   repetition. Leave it off for verbatim copying, encoded data and tasks
   that require repeated text.
 - `stop_after_tool_call` (bool): decoding ends at the first complete tool call.
+- `return_progress` (bool, default `false`): on streaming OpenAI endpoints
+  (`/v1/chat/completions`, `/v1/completions`, `/v1/responses`), emits periodic
+  SSE chunks with `"prompt_progress": {"total": N, "cache": C, "processed": P, "time_ms": T}`
+  during prefill.
 - Replies carry `usage.completion_tokens_details.reasoning_tokens` and
   `content_tokens`, and `usage.timings.{prefill_ms,decode_ms}` next to the
   existing `cached_tokens`.
