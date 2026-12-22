@@ -2037,9 +2037,11 @@ fuzz-smoke:
 	@mkdir -p $(FUZZ_SMOKE_DIR)
 	$(CC) $(ASAN_CFLAGS) -DFUZZ_STANDALONE -o $(FUZZ_SMOKE_DIR)/fuzz_json_mode tests/fuzz/fuzz_json_mode.c
 	$(CC) $(ASAN_CFLAGS) -DFUZZ_STANDALONE -o $(FUZZ_SMOKE_DIR)/fuzz_http_header tests/fuzz/fuzz_http_header.c
+	$(CC) $(ASAN_CFLAGS) -DFUZZ_STANDALONE -o $(FUZZ_SMOKE_DIR)/fuzz_http_chunked tests/fuzz/fuzz_http_chunked.c
 	$(CC) $(ASAN_CFLAGS) -DFUZZ_STANDALONE -o $(FUZZ_SMOKE_DIR)/fuzz_gguf_ident tests/fuzz/fuzz_gguf_ident.c
 	./$(FUZZ_SMOKE_DIR)/fuzz_json_mode
 	./$(FUZZ_SMOKE_DIR)/fuzz_http_header
+	./$(FUZZ_SMOKE_DIR)/fuzz_http_chunked
 	./$(FUZZ_SMOKE_DIR)/fuzz_gguf_ident
 	@rm -rf $(FUZZ_SMOKE_DIR)
 	@echo "fuzz-smoke: ok"

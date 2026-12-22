@@ -1972,12 +1972,36 @@ static void test_batched_eval_stop_withdraws_pending_decode(void) {
     pthread_mutex_destroy(&s.model_mu);
 }
 
-/* SRV-13: a chunked POST has no Content-Length; it must be refused, not read
- * as an empty body.  A plain Content-Length POST must still parse. */
+static void assert_chunked_err(const char *raw, int want_code) {
+    int sv[2];
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    TEST_ASSERT(send_all(sv[0], raw, strlen(raw)));
+    shutdown(sv[0], SHUT_WR);
+    http_request hr = {0};
+    http_conn_state conn = {0};
+    TEST_ASSERT(!read_http_request_conn(sv[1], &hr, &conn, 2));
+    TEST_ASSERT(conn.err_code == want_code);
+    buf_free(&conn.carry);
+    http_request_free(&hr);
+    http_clear_fd_state(sv[1]);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+/* SRV-13: strict Transfer-Encoding: chunked decoding, HTTP smuggling rejections,
+ * and bounded HTTP/1.1 keep-alive framing. */
 static void test_read_http_request_rejects_chunked_body(void) {
     static const char chunked[] =
         "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
-        "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        "Transfer-Encoding: chunked\r\n\r\n"
+        "5\r\nhello\r\n"
+        "1;ext=1\r\n \r\n"
+        "5\r\nworld\r\n"
+        "0\r\nX-Trailer: ok\r\n\r\n";
+    static const char chunked_empty[] =
+        "GET /health HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: Chunked\r\n\r\n0\r\n\r\n";
     static const char plain[] =
         "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
         "Content-Length: 5\r\n\r\nhello";
@@ -1986,15 +2010,187 @@ static void test_read_http_request_rejects_chunked_body(void) {
     if (sv[0] < 0 || sv[1] < 0) return;
     TEST_ASSERT(send_all(sv[0], chunked, sizeof(chunked) - 1));
     http_request hr = {0};
-    TEST_ASSERT(!read_http_request(sv[1], &hr));
-    TEST_ASSERT(hr.chunked);
+    TEST_ASSERT(read_http_request(sv[1], &hr));
+    TEST_ASSERT(hr.chunked && hr.body_len == 11 && !strcmp(hr.body, "hello world"));
     http_request_free(&hr);
+
+    TEST_ASSERT(send_all(sv[0], chunked_empty, sizeof(chunked_empty) - 1));
+    TEST_ASSERT(read_http_request(sv[1], &hr));
+    TEST_ASSERT(hr.chunked && hr.body_len == 0 && !strcmp(hr.body, ""));
+    http_request_free(&hr);
+
     TEST_ASSERT(send_all(sv[0], plain, sizeof(plain) - 1));
     TEST_ASSERT(read_http_request(sv[1], &hr));
     TEST_ASSERT(!hr.chunked && hr.body_len == 5 && !strcmp(hr.body, "hello"));
     http_request_free(&hr);
+    http_clear_fd_state(sv[1]);
     close(sv[0]);
     close(sv[1]);
+
+    /* Smuggling & strict chunked syntax rejections. */
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        400);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: gzip\r\n\r\n0\r\n\r\n",
+        501);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: deflate\r\n\r\n0\r\n\r\n",
+        501);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n",
+        501);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        501);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n",
+        400);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n0x5\r\nhello\r\n0\r\n\r\n",
+        400);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n 5\r\nhello\r\n0\r\n\r\n",
+        400);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\n\r\nfffffffffffffffff\r\n\r\n",
+        400);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n4000001\r\nhello\r\n0\r\n\r\n",
+        413);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\nGET /smuggled HTTP/1.1\r\n\r\n",
+        400);
+    assert_chunked_err(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nContent-Length: 5\r\n\r\n",
+        400);
+    {
+        char big_ext[400];
+        memset(big_ext, 'a', 300);
+        big_ext[300] = '\0';
+        char req[640];
+        snprintf(req, sizeof(req),
+                 "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+                 "Transfer-Encoding: chunked\r\n\r\n5;%s\r\nhello\r\n0\r\n\r\n",
+                 big_ext);
+        assert_chunked_err(req, 400);
+    }
+
+    /* Keep-alive negotiation, pipelining carry-over, and Connection header rules. */
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] >= 0 && sv[1] >= 0) {
+        static const char pipe_reqs[] =
+            "GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+            "GET /props HTTP/1.0\r\nHost: x\r\nConnection: keep-alive\r\n\r\n"
+            "GET /health HTTP/1.0\r\nHost: x\r\n\r\n"
+            "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+        TEST_ASSERT(send_all(sv[0], pipe_reqs, sizeof(pipe_reqs) - 1));
+        http_conn_state conn = {0};
+        TEST_ASSERT(read_http_request_conn(sv[1], &hr, &conn, 2) && conn.keep_alive &&
+                    !strcmp(hr.path, "/health"));
+        http_request_free(&hr);
+        TEST_ASSERT(read_http_request_conn(sv[1], &hr, &conn, 2) && conn.keep_alive &&
+                    !strcmp(hr.path, "/props"));
+        http_request_free(&hr);
+        TEST_ASSERT(read_http_request_conn(sv[1], &hr, &conn, 2) && !conn.keep_alive &&
+                    !strcmp(hr.path, "/health"));
+        http_request_free(&hr);
+        TEST_ASSERT(read_http_request_conn(sv[1], &hr, &conn, 2) && !conn.keep_alive &&
+                    !strcmp(hr.path, "/health"));
+        http_request_free(&hr);
+        buf_free(&conn.carry);
+        http_clear_fd_state(sv[1]);
+        close(sv[0]);
+        close(sv[1]);
+    }
+
+    /* Response Connection header and tainted-error/SSE clearing + CORS isolation. */
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] >= 0 && sv[1] >= 0) {
+        http_set_fd_keepalive(sv[0], true);
+        cors_set_fd_origin(sv[0], "http://localhost:3000");
+        TEST_ASSERT(http_response(sv[0], 200, "application/json", "{}"));
+        cors_clear_fd_origin(sv[0]);
+        TEST_ASSERT(http_fd_keepalive(sv[0]));
+        TEST_ASSERT(http_response(sv[0], 200, "application/json", "{}"));
+        TEST_ASSERT(http_error(sv[0], 400, "bad"));
+        TEST_ASSERT(!http_fd_keepalive(sv[0]));
+        http_set_fd_keepalive(sv[0], true);
+        TEST_ASSERT(sse_headers(sv[0]));
+        TEST_ASSERT(!http_fd_keepalive(sv[0]));
+        shutdown(sv[0], SHUT_WR);
+        char *out = read_socket_text(sv[1]);
+        TEST_ASSERT(strstr(out, "Connection: keep-alive\r\n\r\n{}") != NULL);
+        TEST_ASSERT(strstr(out, "HTTP/1.1 400 Bad Request") != NULL);
+        TEST_ASSERT(strstr(out, "Connection: close\r\n\r\n{\"error\"") != NULL);
+        TEST_ASSERT(strstr(out, "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n") != NULL);
+        free(out);
+        http_clear_fd_state(sv[0]);
+        close(sv[0]);
+        close(sv[1]);
+    }
+
+    /* End-to-end client_main() keep-alive loop + active-worker cap (s->clients >= 32). */
+    for (int busy = 0; busy < 2; busy++) {
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        if (sv[0] < 0 || sv[1] < 0) continue;
+        server s = {0};
+        pthread_mutex_init(&s.mu, NULL);
+        pthread_cond_init(&s.clients_cv, NULL);
+        s.clients = busy ? P36_HTTP_KEEPALIVE_CLIENT_LIMIT : 1;
+
+        bool old_cors = g_enable_cors;
+        int old_n = g_n_cors_origins;
+        cors_origin_entry saved[P36_MAX_CORS_ORIGINS];
+        if (old_n > 0) memcpy(saved, g_cors_origins, (size_t)old_n * sizeof(saved[0]));
+        g_enable_cors = true;
+        g_n_cors_origins = 0;
+        TEST_ASSERT(server_add_cors_origin("http://localhost:3000"));
+
+        static const char reqs[] =
+            "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: x\r\nOrigin: http://localhost:3000\r\n\r\n"
+            "GET /health HTTP/1.1\r\nHost: x\r\n\r\n";
+        TEST_ASSERT(send_all(sv[0], reqs, sizeof(reqs) - 1));
+        shutdown(sv[0], SHUT_WR);
+
+        client_arg *ca = xmalloc(sizeof(*ca));
+        ca->srv = &s;
+        ca->fd = sv[1];
+        client_main(ca);
+
+        char *out = read_socket_text(sv[0]);
+        if (busy) {
+            TEST_ASSERT(strstr(out, "Connection: close\r\n\r\n") != NULL);
+            TEST_ASSERT(strstr(out, "Connection: keep-alive") == NULL);
+            TEST_ASSERT(strstr(out, "{\"status\":\"ok\"}") == NULL);
+        } else {
+            const char *second = strstr(out, "{\"status\":\"ok\"}");
+            TEST_ASSERT(second != NULL);
+            TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin: http://localhost:3000\r\n") != NULL);
+            TEST_ASSERT(strstr(second - 128 < out ? out : second - 128,
+                               "Access-Control-Allow-Origin:") == NULL);
+        }
+        TEST_ASSERT(s.clients == (busy ? P36_HTTP_KEEPALIVE_CLIENT_LIMIT - 1 : 0));
+        free(out);
+        close(sv[0]);
+        pthread_cond_destroy(&s.clients_cv);
+        pthread_mutex_destroy(&s.mu);
+        g_enable_cors = old_cors;
+        g_n_cors_origins = old_n;
+        if (old_n > 0) memcpy(g_cors_origins, saved, (size_t)old_n * sizeof(saved[0]));
+    }
 }
 
 static void test_http_query_parsing(void) {

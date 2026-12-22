@@ -932,6 +932,7 @@ typedef struct {
     bool active;
     int fd;
     char origin[512];
+    bool keep_alive;
 } cors_fd_entry;
 
 static pthread_mutex_t g_cors_fd_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1080,8 +1081,8 @@ static void cors_set_fd_origin(int fd, const char *origin) {
     for (int i = 0; i < P36_CORS_FD_CAP; i++) {
         if (g_cors_fds[i].active && g_cors_fds[i].fd == fd) {
             if (!origin || !origin[0]) {
-                g_cors_fds[i].active = false;
                 g_cors_fds[i].origin[0] = '\0';
+                if (!g_cors_fds[i].keep_alive) g_cors_fds[i].active = false;
             } else {
                 snprintf(g_cors_fds[i].origin, sizeof(g_cors_fds[i].origin), "%s", origin);
             }
@@ -1093,6 +1094,7 @@ static void cors_set_fd_origin(int fd, const char *origin) {
     if (origin && origin[0] && empty >= 0) {
         g_cors_fds[empty].active = true;
         g_cors_fds[empty].fd = fd;
+        g_cors_fds[empty].keep_alive = false;
         snprintf(g_cors_fds[empty].origin, sizeof(g_cors_fds[empty].origin), "%s", origin);
     }
     pthread_mutex_unlock(&g_cors_fd_mu);
@@ -1100,6 +1102,58 @@ static void cors_set_fd_origin(int fd, const char *origin) {
 
 static void cors_clear_fd_origin(int fd) {
     cors_set_fd_origin(fd, NULL);
+}
+
+static void http_set_fd_keepalive(int fd, bool keep_alive) {
+    if (fd < 0) return;
+    pthread_mutex_lock(&g_cors_fd_mu);
+    int empty = -1;
+    for (int i = 0; i < P36_CORS_FD_CAP; i++) {
+        if (g_cors_fds[i].active && g_cors_fds[i].fd == fd) {
+            g_cors_fds[i].keep_alive = keep_alive;
+            if (!keep_alive && !g_cors_fds[i].origin[0]) {
+                g_cors_fds[i].active = false;
+            }
+            pthread_mutex_unlock(&g_cors_fd_mu);
+            return;
+        }
+        if (!g_cors_fds[i].active && empty < 0) empty = i;
+    }
+    if (keep_alive && empty >= 0) {
+        g_cors_fds[empty].active = true;
+        g_cors_fds[empty].fd = fd;
+        g_cors_fds[empty].origin[0] = '\0';
+        g_cors_fds[empty].keep_alive = true;
+    }
+    pthread_mutex_unlock(&g_cors_fd_mu);
+}
+
+static bool http_fd_keepalive(int fd) {
+    if (fd < 0) return false;
+    bool keep = false;
+    pthread_mutex_lock(&g_cors_fd_mu);
+    for (int i = 0; i < P36_CORS_FD_CAP; i++) {
+        if (g_cors_fds[i].active && g_cors_fds[i].fd == fd) {
+            keep = g_cors_fds[i].keep_alive;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_cors_fd_mu);
+    return keep;
+}
+
+static void http_clear_fd_state(int fd) {
+    if (fd < 0) return;
+    pthread_mutex_lock(&g_cors_fd_mu);
+    for (int i = 0; i < P36_CORS_FD_CAP; i++) {
+        if (g_cors_fds[i].active && g_cors_fds[i].fd == fd) {
+            g_cors_fds[i].active = false;
+            g_cors_fds[i].origin[0] = '\0';
+            g_cors_fds[i].keep_alive = false;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_cors_fd_mu);
 }
 
 static void cors_lookup_fd_origin(int fd, char *out, size_t outlen) {
@@ -1162,12 +1216,15 @@ static bool http_response_ex(int fd, int code, const char *type,
                              const char *body, const char *extra_headers) {
     const char *reason = code == 200 ? "OK" :
                          code == 400 ? "Bad Request" :
+                         code == 401 ? "Unauthorized" :
                          code == 404 ? "Not Found" :
                          code == 413 ? "Payload Too Large" :
                          code == 414 ? "URI Too Long" :
                          code == 500 ? "Internal Server Error" :
                          code == 501 ? "Not Implemented" :
                          code == 503 ? "Service Unavailable" : "Error";
+    bool keep_alive = http_fd_keepalive(fd) &&
+                      code != 400 && code != 413 && code != 414 && code != 501;
     buf h = {0};
     buf_printf(&h,
         "HTTP/1.1 %d %s\r\n"
@@ -1176,9 +1233,11 @@ static bool http_response_ex(int fd, int code, const char *type,
         code, reason, type, strlen(body));
     append_cors_headers(&h, fd);
     if (extra_headers && extra_headers[0]) buf_puts(&h, extra_headers);
-    buf_puts(&h, "Connection: close\r\n\r\n");
+    buf_puts(&h, keep_alive ? "Connection: keep-alive\r\n\r\n"
+                            : "Connection: close\r\n\r\n");
     bool ok = send_all(fd, h.ptr, h.len) && send_all(fd, body, strlen(body));
     buf_free(&h);
+    if (!keep_alive || !ok) http_set_fd_keepalive(fd, false);
     return ok;
 }
 

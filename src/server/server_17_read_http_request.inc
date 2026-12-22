@@ -47,81 +47,635 @@ static ssize_t recv_with_deadline(int fd, void *dst, size_t cap, long long deadl
     }
 }
 
-static bool read_http_request(int fd, http_request *r) {
-    buf b = {0};
-    ssize_t hend = -1;
-    const size_t max_header = 64 * 1024;
-    const size_t max_body = 64 * 1024 * 1024;
-    const long long header_deadline = wall_ms() + (long long)P36_SERVER_IO_TIMEOUT_SEC * 1000;
+#define P36_HTTP_KEEPALIVE_IDLE_SEC 5
+#define P36_HTTP_KEEPALIVE_MAX_REQS 100
+#define P36_HTTP_MAX_CLIENTS 64
+#define P36_HTTP_KEEPALIVE_CLIENT_LIMIT (P36_HTTP_MAX_CLIENTS / 2)
+#define P36_HTTP_MAX_HEADER (64u * 1024u)
+#define P36_HTTP_MAX_BODY (64u * 1024u * 1024u)
+#define P36_HTTP_MAX_CHUNK_LINE 256u
+#define P36_HTTP_MAX_TRAILER_BYTES 8192u
+#define P36_HTTP_MAX_TRAILER_LINES 64u
 
-    while (hend < 0 && b.len < max_header) {
+typedef struct {
+    buf carry;
+    int err_code;
+    const char *err_msg;
+    bool eof_clean;
+    bool timed_out;
+    bool keep_alive;
+} http_conn_state;
+
+static bool header_has_ws_before_colon(const char *line, size_t len, const char *name) {
+    size_t nlen = strlen(name);
+    if (len <= nlen || strncasecmp(line, name, nlen) != 0) return false;
+    size_t i = nlen;
+    if (line[i] != ' ' && line[i] != '\t') return false;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
+    return i < len && line[i] == ':';
+}
+
+static bool parse_http_request_line(const char *hdr, size_t hend, http_request *r,
+                                    int *http_minor_out, int *err_code,
+                                    const char **err_msg) {
+    size_t line_len = 0;
+    while (line_len < hend && hdr[line_len] != '\n') line_len++;
+    if (line_len >= 512) {
+        r->uri_too_long = true;
+        *err_code = 414;
+        *err_msg = "request URI too long";
+        return false;
+    }
+    if (memchr(hdr, '\0', line_len) != NULL) {
+        *err_code = 400;
+        *err_msg = "bad HTTP request";
+        return false;
+    }
+    char line[512];
+    memcpy(line, hdr, line_len);
+    line[line_len] = '\0';
+    if (line_len > 0 && line[line_len - 1] == '\r') line[--line_len] = '\0';
+
+    const char *p = line;
+    const char *m_start = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    size_t m_len = (size_t)(p - m_start);
+    if (m_len == 0 || m_len >= sizeof(r->method)) {
+        *err_code = 400;
+        *err_msg = "bad HTTP request";
+        return false;
+    }
+    memcpy(r->method, m_start, m_len);
+    r->method[m_len] = '\0';
+
+    while (*p == ' ' || *p == '\t') p++;
+    const char *u_start = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    size_t u_len = (size_t)(p - u_start);
+    if (u_len == 0 || u_len >= 512) {
+        if (u_len >= sizeof(r->path)) {
+            r->uri_too_long = true;
+            *err_code = 414;
+            *err_msg = "request URI too long";
+        } else {
+            *err_code = 400;
+            *err_msg = "bad HTTP request";
+        }
+        return false;
+    }
+
+    const char *q = memchr(u_start, '?', u_len);
+    size_t path_len = q ? (size_t)(q - u_start) : u_len;
+    size_t query_len = q ? (u_len - path_len - 1) : 0;
+    if (path_len >= sizeof(r->path) || query_len >= sizeof(r->query)) {
+        r->uri_too_long = true;
+        *err_code = 414;
+        *err_msg = "request URI too long";
+        return false;
+    }
+    memcpy(r->path, u_start, path_len);
+    r->path[path_len] = '\0';
+    if (q) {
+        memcpy(r->query, q + 1, query_len);
+        r->query[query_len] = '\0';
+    } else {
+        r->query[0] = '\0';
+    }
+
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '\0') {
+        *http_minor_out = 0;
+        return true;
+    }
+    const char *v_start = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    size_t v_len = (size_t)(p - v_start);
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '\0') {
+        *err_code = 400;
+        *err_msg = "bad HTTP request";
+        return false;
+    }
+    if (v_len == 8 && memcmp(v_start, "HTTP/1.1", 8) == 0) {
+        *http_minor_out = 1;
+    } else if (v_len == 8 && memcmp(v_start, "HTTP/1.0", 8) == 0) {
+        *http_minor_out = 0;
+    } else {
+        *err_code = 400;
+        *err_msg = "unsupported HTTP version";
+        return false;
+    }
+    return true;
+}
+
+static bool header_inspect_framing(const char *h, size_t n, int http_minor,
+                                   bool *is_chunked_out, bool *keep_alive_out,
+                                   int *err_code, const char **err_msg) {
+    bool has_te = false;
+    bool has_cl = false;
+    bool te_malformed = false;
+    bool te_unsupported = false;
+    size_t te_count = 0;
+    bool conn_close = false;
+    bool conn_keep_alive = false;
+
+    const char *p = h;
+    const char *end = h + n;
+    while (p < end && *p != '\n') p++;
+    if (p < end) p++;
+
+    while (p < end) {
+        const char *line = p;
+        while (p < end && *p != '\n') p++;
+        size_t len = (size_t)(p - line);
+        if (len && line[len - 1] == '\r') len--;
+        if (p < end) p++;
+        if (len == 0) break;
+
+        if (memchr(line, '\0', len) != NULL) {
+            *err_code = 400;
+            *err_msg = "bad HTTP header";
+            return false;
+        }
+        if (header_has_ws_before_colon(line, len, "Transfer-Encoding") ||
+            header_has_ws_before_colon(line, len, "Content-Length")) {
+            *err_code = 400;
+            *err_msg = "invalid whitespace before header colon";
+            return false;
+        }
+        if (len >= 15 && strncasecmp(line, "Content-Length:", 15) == 0) {
+            has_cl = true;
+        } else if (len >= 18 && strncasecmp(line, "Transfer-Encoding:", 18) == 0) {
+            has_te = true;
+            const char *v = line + 18;
+            const char *lend = line + len;
+            for (;;) {
+                const char *comma = memchr(v, ',', (size_t)(lend - v));
+                const char *seg_end = comma ? comma : lend;
+                const char *ts = v;
+                const char *te = seg_end;
+                while (ts < te && (*ts == ' ' || *ts == '\t')) ts++;
+                while (te > ts && (te[-1] == ' ' || te[-1] == '\t')) te--;
+                if (ts == te) {
+                    te_malformed = true;
+                } else {
+                    te_count++;
+                    size_t tlen = (size_t)(te - ts);
+                    if (tlen != 7 || strncasecmp(ts, "chunked", 7) != 0 || te_count > 1) {
+                        te_unsupported = true;
+                    }
+                }
+                if (!comma) break;
+                v = comma + 1;
+            }
+        } else if (len >= 11 && strncasecmp(line, "Connection:", 11) == 0) {
+            const char *v = line + 11;
+            const char *lend = line + len;
+            for (;;) {
+                const char *comma = memchr(v, ',', (size_t)(lend - v));
+                const char *seg_end = comma ? comma : lend;
+                const char *ts = v;
+                const char *te = seg_end;
+                while (ts < te && (*ts == ' ' || *ts == '\t')) ts++;
+                while (te > ts && (te[-1] == ' ' || te[-1] == '\t')) te--;
+                size_t tlen = (size_t)(te - ts);
+                if (tlen == 5 && strncasecmp(ts, "close", 5) == 0) conn_close = true;
+                else if (tlen == 10 && strncasecmp(ts, "keep-alive", 10) == 0) conn_keep_alive = true;
+                if (!comma) break;
+                v = comma + 1;
+            }
+        }
+    }
+
+    if (has_te && has_cl) {
+        *err_code = 400;
+        *err_msg = "conflicting Transfer-Encoding and Content-Length headers";
+        return false;
+    }
+    if (has_te) {
+        if (te_malformed) {
+            *err_code = 400;
+            *err_msg = "malformed Transfer-Encoding header";
+            return false;
+        }
+        if (te_unsupported || te_count != 1) {
+            *err_code = 501;
+            *err_msg = "unsupported Transfer-Encoding; only single chunked is supported";
+            return false;
+        }
+        *is_chunked_out = true;
+    } else {
+        if (header_is_chunked(h, n)) {
+            *err_code = 501;
+            *err_msg = "unsupported Transfer-Encoding";
+            return false;
+        }
+        *is_chunked_out = false;
+    }
+
+    *keep_alive_out = (http_minor >= 1) ? !conn_close : (conn_keep_alive && !conn_close);
+    return true;
+}
+
+static bool chunked_ensure_crlf_line(int fd, buf *b, size_t pos, size_t max_line_bytes,
+                                     long long deadline, size_t *line_end_out,
+                                     int *err_code, const char **err_msg) {
+    size_t scanned = pos;
+    for (;;) {
+        while (scanned < b->len) {
+            char c = b->ptr[scanned];
+            if (c == '\0') {
+                *err_code = 400;
+                *err_msg = "invalid NUL in chunked framing";
+                return false;
+            }
+            if (c == '\n') {
+                if (scanned == pos || b->ptr[scanned - 1] != '\r') {
+                    *err_code = 400;
+                    *err_msg = "chunked framing requires CRLF";
+                    return false;
+                }
+                size_t line_len = (scanned - 1) - pos;
+                if (line_len > max_line_bytes) {
+                    *err_code = 400;
+                    *err_msg = "chunked line too long";
+                    return false;
+                }
+                *line_end_out = scanned + 1;
+                return true;
+            }
+            size_t cur_len = scanned - pos;
+            if (cur_len > max_line_bytes) {
+                *err_code = 400;
+                *err_msg = "chunked line too long";
+                return false;
+            }
+            scanned++;
+        }
+        if (fd < 0) {
+            *err_code = 400;
+            *err_msg = "truncated chunked body";
+            return false;
+        }
         char tmp[4096];
-        ssize_t n = recv_with_deadline(fd, tmp, sizeof(tmp), header_deadline);
-        if (n <= 0) goto fail;
+        ssize_t n = recv_with_deadline(fd, tmp, sizeof(tmp), deadline);
+        if (n <= 0) {
+            *err_code = 400;
+            *err_msg = (n < 0) ? "chunked body read timeout" : "truncated chunked body";
+            return false;
+        }
+        buf_append(b, tmp, (size_t)n);
+    }
+}
+
+static bool chunked_parse_size_line(const char *line, size_t line_len,
+                                    uint64_t *size_out,
+                                    int *err_code, const char **err_msg) {
+    if (line_len == 0) {
+        *err_code = 400;
+        *err_msg = "empty chunk size";
+        return false;
+    }
+    uint64_t size = 0;
+    size_t k = 0;
+    while (k < line_len) {
+        unsigned char c = (unsigned char)line[k];
+        uint64_t d;
+        if (c >= '0' && c <= '9') d = (uint64_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uint64_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (uint64_t)(c - 'A' + 10);
+        else break;
+        if (size > (UINT64_MAX - d) / 16u) {
+            *err_code = 400;
+            *err_msg = "chunk size overflow";
+            return false;
+        }
+        size = size * 16u + d;
+        k++;
+    }
+    if (k == 0) {
+        *err_code = 400;
+        *err_msg = "invalid chunk size";
+        return false;
+    }
+    if (k < line_len) {
+        while (k < line_len && (line[k] == ' ' || line[k] == '\t')) k++;
+        if (k >= line_len || line[k] != ';') {
+            *err_code = 400;
+            *err_msg = "invalid chunk size syntax";
+            return false;
+        }
+        for (size_t j = k + 1; j < line_len; j++) {
+            unsigned char c = (unsigned char)line[j];
+            if ((c < 0x20 && c != '\t') || c == 0x7f) {
+                *err_code = 400;
+                *err_msg = "invalid chunk extension";
+                return false;
+            }
+        }
+    }
+    *size_out = size;
+    return true;
+}
+
+static bool read_http_chunked_body(int fd, buf *b, size_t pos, size_t max_body,
+                                   long long body_deadline,
+                                   char **body_out, size_t *body_len_out,
+                                   int *err_code, const char **err_msg) {
+    buf decoded = {0};
+    for (;;) {
+        if (pos > 65536u) {
+            size_t rem = b->len - pos;
+            if (rem > 0) memmove(b->ptr, b->ptr + pos, rem);
+            b->len = rem;
+            pos = 0;
+        }
+        size_t line_end = 0;
+        if (!chunked_ensure_crlf_line(fd, b, pos, P36_HTTP_MAX_CHUNK_LINE,
+                                      body_deadline, &line_end, err_code, err_msg)) {
+            goto fail;
+        }
+        size_t line_len = (line_end - 2) - pos;
+        uint64_t chunk_size = 0;
+        if (!chunked_parse_size_line(b->ptr + pos, line_len, &chunk_size,
+                                     err_code, err_msg)) {
+            goto fail;
+        }
+        pos = line_end;
+
+        if (chunk_size == 0) {
+            size_t trailer_bytes = 0;
+            size_t trailer_lines = 0;
+            for (;;) {
+                size_t tline_end = 0;
+                if (!chunked_ensure_crlf_line(fd, b, pos,
+                                              P36_HTTP_MAX_TRAILER_BYTES - trailer_bytes,
+                                              body_deadline, &tline_end,
+                                              err_code, err_msg)) {
+                    goto fail;
+                }
+                size_t tline_len = (tline_end - 2) - pos;
+                const char *tline = b->ptr + pos;
+                pos = tline_end;
+                if (tline_len == 0) break;
+                trailer_lines++;
+                trailer_bytes += tline_len + 2;
+                if (trailer_lines > P36_HTTP_MAX_TRAILER_LINES ||
+                    trailer_bytes > P36_HTTP_MAX_TRAILER_BYTES) {
+                    *err_code = 400;
+                    *err_msg = "chunked trailers too large";
+                    goto fail;
+                }
+                if (!memchr(tline, ':', tline_len) ||
+                    header_has_ws_before_colon(tline, tline_len, "Transfer-Encoding") ||
+                    header_has_ws_before_colon(tline, tline_len, "Content-Length") ||
+                    (tline_len >= 18 && strncasecmp(tline, "Transfer-Encoding:", 18) == 0) ||
+                    (tline_len >= 15 && strncasecmp(tline, "Content-Length:", 15) == 0)) {
+                    *err_code = 400;
+                    *err_msg = "invalid chunked trailer";
+                    goto fail;
+                }
+                for (size_t j = 0; j < tline_len; j++) {
+                    unsigned char c = (unsigned char)tline[j];
+                    if ((c < 0x20 && c != '\t') || c == 0x7f) {
+                        *err_code = 400;
+                        *err_msg = "invalid chunked trailer";
+                        goto fail;
+                    }
+                }
+            }
+            if (pos < b->len) {
+                *err_code = 400;
+                *err_msg = "trailing bytes after chunked body";
+                goto fail;
+            }
+            break;
+        }
+
+        if (chunk_size > (uint64_t)(max_body - decoded.len)) {
+            *err_code = 413;
+            *err_msg = "chunked request body too large";
+            goto fail;
+        }
+        size_t need = (size_t)chunk_size;
+        if (pos < b->len) {
+            size_t avail = b->len - pos;
+            size_t take = avail < need ? avail : need;
+            buf_append(&decoded, b->ptr + pos, take);
+            pos += take;
+            need -= take;
+        }
+        if (pos == b->len) {
+            b->len = 0;
+            pos = 0;
+        }
+        while (need > 0) {
+            if (fd < 0) {
+                *err_code = 400;
+                *err_msg = "truncated chunked body";
+                goto fail;
+            }
+            char tmp[8192];
+            ssize_t n = recv_with_deadline(fd, tmp, sizeof(tmp), body_deadline);
+            if (n <= 0) {
+                *err_code = 400;
+                *err_msg = (n < 0) ? "chunked body read timeout" : "truncated chunked body";
+                goto fail;
+            }
+            size_t got = (size_t)n;
+            size_t take = got < need ? got : need;
+            buf_append(&decoded, tmp, take);
+            need -= take;
+            if (got > take) buf_append(b, tmp + take, got - take);
+        }
+        while (b->len - pos < 2) {
+            if (fd < 0) {
+                *err_code = 400;
+                *err_msg = "missing CRLF after chunk data";
+                goto fail;
+            }
+            char tmp[256];
+            ssize_t n = recv_with_deadline(fd, tmp, sizeof(tmp), body_deadline);
+            if (n <= 0) {
+                *err_code = 400;
+                *err_msg = (n < 0) ? "chunked body read timeout" : "missing CRLF after chunk data";
+                goto fail;
+            }
+            buf_append(b, tmp, (size_t)n);
+        }
+        if (b->ptr[pos] != '\r' || b->ptr[pos + 1] != '\n') {
+            *err_code = 400;
+            *err_msg = "missing CRLF after chunk data";
+            goto fail;
+        }
+        pos += 2;
+        if (pos == b->len) {
+            b->len = 0;
+            pos = 0;
+        }
+    }
+
+    *body_len_out = decoded.len;
+    *body_out = buf_take(&decoded);
+    return true;
+
+fail:
+    buf_free(&decoded);
+    return false;
+}
+
+static bool read_http_request_conn(int fd, http_request *r, http_conn_state *conn,
+                                   int idle_timeout_sec) {
+    memset(r, 0, sizeof(*r));
+    if (conn) {
+        conn->err_code = 0;
+        conn->err_msg = NULL;
+        conn->eof_clean = false;
+        conn->timed_out = false;
+        conn->keep_alive = false;
+    }
+
+    buf b = {0};
+    if (conn && conn->carry.len > 0) {
+        b = conn->carry;
+        memset(&conn->carry, 0, sizeof(conn->carry));
+    }
+
+    ssize_t hend = b.len > 0 ? header_end(b.ptr, b.len) : -1;
+    const size_t max_header = P36_HTTP_MAX_HEADER;
+    const size_t max_body = P36_HTTP_MAX_BODY;
+    int err_code = 400;
+    const char *err_msg = "bad HTTP request";
+
+    if (hend < 0 && b.len == 0) {
+        const long long first_deadline = wall_ms() + (long long)idle_timeout_sec * 1000;
+        char tmp[4096];
+        ssize_t n = recv_with_deadline(fd, tmp, sizeof(tmp), first_deadline);
+        if (n <= 0) {
+            if (conn) {
+                conn->eof_clean = true;
+                conn->timed_out = (n < 0);
+                conn->err_code = 400;
+                conn->err_msg = (n < 0) ? "request read timeout" : "empty HTTP request";
+            }
+            goto fail;
+        }
         buf_append(&b, tmp, (size_t)n);
         hend = header_end(b.ptr, b.len);
     }
-    if (hend < 0) goto fail;
+
+    const long long header_deadline = wall_ms() + (long long)P36_SERVER_IO_TIMEOUT_SEC * 1000;
+    while (hend < 0 && b.len < max_header) {
+        char tmp[4096];
+        ssize_t n = recv_with_deadline(fd, tmp, sizeof(tmp), header_deadline);
+        if (n <= 0) {
+            if (conn) conn->timed_out = (n < 0);
+            err_code = 400;
+            err_msg = (n < 0) ? "request read timeout" : "incomplete HTTP headers";
+            goto fail;
+        }
+        buf_append(&b, tmp, (size_t)n);
+        hend = header_end(b.ptr, b.len);
+    }
+    if (hend < 0) {
+        err_code = 400;
+        err_msg = "HTTP headers too large";
+        goto fail;
+    }
+
     {
         char origin[512];
         header_origin(b.ptr, (size_t)hend, origin, sizeof(origin));
         cors_set_fd_origin(fd, origin);
     }
 
-    /* Validate the request line length so oversized URIs return 414 instead of
-     * being silently truncated to 255 bytes. */
-    size_t line_len = 0;
-    while (line_len < (size_t)hend && b.ptr[line_len] != '\n') line_len++;
-    if (line_len >= 512) {
-        r->uri_too_long = true;
+    int http_minor = 1;
+    if (!parse_http_request_line(b.ptr, (size_t)hend, r, &http_minor, &err_code, &err_msg)) {
         goto fail;
     }
-    char line[512];
-    memcpy(line, b.ptr, line_len);
-    line[line_len] = '\0';
-    char raw_path[512];
-    if (sscanf(line, "%7s %511s", r->method, raw_path) != 2) goto fail;
-    char *q = strchr(raw_path, '?');
-    if (q) {
-        snprintf(r->query, sizeof(r->query), "%s", q + 1);
-        *q = '\0';
-    }
-    if (strlen(raw_path) >= sizeof(r->path)) {
-        r->uri_too_long = true;
-        goto fail;
-    }
-    snprintf(r->path, sizeof(r->path), "%s", raw_path);
 
-    if (header_is_chunked(b.ptr, (size_t)hend)) {
-        r->chunked = true;
+    bool is_chunked = false;
+    bool keep_alive = false;
+    if (!header_inspect_framing(b.ptr, (size_t)hend, http_minor, &is_chunked,
+                                &keep_alive, &err_code, &err_msg)) {
+        if (err_code == 501) r->chunked = true;
         goto fail;
     }
+    r->chunked = is_chunked;
+    if (conn) conn->keep_alive = keep_alive;
+
     header_api_key(b.ptr, (size_t)hend, r->api_key, sizeof(r->api_key));
+
+    const long long body_deadline = wall_ms() + 60000;
+    if (is_chunked) {
+        if (b.len == (size_t)hend && header_expects_continue(b.ptr, (size_t)hend)) {
+            static const char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
+            if (!send_all(fd, cont, sizeof(cont) - 1)) goto fail;
+        }
+        if (!read_http_chunked_body(fd, &b, (size_t)hend, max_body, body_deadline,
+                                    &r->body, &r->body_len, &err_code, &err_msg)) {
+            goto fail;
+        }
+        buf_free(&b);
+        return true;
+    }
+
     long clen = content_length(b.ptr, (size_t)hend);
-    if (clen < 0 || (size_t)clen > max_body) goto fail;
+    if (clen < 0) {
+        err_code = 400;
+        err_msg = "invalid Content-Length";
+        goto fail;
+    }
+    if ((size_t)clen > max_body) {
+        err_code = 413;
+        err_msg = "request body too large";
+        goto fail;
+    }
     if (clen > 0 && b.len < (size_t)hend + (size_t)clen &&
         header_expects_continue(b.ptr, (size_t)hend)) {
         static const char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
         if (!send_all(fd, cont, sizeof(cont) - 1)) goto fail;
     }
-    const long long body_deadline = wall_ms() + 60000;
     while (b.len < (size_t)hend + (size_t)clen) {
         char tmp[8192];
         ssize_t n = recv_with_deadline(fd, tmp, sizeof(tmp), body_deadline);
-        if (n <= 0) goto fail;
+        if (n <= 0) {
+            if (conn) conn->timed_out = (n < 0);
+            err_code = 400;
+            err_msg = (n < 0) ? "request body read timeout" : "incomplete request body";
+            goto fail;
+        }
         buf_append(&b, tmp, (size_t)n);
     }
 
+    size_t consumed = (size_t)hend + (size_t)clen;
     r->body_len = (size_t)clen;
     r->body = xmalloc(r->body_len + 1);
-    memcpy(r->body, b.ptr + hend, r->body_len);
+    if (r->body_len > 0) memcpy(r->body, b.ptr + hend, r->body_len);
     r->body[r->body_len] = '\0';
+    if (conn && b.len > consumed) {
+        buf_append(&conn->carry, b.ptr + consumed, b.len - consumed);
+    }
     buf_free(&b);
     return true;
+
 fail:
+    if (conn) {
+        conn->err_code = err_code;
+        conn->err_msg = err_msg;
+    }
     buf_free(&b);
     return false;
 }
+
+#ifdef P36_SERVER_TEST
+static bool read_http_request(int fd, http_request *r) {
+    http_conn_state conn = {0};
+    bool ok = read_http_request_conn(fd, r, &conn, P36_SERVER_IO_TIMEOUT_SEC);
+    buf_free(&conn.carry);
+    return ok;
+}
+#endif
 
 /* Exact query parameter match. Values are not URL-decoded; the telemetry
  * routes only need the literal llama.cpp forms. */
@@ -1146,222 +1700,261 @@ static void *client_main(void *arg) {
     server *s = ca->srv;
     int fd = ca->fd;
     free(ca);
-    bool model_locked = false;
 
-    http_request hr = {0};
-    if (!read_http_request(fd, &hr)) {
-        if (hr.chunked) http_error(fd, 501, "chunked request bodies are not supported; send Content-Length");
-        else if (hr.uri_too_long) http_error(fd, 414, "request URI too long");
-        else http_error(fd, 400, "bad HTTP request");
-        goto done;
-    }
-
-    if (!strcmp(hr.method, "OPTIONS")) {
-        http_response(fd, 200, "text/plain", "");
-        http_request_free(&hr);
-        goto done;
-    }
-    /* llama.cpp-style readiness probe.  The socket is only bound after the
-     * model is loaded, so reaching here means ready.  Answered before the
-     * catalog swap lock so a probe never waits behind a model swap. */
-    if (!strcmp(hr.method, "GET") &&
-        (!strcmp(hr.path, "/health") || !strcmp(hr.path, "/v1/health"))) {
-        if (server_gpu_device_lost()) {
-            http_response(fd, 503, "application/json",
-                          "{\"status\":\"error\",\"error\":\"vulkan device lost\"}\n");
-        } else {
-            http_response(fd, 200, "application/json", "{\"status\":\"ok\"}\n");
+    http_conn_state conn = {0};
+    for (int req_count = 0; req_count < P36_HTTP_KEEPALIVE_MAX_REQS; req_count++) {
+        bool model_locked = false;
+        http_request hr = {0};
+        const int idle_sec = (req_count == 0) ? P36_SERVER_IO_TIMEOUT_SEC
+                                              : P36_HTTP_KEEPALIVE_IDLE_SEC;
+        if (req_count == 1) {
+            struct timeval tv;
+            tv.tv_sec = P36_HTTP_KEEPALIVE_IDLE_SEC;
+            tv.tv_usec = 0;
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         }
-        http_request_free(&hr);
-        goto done;
-    }
-    /* Everything but OPTIONS and /health needs the key when one is set. */
-    if (!api_key_ok(hr.api_key)) {
-        http_error_typed(fd, 401, "authentication_error", "Invalid API Key");
-        http_request_free(&hr);
-        goto done;
-    }
 
-    /* Runtime MemAvailable OOM guard: refuse new inference POSTs before model
-     * swap or prefill when host free memory is below the configured floor. */
-    {
-        char mem_err[160];
-        const uint64_t guard_bytes = p36_mem_guard_resolve_bytes(g_mem_guard_cli_mib);
-        if (p36_mem_is_inference_route(hr.method, hr.path) && guard_bytes > 0) {
-            p36_mem_info mi;
-            if (p36_mem_read_proc(&mi) &&
-                !p36_mem_guard_check_request(hr.method, hr.path, &mi, guard_bytes,
-                                              mem_err, sizeof(mem_err))) {
-                server_log(P36_LOG_WARNING, "p36-server: rejecting %s %s: %s",
-                           hr.method, hr.path, mem_err);
-                http_error(fd, 503, mem_err);
-                http_request_free(&hr);
-                goto done;
+        if (!read_http_request_conn(fd, &hr, &conn, idle_sec)) {
+            if (!(conn.eof_clean && (req_count > 0 || !conn.timed_out))) {
+                http_set_fd_keepalive(fd, false);
+                int code = conn.err_code ? conn.err_code : 400;
+                const char *msg = conn.err_msg ? conn.err_msg : "bad HTTP request";
+                http_error(fd, code, msg);
+            }
+            http_request_free(&hr);
+            cors_clear_fd_origin(fd);
+            break;
+        }
+
+        pthread_mutex_lock(&s->mu);
+        bool over_limit = s->stopping || g_stop_requested ||
+                          s->clients >= P36_HTTP_KEEPALIVE_CLIENT_LIMIT;
+        pthread_mutex_unlock(&s->mu);
+        bool keep_alive = conn.keep_alive && !over_limit &&
+                          (req_count + 1) < P36_HTTP_KEEPALIVE_MAX_REQS;
+        http_set_fd_keepalive(fd, keep_alive);
+
+        if (!strcmp(hr.method, "OPTIONS")) {
+            http_response(fd, 200, "text/plain", "");
+            http_request_free(&hr);
+            goto next_req;
+        }
+        /* llama.cpp-style readiness probe.  The socket is only bound after the
+         * model is loaded, so reaching here means ready.  Answered before the
+         * catalog swap lock so a probe never waits behind a model swap. */
+        if (!strcmp(hr.method, "GET") &&
+            (!strcmp(hr.path, "/health") || !strcmp(hr.path, "/v1/health"))) {
+            if (server_gpu_device_lost()) {
+                http_response(fd, 503, "application/json",
+                              "{\"status\":\"error\",\"error\":\"vulkan device lost\"}\n");
+            } else {
+                http_response(fd, 200, "application/json", "{\"status\":\"ok\"}\n");
+            }
+            http_request_free(&hr);
+            goto next_req;
+        }
+        /* Everything but OPTIONS and /health needs the key when one is set. */
+        if (!api_key_ok(hr.api_key)) {
+            http_error_typed(fd, 401, "authentication_error", "Invalid API Key");
+            http_request_free(&hr);
+            goto next_req;
+        }
+
+        /* Runtime MemAvailable OOM guard: refuse new inference POSTs before model
+         * swap or prefill when host free memory is below the configured floor. */
+        {
+            char mem_err[160];
+            const uint64_t guard_bytes = p36_mem_guard_resolve_bytes(g_mem_guard_cli_mib);
+            if (p36_mem_is_inference_route(hr.method, hr.path) && guard_bytes > 0) {
+                p36_mem_info mi;
+                if (p36_mem_read_proc(&mi) &&
+                    !p36_mem_guard_check_request(hr.method, hr.path, &mi, guard_bytes,
+                                                  mem_err, sizeof(mem_err))) {
+                    server_log(P36_LOG_WARNING, "p36-server: rejecting %s %s: %s",
+                               hr.method, hr.path, mem_err);
+                    http_error(fd, 503, mem_err);
+                    http_request_free(&hr);
+                    goto next_req;
+                }
             }
         }
-    }
 
-    /* With a catalog, hold the resident model (read side) from here until the
-     * job completes; a request naming another catalog model swaps it in first. */
-    if (s->model_count > 0) {
-        int want = -1;
-        if (!strcmp(hr.method, "POST")) {
-            char *name = request_peek_model(hr.body);
-            want = server_model_find(s, name);
-            free(name);
-        }
-        for (int tries = 0;; tries++) {
-            pthread_rwlock_rdlock(&s->swap_lock);
-            if (!s->engine) {
+        /* With a catalog, hold the resident model (read side) from here until the
+         * job completes; a request naming another catalog model swaps it in first. */
+        if (s->model_count > 0) {
+            int want = -1;
+            if (!strcmp(hr.method, "POST")) {
+                char *name = request_peek_model(hr.body);
+                want = server_model_find(s, name);
+                free(name);
+            }
+            for (int tries = 0;; tries++) {
+                pthread_rwlock_rdlock(&s->swap_lock);
+                if (!s->engine) {
+                    pthread_rwlock_unlock(&s->swap_lock);
+                    http_error(fd, 503, "no model currently loaded");
+                    http_request_free(&hr);
+                    goto next_req;
+                }
+                if (want < 0 || want == s->model_current) break;
                 pthread_rwlock_unlock(&s->swap_lock);
-                http_error(fd, 503, "no model currently loaded");
-                http_request_free(&hr);
-                goto done;
+                if (tries >= 3) {
+                    http_error(fd, 503, "model swap contention; retry request");
+                    http_request_free(&hr);
+                    goto next_req;
+                }
+                pthread_rwlock_wrlock(&s->swap_lock);
+                bool swapped = server_model_swap(s, want);
+                pthread_rwlock_unlock(&s->swap_lock);
+                if (!swapped) {
+                    http_error(fd, 503, "requested model failed to load");
+                    http_request_free(&hr);
+                    goto next_req;
+                }
             }
-            if (want < 0 || want == s->model_current) break;
-            pthread_rwlock_unlock(&s->swap_lock);
-            if (tries >= 3) {
-                http_error(fd, 503, "model swap contention; retry request");
-                http_request_free(&hr);
-                goto done;
-            }
-            pthread_rwlock_wrlock(&s->swap_lock);
-            bool swapped = server_model_swap(s, want);
-            pthread_rwlock_unlock(&s->swap_lock);
-            if (!swapped) {
-                http_error(fd, 503, "requested model failed to load");
-                http_request_free(&hr);
-                goto done;
-            }
+            model_locked = true;
         }
-        model_locked = true;
-    }
 
-    if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/v1/models")) {
-        send_models(s, fd);
-        http_request_free(&hr);
-        goto done;
-    }
-    if (!strcmp(hr.method, "GET") &&
-        (!strcmp(hr.path, "/props") || !strcmp(hr.path, "/v1/props"))) {
-        send_props(s, fd);
-        http_request_free(&hr);
-        goto done;
-    }
-    if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/metrics")) {
-        send_metrics(s, fd);
-        http_request_free(&hr);
-        goto done;
-    }
-    if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/slots")) {
-        send_slots(s, fd, http_query_equals(&hr, "fail_on_no_slot", "1"));
-        http_request_free(&hr);
-        goto done;
-    }
-    if (!strcmp(hr.method, "GET") && !strncmp(hr.path, "/v1/models/", 11) &&
-        s->model_count > 0) {
-        int idx = server_model_find(s, hr.path + 11);
-        if (idx < 0) {
-            http_error(fd, 404, "unknown model");
+        if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/v1/models")) {
+            send_models(s, fd);
+            http_request_free(&hr);
+            goto next_req;
+        }
+        if (!strcmp(hr.method, "GET") &&
+            (!strcmp(hr.path, "/props") || !strcmp(hr.path, "/v1/props"))) {
+            send_props(s, fd);
+            http_request_free(&hr);
+            goto next_req;
+        }
+        if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/metrics")) {
+            send_metrics(s, fd);
+            http_request_free(&hr);
+            goto next_req;
+        }
+        if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/slots")) {
+            send_slots(s, fd, http_query_equals(&hr, "fail_on_no_slot", "1"));
+            http_request_free(&hr);
+            goto next_req;
+        }
+        if (!strcmp(hr.method, "GET") && !strncmp(hr.path, "/v1/models/", 11) &&
+            s->model_count > 0) {
+            int idx = server_model_find(s, hr.path + 11);
+            if (idx < 0) {
+                http_error(fd, 404, "unknown model");
+            } else {
+                buf b = {0};
+                append_model_json_profile(&b, p36_session_ctx(s->session), s->default_tokens,
+                                          s->models[idx].id, s->models[idx].id,
+                                          idx == s->model_current
+                                              ? p36_engine_has_vision(s->engine)
+                                              : s->models[idx].vision != NULL);
+                buf_putc(&b, '\n');
+                http_response(fd, 200, "application/json", b.ptr);
+                buf_free(&b);
+            }
+            http_request_free(&hr);
+            goto next_req;
+        }
+        char model_path[320];
+        snprintf(model_path, sizeof(model_path), "/v1/models/%s",
+                 server_model_id(s->engine));
+        if (!strcmp(hr.method, "GET") && !strcmp(hr.path, model_path)) {
+            send_model(s, fd);
+            http_request_free(&hr);
+            goto next_req;
+        }
+        if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/tokenize")) {
+            handle_tokenize(s, fd, &hr);
+            http_request_free(&hr);
+            goto next_req;
+        }
+        if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/detokenize")) {
+            handle_detokenize(s, fd, &hr);
+            http_request_free(&hr);
+            goto next_req;
+        }
+        if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/apply-template")) {
+            handle_apply_template(s, fd, &hr);
+            http_request_free(&hr);
+            goto next_req;
+        }
+
+        request req;
+        char err[160];
+        bool ok = false;
+        const int ctx_size = p36_session_ctx(s->session);
+        if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/messages")) {
+            ok = parse_anthropic_request(s->engine, s, hr.body, s->default_tokens,
+                                         ctx_size, &req, err, sizeof(err));
+        } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/responses")) {
+            ok = parse_responses_request(s->engine, s, hr.body, s->default_tokens,
+                                         ctx_size, &req, err, sizeof(err));
+        } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/chat/completions")) {
+            ok = parse_chat_request(s->engine, s, hr.body, s->default_tokens,
+                                    ctx_size, &req, err, sizeof(err));
+        } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/completions")) {
+            ok = parse_completion_request(s->engine, s, hr.body, s->default_tokens,
+                                          ctx_size, &req, err, sizeof(err));
         } else {
-            buf b = {0};
-            append_model_json_profile(&b, p36_session_ctx(s->session), s->default_tokens,
-                                      s->models[idx].id, s->models[idx].id,
-                                      idx == s->model_current
-                                          ? p36_engine_has_vision(s->engine)
-                                          : s->models[idx].vision != NULL);
-            buf_putc(&b, '\n');
-            http_response(fd, 200, "application/json", b.ptr);
-            buf_free(&b);
+            http_error(fd, 404, "unknown endpoint");
+            http_request_free(&hr);
+            goto next_req;
         }
+        if (ok) req.raw_body = xstrndup(hr.body, hr.body_len);
         http_request_free(&hr);
-        goto done;
-    }
-    char model_path[320];
-    snprintf(model_path, sizeof(model_path), "/v1/models/%s",
-             server_model_id(s->engine));
-    if (!strcmp(hr.method, "GET") && !strcmp(hr.path, model_path)) {
-        send_model(s, fd);
-        http_request_free(&hr);
-        goto done;
-    }
-    if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/tokenize")) {
-        handle_tokenize(s, fd, &hr);
-        http_request_free(&hr);
-        goto done;
-    }
-    if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/detokenize")) {
-        handle_detokenize(s, fd, &hr);
-        http_request_free(&hr);
-        goto done;
-    }
-    if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/apply-template")) {
-        handle_apply_template(s, fd, &hr);
-        http_request_free(&hr);
-        goto done;
-    }
+        if (!ok) {
+            http_error(fd, 400, err);
+            goto next_req;
+        }
+        request_apply_model_sampling_defaults(s->engine, &req);
+        if (request_exceeds_context(&req, ctx_size)) {
+            http_error_context_length_exceeded(fd, &req, req.prompt.len, ctx_size);
+            request_free(&req);
+            goto next_req;
+        }
 
-    request req;
-    char err[160];
-    bool ok = false;
-    const int ctx_size = p36_session_ctx(s->session);
-    if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/messages")) {
-        ok = parse_anthropic_request(s->engine, s, hr.body, s->default_tokens,
-                                     ctx_size, &req, err, sizeof(err));
-    } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/responses")) {
-        ok = parse_responses_request(s->engine, s, hr.body, s->default_tokens,
-                                     ctx_size, &req, err, sizeof(err));
-    } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/chat/completions")) {
-        ok = parse_chat_request(s->engine, s, hr.body, s->default_tokens,
-                                ctx_size, &req, err, sizeof(err));
-    } else if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/v1/completions")) {
-        ok = parse_completion_request(s->engine, s, hr.body, s->default_tokens,
-                                      ctx_size, &req, err, sizeof(err));
-    } else {
-        http_error(fd, 404, "unknown endpoint");
-        http_request_free(&hr);
-        goto done;
-    }
-    if (ok) req.raw_body = xstrndup(hr.body, hr.body_len);
-    http_request_free(&hr);
-    if (!ok) {
-        http_error(fd, 400, err);
-        goto done;
-    }
-    request_apply_model_sampling_defaults(s->engine, &req);
-    if (request_exceeds_context(&req, ctx_size)) {
-        http_error_context_length_exceeded(fd, &req, req.prompt.len, ctx_size);
-        request_free(&req);
-        goto done;
-    }
+        if (req.stream) {
+            keep_alive = false;
+            http_set_fd_keepalive(fd, false);
+        }
+        set_client_socket_nonblocking(fd);
+        job j;
+        memset(&j, 0, sizeof(j));
+        j.fd = fd;
+        j.req = req;
+        pthread_mutex_init(&j.mu, NULL);
+        pthread_cond_init(&j.cv, NULL);
 
-    set_client_socket_nonblocking(fd);
-    job j;
-    memset(&j, 0, sizeof(j));
-    j.fd = fd;
-    j.req = req;
-    pthread_mutex_init(&j.mu, NULL);
-    pthread_cond_init(&j.cv, NULL);
-
-    pthread_mutex_lock(&j.mu);
-    if (!enqueue(s, &j)) {
+        pthread_mutex_lock(&j.mu);
+        if (!enqueue(s, &j)) {
+            pthread_mutex_unlock(&j.mu);
+            http_error(fd, 503, "server shutting down");
+            pthread_cond_destroy(&j.cv);
+            pthread_mutex_destroy(&j.mu);
+            request_free(&j.req);
+            goto next_req;
+        }
+        while (!j.done) pthread_cond_wait(&j.cv, &j.mu);
         pthread_mutex_unlock(&j.mu);
-        http_error(fd, 503, "server shutting down");
+
         pthread_cond_destroy(&j.cv);
         pthread_mutex_destroy(&j.mu);
         request_free(&j.req);
-        goto done;
-    }
-    while (!j.done) pthread_cond_wait(&j.cv, &j.mu);
-    pthread_mutex_unlock(&j.mu);
 
-    pthread_cond_destroy(&j.cv);
-    pthread_mutex_destroy(&j.mu);
-    request_free(&j.req);
-done:
-    if (model_locked) pthread_rwlock_unlock(&s->swap_lock);
-    server_check_device_loss_exit();
-    cors_clear_fd_origin(fd);
+next_req:
+        if (model_locked) pthread_rwlock_unlock(&s->swap_lock);
+        server_check_device_loss_exit();
+        cors_clear_fd_origin(fd);
+
+        pthread_mutex_lock(&s->mu);
+        bool stop_now = s->stopping || g_stop_requested ||
+                          s->clients >= P36_HTTP_KEEPALIVE_CLIENT_LIMIT;
+        pthread_mutex_unlock(&s->mu);
+        if (!keep_alive || !http_fd_keepalive(fd) || stop_now) break;
+    }
+
+    buf_free(&conn.carry);
+    http_clear_fd_state(fd);
     close(fd);
     client_done(s);
     return NULL;

@@ -41,6 +41,7 @@ static bool http_error_context_length_exceeded(int fd, const request *r,
  * may produce <think> and QWEN_TOOL tool blocks; clients should receive those as
  * protocol-native reasoning/tool deltas, never as visible assistant text. */
 static bool sse_headers(int fd) {
+    http_set_fd_keepalive(fd, false);
     buf h = {0};
     buf_puts(&h,
         "HTTP/1.1 200 OK\r\n"
