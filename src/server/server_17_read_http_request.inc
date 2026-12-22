@@ -1,3 +1,7 @@
+#include "p36_memguard.h"
+
+static int g_mem_guard_cli_mib = -1;
+
 static ssize_t recv_with_deadline(int fd, void *dst, size_t cap, long long deadline) {
     for (;;) {
         if (g_stop_requested) return -1;
@@ -793,6 +797,25 @@ static void *client_main(void *arg) {
         goto done;
     }
 
+    /* Runtime MemAvailable OOM guard: refuse new inference POSTs before model
+     * swap or prefill when host free memory is below the configured floor. */
+    {
+        char mem_err[160];
+        const uint64_t guard_bytes = p36_mem_guard_resolve_bytes(g_mem_guard_cli_mib);
+        if (p36_mem_is_inference_route(hr.method, hr.path) && guard_bytes > 0) {
+            p36_mem_info mi;
+            if (p36_mem_read_proc(&mi) &&
+                !p36_mem_guard_check_request(hr.method, hr.path, &mi, guard_bytes,
+                                              mem_err, sizeof(mem_err))) {
+                server_log(P36_LOG_WARNING, "p36-server: rejecting %s %s: %s",
+                           hr.method, hr.path, mem_err);
+                http_error(fd, 503, mem_err);
+                http_request_free(&hr);
+                goto done;
+            }
+        }
+    }
+
     /* With a catalog, hold the resident model (read side) from here until the
      * job completes; a request naming another catalog model swaps it in first. */
     if (s->model_count > 0) {
@@ -1027,6 +1050,8 @@ typedef struct {
     int mixed_prefill_quantum;
     bool enable_metrics;
     bool enable_slots;
+    bool plan_only;
+    int mem_guard_mib;
     const char *qpool_mtp_load;   /* --qpool-mtp-load TABLE|default|fixed (NULL = fixed) */
 } server_config;
 
@@ -1351,6 +1376,12 @@ static void usage(FILE *fp) {
         "  Larger --ctx values allocate more KV memory at startup; the startup log prints the estimate.\n"
         "  Disk KV caching is best for agents that resend long prompts with stable prefixes.\n"
         "\n"
+        "  --plan\n"
+        "      Print a memory and config dry-run plan (weights, KV, scratch, host MemAvailable,\n"
+        "      verdict, max safe --ctx) and exit 0 without loading the model onto GPU.\n"
+        "  --mem-guard-mib N\n"
+        "      Refuse inference POST requests with HTTP 503 when MemAvailable < N MiB (0 disables).\n"
+        "      Overrides P36_MEM_GUARD_MIB. Default: 256\n"
         "  -h, --help\n"
         "      Show this help.\n");
 }
