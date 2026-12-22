@@ -286,16 +286,18 @@ static bool reply_piece_mismatch(const struct reply_language *lang, struct reply
                                                     piece + start, len - start);
 }
 
-static bool parse_chat_request(p36_engine *e, server *s, const char *body, int def_tokens,
-                               int ctx_size, request *r, char *err, size_t errlen) {
+static bool parse_chat_request_ex(p36_engine *e, server *s, const char *body, int def_tokens,
+                                  int ctx_size, bool add_generation_prompt_default,
+                                  bool render_only, request *r, char *err, size_t errlen) {
     request_init(r, REQ_CHAT, def_tokens);
     request_set_model_profile(r, e);
     request_apply_default_penalties(r, s);
-    const char *p = body;
+    const char *p = body ? body : "";
     bool got_messages = false;
     bool tool_choice_none = false;
     bool got_thinking = false;
     bool thinking_enabled = true;
+    bool add_generation_prompt = add_generation_prompt_default;
     p36_think_mode reasoning_effort = P36_THINK_HIGH;
     apply_server_template_defaults(r, &thinking_enabled, &got_thinking, &reasoning_effort);
     chat_msgs msgs = {0};
@@ -509,6 +511,11 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
                 free(key);
                 goto bad;
             }
+        } else if (render_only && !strcmp(key, "add_generation_prompt")) {
+            if (!json_bool(&p, &add_generation_prompt)) {
+                free(key);
+                goto bad;
+            }
         } else if (!json_skip_value(&p)) {
             free(key);
             goto bad;
@@ -519,6 +526,11 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
         json_ws(&p);
     }
     if (*p != '}') goto bad;
+    if (render_only) {
+        p++;
+        json_ws(&p);
+        if (*p != '\0') goto bad;
+    }
     if (!got_messages) {
         snprintf(err, errlen, "missing messages");
         chat_msgs_free(&msgs);
@@ -526,7 +538,7 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
         request_free(r);
         return false;
     }
-    if (!request_validate_ignore_eos(r, err, errlen)) {
+    if (!render_only && !request_validate_ignore_eos(r, err, errlen)) {
         chat_msgs_free(&msgs);
         free(tool_schemas);
         request_free(r);
@@ -545,20 +557,22 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
     const char *active_tool_schemas = r->has_tools ? tool_schemas : NULL;
     r->prompt_preserves_reasoning =
         chat_prompt_preserves_reasoning(&msgs, r->preserve_thinking);
-    r->prompt_text = render_request_chat_prompt_text(
-        r, &msgs, active_tool_schemas, err, errlen);
+    r->prompt_text = render_request_chat_prompt_text_ex(
+        r, &msgs, active_tool_schemas, add_generation_prompt, err, errlen);
     if (!r->prompt_text) goto image_error;
-    request_note_tool_continuation(r, &msgs, active_tool_schemas);
-    bool has_images = false;
-    for (int i = 0; i < msgs.len; i++) {
-        if (msgs.v[i].images.len) {
-            has_images = true;
-            break;
+    if (!render_only) {
+        request_note_tool_continuation(r, &msgs, active_tool_schemas);
+        bool has_images = false;
+        for (int i = 0; i < msgs.len; i++) {
+            if (msgs.v[i].images.len) {
+                has_images = true;
+                break;
+            }
         }
+        if ((e || has_images) &&
+            !request_tokenize_multimodal_prompt(e, s, r, &msgs, ctx_size, err, errlen))
+            goto image_error;
     }
-    if ((e || has_images) &&
-        !request_tokenize_multimodal_prompt(e, s, r, &msgs, ctx_size, err, errlen))
-        goto image_error;
     chat_msgs_free(&msgs);
     free(tool_schemas);
     return true;
@@ -573,6 +587,12 @@ image_error:
     free(tool_schemas);
     request_free(r);
     return false;
+}
+
+static bool parse_chat_request(p36_engine *e, server *s, const char *body, int def_tokens,
+                               int ctx_size, request *r, char *err, size_t errlen) {
+    return parse_chat_request_ex(e, s, body, def_tokens, ctx_size,
+                                 true, false, r, err, errlen);
 }
 
 static bool parse_responses_string_or_json(const char **p, char **out) {

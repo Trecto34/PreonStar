@@ -1,8 +1,9 @@
-static char *render_qwen_chat_prompt_text(const chat_msgs *msgs, const char *tool_schemas,
-                                          const tool_schema_orders *tool_orders,
-                                          p36_think_mode think_mode,
-                                          bool preserve_thinking,
-                                          const char *reasoning_instruction) {
+static char *render_qwen_chat_prompt_text_ex(const chat_msgs *msgs, const char *tool_schemas,
+                                             const tool_schema_orders *tool_orders,
+                                             p36_think_mode think_mode,
+                                             bool preserve_thinking,
+                                             const char *reasoning_instruction,
+                                             bool add_generation_prompt) {
     bool thinking = p36_think_mode_enabled(think_mode);
     int last_query = last_chat_query(msgs);
     int failures = 0;
@@ -97,9 +98,11 @@ static char *render_qwen_chat_prompt_text(const chat_msgs *msgs, const char *too
         }
     }
 
-    buf_puts(&out, "<|im_start|>assistant\n");
-    if (!thinking) buf_puts(&out, "<think>\n\n</think>\n\n");
-    else buf_puts(&out, "<think>\n");
+    if (add_generation_prompt) {
+        buf_puts(&out, "<|im_start|>assistant\n");
+        if (!thinking) buf_puts(&out, "<think>\n\n</think>\n\n");
+        else buf_puts(&out, "<think>\n");
+    }
     return buf_take(&out);
 }
 
@@ -238,19 +241,21 @@ static char *jinja_conv_render(const char *chat_template, const jinja_conv *c,
 }
 
 /* keep (optional) receives the converted conversation on success. */
-static char *render_jinja_chat_prompt_text_keep(const char *chat_template,
-                                                const chat_msgs *msgs,
-                                                const char *tool_schemas,
-                                                p36_think_mode think_mode,
-                                                bool preserve_thinking,
-                                                const p36_jinja_kwarg *kwargs,
-                                                size_t kwarg_count,
-                                                jinja_conv *keep,
-                                                char *err, size_t errlen) {
+static char *render_jinja_chat_prompt_text_keep_ex(const char *chat_template,
+                                                   const chat_msgs *msgs,
+                                                   const char *tool_schemas,
+                                                   bool add_generation_prompt,
+                                                   p36_think_mode think_mode,
+                                                   bool preserve_thinking,
+                                                   const p36_jinja_kwarg *kwargs,
+                                                   size_t kwarg_count,
+                                                   jinja_conv *keep,
+                                                   char *err, size_t errlen) {
     jinja_conv c;
     jinja_conv_build(&c, msgs, tool_schemas, think_mode, preserve_thinking);
     char jerr[256] = {0};
-    char *rendered = jinja_conv_render(chat_template, &c, c.v, c.len, true, think_mode,
+    char *rendered = jinja_conv_render(chat_template, &c, c.v, c.len,
+                                       add_generation_prompt, think_mode,
                                        preserve_thinking, kwargs, kwarg_count,
                                        jerr, sizeof(jerr));
     if (rendered && keep) *keep = c;
@@ -264,10 +269,25 @@ static char *render_jinja_chat_prompt_text_keep(const char *chat_template,
         return NULL;
     }
     if (!rendered) {
-        return render_qwen_chat_prompt_text(msgs, tool_schemas, NULL, think_mode,
-                                            preserve_thinking, NULL);
+        return render_qwen_chat_prompt_text_ex(msgs, tool_schemas, NULL, think_mode,
+                                               preserve_thinking, NULL,
+                                               add_generation_prompt);
     }
     return rendered;
+}
+
+static char *render_jinja_chat_prompt_text_keep(const char *chat_template,
+                                                const chat_msgs *msgs,
+                                                const char *tool_schemas,
+                                                p36_think_mode think_mode,
+                                                bool preserve_thinking,
+                                                const p36_jinja_kwarg *kwargs,
+                                                size_t kwarg_count,
+                                                jinja_conv *keep,
+                                                char *err, size_t errlen) {
+    return render_jinja_chat_prompt_text_keep_ex(chat_template, msgs, tool_schemas,
+                                                 true, think_mode, preserve_thinking,
+                                                 kwargs, kwarg_count, keep, err, errlen);
 }
 
 static __attribute__((unused)) char *render_jinja_chat_prompt_text(
@@ -980,7 +1000,7 @@ static int *qwen4_message_order(const chat_msgs *msgs) {
 
 static char *render_qwen4_chat_prompt_text(const chat_msgs *msgs, const char *tools_raw,
                                            const char *tool_schemas, p36_think_mode think_mode,
-                                           bool preserve_thinking) {
+                                           bool preserve_thinking, bool add_generation_prompt) {
     const char *effort = qwen4_effort_name(think_mode);
     bool off = !strcmp(effort, "off");
     int last_user = -1;
@@ -1044,48 +1064,109 @@ static char *render_qwen4_chat_prompt_text(const chat_msgs *msgs, const char *to
     }
     free(order);
 
-    buf_puts(&out, "<|im_start|>assistant\n<think>");
-    if (off) buf_puts(&out, "</think>");
+    if (add_generation_prompt) {
+        buf_puts(&out, "<|im_start|>assistant\n<think>");
+        if (off) buf_puts(&out, "</think>");
+    }
     return buf_take(&out);
 }
 
+static void strip_kat_generation_prompt(char *s) {
+    if (!s) return;
+    size_t len = strlen(s);
+    const char *max_pfx = p36_think_max_prefix();
+    size_t max_len = max_pfx ? strlen(max_pfx) : 0;
+    static const char off_suffix[] = "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+    static const char on_suffix[] = "<|im_start|>assistant\n<think>\n";
+    const size_t off_len = sizeof(off_suffix) - 1;
+    const size_t on_len = sizeof(on_suffix) - 1;
+    if (len >= off_len && !strcmp(s + len - off_len, off_suffix)) {
+        s[len - off_len] = '\0';
+        return;
+    }
+    if (max_len && len >= on_len + max_len &&
+        !strcmp(s + len - max_len, max_pfx) &&
+        !strncmp(s + len - max_len - on_len, on_suffix, on_len)) {
+        s[len - max_len - on_len] = '\0';
+        return;
+    }
+    if (len >= on_len && !strcmp(s + len - on_len, on_suffix)) {
+        s[len - on_len] = '\0';
+    }
+}
+
+static char *render_chat_prompt_text_profile_ex(const chat_msgs *msgs,
+                                                const char *tool_schemas,
+                                                const tool_schema_orders *tool_orders,
+                                                p36_think_mode think_mode,
+                                                bool kat_coder,
+                                                bool preserve_thinking,
+                                                bool add_generation_prompt) {
+    if (kat_coder) {
+        char *out = render_kat_chat_prompt_text(msgs, tool_schemas, tool_orders,
+                                                think_mode, preserve_thinking);
+        if (!add_generation_prompt) strip_kat_generation_prompt(out);
+        return out;
+    }
+    return render_qwen_chat_prompt_text_ex(msgs, tool_schemas, tool_orders, think_mode,
+                                           preserve_thinking, NULL, add_generation_prompt);
+}
+
+#ifdef P36_SERVER_TEST
 static char *render_chat_prompt_text_profile(const chat_msgs *msgs,
                                              const char *tool_schemas,
                                              const tool_schema_orders *tool_orders,
                                              p36_think_mode think_mode,
                                              bool kat_coder,
                                              bool preserve_thinking) {
-    if (kat_coder) return render_kat_chat_prompt_text(msgs, tool_schemas, tool_orders,
-                                                      think_mode, preserve_thinking);
-    return render_qwen_chat_prompt_text(msgs, tool_schemas, tool_orders, think_mode,
-                                        preserve_thinking, NULL);
+    return render_chat_prompt_text_profile_ex(msgs, tool_schemas, tool_orders,
+                                              think_mode, kat_coder,
+                                              preserve_thinking, true);
+}
+#endif
+
+static char *render_chat_prompt_text_model_ex(const chat_msgs *msgs,
+                                              const char *tool_schemas,
+                                              const tool_schema_orders *tool_orders,
+                                              p36_think_mode think_mode,
+                                              bool kat_coder, bool qwen38,
+                                              bool preserve_thinking,
+                                              bool add_generation_prompt) {
+    if (!qwen38) return render_chat_prompt_text_profile_ex(
+        msgs, tool_schemas, tool_orders, think_mode, kat_coder,
+        preserve_thinking, add_generation_prompt);
+    return render_qwen_chat_prompt_text_ex(
+        msgs, tool_schemas, tool_orders, think_mode, preserve_thinking,
+        p36_qwen38_effort_instruction(think_mode), add_generation_prompt);
 }
 
+#ifdef P36_SERVER_TEST
 static char *render_chat_prompt_text_model(const chat_msgs *msgs,
                                            const char *tool_schemas,
                                            const tool_schema_orders *tool_orders,
                                            p36_think_mode think_mode,
                                            bool kat_coder, bool qwen38,
                                            bool preserve_thinking) {
-    if (!qwen38) return render_chat_prompt_text_profile(
-        msgs, tool_schemas, tool_orders, think_mode, kat_coder, preserve_thinking);
-    return render_qwen_chat_prompt_text(
-        msgs, tool_schemas, tool_orders, think_mode, preserve_thinking,
-        p36_qwen38_effort_instruction(think_mode));
+    return render_chat_prompt_text_model_ex(msgs, tool_schemas, tool_orders,
+                                            think_mode, kat_coder, qwen38,
+                                            preserve_thinking, true);
 }
+#endif
 
 /* NULL (with err set) only when a --chat-template render fails on a request
  * that supplied extra chat_template_kwargs. */
-static char *render_request_chat_prompt_text(request *r,
-                                             const chat_msgs *msgs,
-                                             const char *tool_schemas,
-                                             char *err, size_t errlen) {
+static char *render_request_chat_prompt_text_ex(request *r,
+                                                const chat_msgs *msgs,
+                                                const char *tool_schemas,
+                                                bool add_generation_prompt,
+                                                char *err, size_t errlen) {
     if (r->chat_template) {
         jinja_conv_free(&r->tmpl_conv);
-        return render_jinja_chat_prompt_text_keep(r->chat_template, msgs, tool_schemas,
-                                                  r->think_mode, r->preserve_thinking,
-                                                  r->tmpl_kwargs, r->tmpl_kwarg_count,
-                                                  &r->tmpl_conv, err, errlen);
+        return render_jinja_chat_prompt_text_keep_ex(r->chat_template, msgs, tool_schemas,
+                                                     add_generation_prompt,
+                                                     r->think_mode, r->preserve_thinking,
+                                                     r->tmpl_kwargs, r->tmpl_kwarg_count,
+                                                     &r->tmpl_conv, err, errlen);
     }
     if (r->inkling2) {
         return render_inkling2_chat_prompt_text(msgs, tool_schemas,
@@ -1093,18 +1174,27 @@ static char *render_request_chat_prompt_text(request *r,
     }
     if (r->qwen4) {
         return render_qwen4_chat_prompt_text(msgs, tool_schemas ? r->tools_raw : NULL,
-                                             tool_schemas, r->think_mode, r->preserve_thinking);
+                                             tool_schemas, r->think_mode,
+                                             r->preserve_thinking, add_generation_prompt);
     }
-    return render_chat_prompt_text_model(msgs, tool_schemas, &r->tool_orders,
-                                         r->think_mode, r->kat_coder, r->qwen38,
-                                         r->preserve_thinking);
+    return render_chat_prompt_text_model_ex(msgs, tool_schemas, &r->tool_orders,
+                                            r->think_mode, r->kat_coder, r->qwen38,
+                                            r->preserve_thinking, add_generation_prompt);
+}
+
+static char *render_request_chat_prompt_text(request *r,
+                                             const chat_msgs *msgs,
+                                             const char *tool_schemas,
+                                             char *err, size_t errlen) {
+    return render_request_chat_prompt_text_ex(r, msgs, tool_schemas, true, err, errlen);
 }
 
 #ifdef P36_SERVER_TEST
 static char *render_chat_prompt_text(const chat_msgs *msgs, const char *tool_schemas,
                                      const tool_schema_orders *tool_orders,
                                      p36_think_mode think_mode) {
-    return render_qwen_chat_prompt_text(msgs, tool_schemas, tool_orders, think_mode, true, NULL);
+    return render_qwen_chat_prompt_text_ex(msgs, tool_schemas, tool_orders,
+                                           think_mode, true, NULL, true);
 }
 #endif
 
