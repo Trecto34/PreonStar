@@ -1791,6 +1791,11 @@ static void usage(FILE *fp) {
         "  --exit-on-device-loss\n"
         "      Exit with status 75 (EX_TEMPFAIL) once Vulkan reports VK_ERROR_DEVICE_LOST\n"
         "      so supervisors such as systemd (Restart=on-failure) can restart the server.\n"
+        "  --config FILE\n"
+        "      Load defaults and [profile.<name>] settings from a TOML subset file.\n"
+        "      Precedence: CLI flags > env vars > profile > [default] > built-in defaults.\n"
+        "  --profile NAME\n"
+        "      Select [profile.NAME] from --config FILE.\n"
         "  -h, --help\n"
         "      Show this help.\n");
 }
