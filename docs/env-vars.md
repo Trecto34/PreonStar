@@ -435,15 +435,15 @@ variables in launchers).
 
 ---
 
-## 6. Apparently Dead / Unused / Shadowed
+## 6. Shadowed / Fallback Switches
 
 Every `getenv()` call in `src/` feeds a variable or branch, so there are no
-completely unreferenced variables. However, inspection found the following
-**redundant, shadowed, or superseded** `getenv()` checks worth pruning later:
+completely unreferenced variables. The following switches gate secondary
+fallback or legacy benchmark paths (their duplicate unreachable peer
+`P36_VK_SKIP_HADAMARD` line 192 check has been pruned):
 
 | Variable | Status | Verification note | Source |
 |---|---|---|---|
-| `P36_VK_SKIP_HADAMARD` | **Duplicate unreachable check** | `if (getenv("P36_VK_SKIP_HADAMARD")) return true;` appears twice consecutively at lines 190 and 192; line 192 is unreachable. | `core_15_01_*:190,192` |
-| `P36_VK_MMQ` | **Shadowed legacy path** | Checked at `vk_09_*:317` *after* the `P36_VK_DENSE_KQUANT_MMQ` branch (`vk_09_*:264`, default on, returns unconditionally). Only reachable if `P36_VK_DENSE_KQUANT_MMQ=0` or `have_f16`/`subgroup_size_control` is false. | `vk_01_*:646`, `vk_09_*:317` |
-| `P36_VK_MMQ_FAST` | **Shadowed legacy path** | Only called inside `p36_vk_matmul_kquant_mmq_unlocked` (`vk_09_*:60`), which is itself only reached via `P36_VK_MMQ`. | `vk_01_*:651`, `vk_09_*:60` |
-| `P36_VK_ROUTER_FAST_PREFILL` | **Shadowed host-fallback switch** | Only consulted in the CPU fallback of `p36_gpu_router_topk_tensor` (`vk_12_*:661`) when `!p36_gpu_quality && n_tok >= 32`. Because GPU routing (`P36_VK_ROUTER_GPU`, default on) runs unless disabled, it is only reachable with `P36_VK_ROUTER_GPU=0` and `--quality` off. | `vk_02_*:162`, `vk_12_*:661` |
+| `P36_VK_MMQ` | **Shadowed legacy path** | Checked at `vk_09_*:317` *after* the `P36_VK_DENSE_KQUANT_MMQ` branch (`vk_09_*:264`, default on, returns unconditionally). Reachable when `P36_VK_DENSE_KQUANT_MMQ=0` or `have_f16`/`subgroup_size_control` is false. | `vk_01_*:646`, `vk_09_*:317` |
+| `P36_VK_MMQ_FAST` | **Shadowed legacy path** | Only called inside `p36_vk_matmul_kquant_mmq_unlocked` (`vk_09_*:60`), which is itself reached via `P36_VK_MMQ`. | `vk_01_*:651`, `vk_09_*:60` |
+| `P36_VK_ROUTER_FAST_PREFILL` | **Shadowed host-fallback switch** | Only consulted in the CPU fallback of `p36_gpu_router_topk_tensor` (`vk_12_*:661`) when `!p36_gpu_quality && n_tok >= 32`. Reachable with `P36_VK_ROUTER_GPU=0` (or if GPU routing fails) and `--quality` off. | `vk_02_*:162`, `vk_12_*:661` |
