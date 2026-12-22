@@ -219,10 +219,41 @@ static void test_bcq_and_gguf_plan(void) {
     CHECK(plan.verdict == P36_MEM_VERDICT_OK, "14 MiB + 32K ctx fits in 15 GiB");
     CHECK(plan.max_safe_ctx > 32768u, "max safe ctx > 32768");
 
-    /* Enable MTP draft=4 -> mtp.safetensors (2 MiB) included */
+    /* Enable MTP draft=4 -> mtp.safetensors (2 MiB) + MTP draft KV + scratch included */
     in.mtp_draft_tokens = 4;
     CHECK(p36_mem_build_plan(&in, &mem16, &plan, err, sizeof(err)), "build BCQ plan (MTP on)");
     CHECK(plan.mtp_bytes == 2ULL * mib, "MTP shard counted when --mtp-draft > 1");
+    CHECK(plan.mtp_ctx.active, "MTP draft KV active");
+    CHECK(plan.mtp_ctx.kv_raw_bytes == 32768ULL * (544ULL + 288ULL), "MTP Q8/Q4 KV raw bytes at 32K");
+    CHECK(plan.mtp_ctx.total_bytes > plan.mtp_ctx.kv_raw_bytes, "MTP total includes QSA + scratch");
+    CHECK(plan.total_ctx_bytes == plan.per_slot_ctx.total_bytes + plan.mtp_ctx.total_bytes,
+          "total_ctx_bytes includes MTP draft KV");
+
+    /* SealKV trunk keeps Q8_0/Q4_0 MTP draft KV */
+    in.cache_type_k = P36_MEM_KV_SEALKV4;
+    in.cache_type_v = P36_MEM_KV_SEALKV2;
+    in.mtp_draft_tokens = 5;
+    p36_mem_plan plan_sealkv_mtp;
+    CHECK(p36_mem_build_plan(&in, &mem16, &plan_sealkv_mtp, err, sizeof(err)), "build SealKV + MTP plan");
+    CHECK(plan_sealkv_mtp.mtp_ctx.active, "SealKV + MTP active");
+    CHECK(plan_sealkv_mtp.mtp_ctx.type_k == P36_MEM_KV_Q8_0, "MTP K stays q8_0 under SealKV");
+    CHECK(plan_sealkv_mtp.mtp_ctx.type_v == P36_MEM_KV_Q4_0, "MTP V stays q4_0 under SealKV");
+    CHECK(plan_sealkv_mtp.mtp_ctx.kv_raw_bytes == 32768ULL * 832ULL, "MTP Q8/Q4 KV 832 B/tok under SealKV");
+
+    /* KV bytes/tok check across formats */
+    CHECK(p36_mem_kv_bytes_per_tok(P36_MEM_ARCH_QWEN35_MOE, false, P36_MEM_KV_SEALKV2, P36_MEM_KV_SEALKV2) <
+          p36_mem_kv_bytes_per_tok(P36_MEM_ARCH_QWEN35_MOE, false, P36_MEM_KV_SEALKV4, P36_MEM_KV_SEALKV2),
+          "SealKV2 < SealKV4/2 bytes/tok");
+    CHECK(p36_mem_kv_bytes_per_tok(P36_MEM_ARCH_QWEN35_MOE, false, P36_MEM_KV_SEALKV4, P36_MEM_KV_SEALKV2) <
+          p36_mem_kv_bytes_per_tok(P36_MEM_ARCH_QWEN35_MOE, false, P36_MEM_KV_Q8_0, P36_MEM_KV_Q4_0),
+          "SealKV4/2 < Q8/Q4 bytes/tok");
+    CHECK(p36_mem_kv_bytes_per_tok(P36_MEM_ARCH_INKLING2, false, P36_MEM_KV_Q8_0, P36_MEM_KV_Q4_0) == 8ULL * 2ULL * 640ULL,
+          "Inkling2 default Q4_1 1280 B/tok/layer across 8 full layers");
+
+    /* Headroom breakdown: 256 MiB guard + 256 MiB spike cushion = 512 MiB */
+    CHECK(plan_sealkv_mtp.guard_bytes == 256ULL * mib, "guard 256 MiB");
+    CHECK(plan_sealkv_mtp.spike_cushion_bytes == 256ULL * mib, "spike cushion 256 MiB");
+    CHECK(plan_sealkv_mtp.safety_headroom_bytes == 512ULL * mib, "total headroom 512 MiB");
 
     /* 2. Multi-slot & KV quant comparison on max_safe_ctx */
     p36_mem_plan plan_4slot, plan_f16, plan_sealkv;
@@ -270,6 +301,97 @@ static void test_bcq_and_gguf_plan(void) {
         fclose(tfp);
     }
 
+    /* 3b. Vision / mmproj overhead accounting (auto, staged, resident) */
+    char p_vis[320];
+    snprintf(p_vis, sizeof(p_vis), "%s/mmproj.gguf", tmpdir);
+    CHECK(write_zeros(p_vis, 500 * mib), "write synthetic mmproj.gguf");
+    p36_mem_plan_input vin = {
+        .model_path = bcqdir,
+        .vision_path = p_vis,
+        .backend_name = "vulkan",
+        .cache_type_k = P36_MEM_KV_SEALKV4,
+        .cache_type_v = P36_MEM_KV_SEALKV2,
+        .ctx_size = 32768,
+        .prefill_chunk = 1024,
+        .slot_count = 1,
+        .mtp_draft_tokens = 1,
+        .guard_bytes = 256ULL * mib,
+        .vision_mode = P36_MEM_VISION_AUTO,
+    };
+    p36_mem_info mem_vis = mem16;
+    mem_vis.mem_available_bytes = 2ULL << 30;
+    p36_mem_plan vplan_auto, vplan_staged, vplan_res;
+    CHECK(p36_mem_build_plan(&vin, &mem_vis, &vplan_auto, err, sizeof(err)), "vision auto plan");
+    CHECK(vplan_auto.vision_found && vplan_auto.vision_bytes == 500ULL * mib, "vision sidecar size stat");
+    CHECK(vplan_auto.vision_act_bytes == P36_MEM_PLAN_VISION_ACT_BYTES, "vision transient act bytes");
+    CHECK(vplan_auto.vision_budget_bytes == P36_MEM_PLAN_VISION_ACT_BYTES, "auto budgets transient act");
+    vin.vision_mode = P36_MEM_VISION_STAGED;
+    CHECK(p36_mem_build_plan(&vin, &mem_vis, &vplan_staged, err, sizeof(err)), "vision staged plan");
+    CHECK(vplan_staged.vision_budget_bytes == P36_MEM_PLAN_VISION_ACT_BYTES, "staged budgets transient act only");
+    vin.vision_mode = P36_MEM_VISION_RESIDENT;
+    CHECK(p36_mem_build_plan(&vin, &mem_vis, &vplan_res, err, sizeof(err)), "vision resident plan");
+    CHECK(vplan_res.vision_budget_bytes == 500ULL * mib + P36_MEM_PLAN_VISION_ACT_BYTES, "resident budgets sidecar + act");
+    CHECK(vplan_res.max_safe_ctx < vplan_staged.max_safe_ctx, "resident vision lowers max_safe_ctx vs staged");
+
+    /* 3c. --ctx auto resolution: normal fit, tight fit, cannot-fit, and cap */
+    p36_mem_plan_input ain = {
+        .model_path = bcqdir,
+        .backend_name = "vulkan",
+        .cache_type_k = P36_MEM_KV_SEALKV4,
+        .cache_type_v = P36_MEM_KV_SEALKV2,
+        .ctx_auto = true,
+        .ctx_size = 32768,
+        .prefill_chunk = 1024,
+        .slot_count = 1,
+        .mtp_draft_tokens = 5,
+        .guard_bytes = 256ULL * mib,
+    };
+    p36_mem_plan aplan;
+    CHECK(p36_mem_build_plan(&ain, &mem16, &aplan, err, sizeof(err)), "ctx auto normal fit");
+    CHECK(!aplan.ctx_auto_failed && aplan.resolved_ctx == aplan.max_safe_ctx, "ctx auto resolves to max_safe_ctx");
+    CHECK(aplan.resolved_ctx >= 2048u && (aplan.resolved_ctx % 1024u) == 0u, "ctx auto aligned >= 2048");
+    CHECK(aplan.verdict == P36_MEM_VERDICT_OK, "ctx auto normal fit verdict OK");
+    {
+        FILE *afp = tmpfile();
+        CHECK(afp != NULL, "tmpfile for ctx auto print");
+        if (afp) {
+            char pbuf[4096] = {0};
+            p36_mem_print_plan(afp, &ain, &aplan);
+            rewind(afp);
+            size_t nr = fread(pbuf, 1, sizeof(pbuf) - 1, afp);
+            pbuf[nr] = '\0';
+            CHECK(strstr(pbuf, "resolved --ctx auto ->") != NULL, "plan output shows resolved --ctx auto ->");
+            CHECK(strstr(pbuf, "spike cushion") != NULL, "plan output shows spike cushion");
+            CHECK(strstr(pbuf, "mtp draft kv") != NULL, "plan output shows mtp draft kv");
+            fclose(afp);
+        }
+    }
+
+    /* Tight fit for --ctx auto: just enough for ~4K context + headroom */
+    p36_mem_info mem_auto_tight = mem16;
+    mem_auto_tight.mem_available_bytes = 14ULL * mib + 2ULL * mib + 512ULL * mib + 360ULL * mib;
+    CHECK(p36_mem_build_plan(&ain, &mem_auto_tight, &aplan, err, sizeof(err)), "ctx auto tight fit");
+    CHECK(!aplan.ctx_auto_failed && aplan.resolved_ctx >= 2048u && aplan.resolved_ctx < 32768u,
+          "ctx auto tight fit picks clean bounded ctx >= 2048");
+    CHECK(aplan.verdict == P36_MEM_VERDICT_OK, "ctx auto tight fit leaves headroom (OK)");
+
+    /* Cannot-fit error for --ctx auto */
+    CHECK(p36_mem_build_plan(&ain, &mem_oom, &aplan, err, sizeof(err)), "ctx auto cannot-fit");
+    CHECK(aplan.ctx_auto_failed && aplan.resolved_ctx == 0u && aplan.max_safe_ctx == 0u,
+          "ctx auto fails cleanly when minimum 2048 cannot fit");
+
+    /* Explicit --ctx warning without shrinking */
+    p36_mem_plan_input ein = ain;
+    ein.ctx_auto = false;
+    ein.ctx_size = 65536;
+    p36_mem_plan eplan;
+    char wmsg[320] = {0};
+    CHECK(p36_mem_build_plan(&ein, &mem_auto_tight, &eplan, err, sizeof(err)), "explicit over-budget plan");
+    CHECK(p36_mem_explicit_ctx_warning(&ein, &eplan, wmsg, sizeof(wmsg)), "explicit --ctx emits warning");
+    CHECK(strstr(wmsg, "honoring explicit --ctx 65536") != NULL, "warning confirms no silent shrink");
+    CHECK(ein.ctx_size == 65536, "explicit ctx_size remains authoritative (never shrunk)");
+    CHECK(!p36_mem_explicit_ctx_warning(&ain, &aplan, wmsg, sizeof(wmsg)), "ctx_auto never emits explicit warning");
+
     /* 4. Synthetic GGUF file with general.architecture = inkling2_loop */
     char p_gguf[320];
     snprintf(p_gguf, sizeof(p_gguf), "%s/model.gguf", tmpdir);
@@ -307,6 +429,7 @@ static void test_bcq_and_gguf_plan(void) {
     CHECK(err[0] != '\0', "nonexistent model sets error string");
 
     /* Cleanup temp files */
+    unlink(p_vis);
     unlink(p_gguf);
     unlink(p_ple);
     unlink(p_mtp);

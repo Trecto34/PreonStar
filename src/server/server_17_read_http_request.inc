@@ -1057,6 +1057,7 @@ typedef struct {
     bool enable_metrics;
     bool enable_slots;
     bool plan_only;
+    bool ctx_auto;
     int mem_guard_mib;
     const char *qpool_mtp_load;   /* --qpool-mtp-load TABLE|default|fixed (NULL = fixed) */
 } server_config;
@@ -1169,8 +1170,8 @@ static void usage(FILE *fp) {
         "      Maximum autoregressive MTP draft tokens per speculative step. Default: 1\n"
         "  --mtp-margin F\n"
         "      Minimum recursive-draft confidence for the fast N=2 verifier. Default: 3\n"
-        "  -c, --ctx N\n"
-        "      Context size allocated at startup. Default: 32768\n"
+        "  -c, --ctx N|auto\n"
+        "      Context size allocated at startup, or 'auto' to pick max safe --ctx from MemAvailable. Default: 32768\n"
         "  --pool-connect HOST:PORT\n"
         "      Run only the first layers and the LM head here and the rest on a remote worker\n"
         "      (p36-stage --role worker --head-local). Inkling only. Needs --batched-session for several\n"

@@ -288,7 +288,12 @@ static server_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "-c") || !strcmp(arg, "--ctx") || !strcmp(arg, "--ctx-size")) {
             /* llama.cpp: 0 = the model's own context; keep p36's default. */
             const char *v = need_arg(&i, argc, argv, arg);
-            if (strcmp(v, "0")) c.ctx_size = parse_int_arg(v, arg);
+            if (!strcmp(v, "auto")) {
+                c.ctx_auto = true;
+            } else if (strcmp(v, "0")) {
+                c.ctx_auto = false;
+                c.ctx_size = parse_int_arg(v, arg);
+            }
         } else if (!strcmp(arg, "-ctk") || !strcmp(arg, "--cache-type-k")) {
             if (!p36_parse_kv_cache_type(need_arg(&i, argc, argv, arg), &c.engine.cache_type_k)) {
                 server_log(P36_LOG_DEFAULT, "p36-server: invalid cache type for %s", arg);
@@ -599,7 +604,7 @@ static server_config parse_options(int argc, char **argv) {
     }
     /* llama.cpp's -c is the total across -np slots; p36 gives each batched
      * session its own -c, so split it to keep llama.cpp's memory footprint. */
-    if (c.llama_parallel > 1 && c.batched_sessions == c.llama_parallel)
+    if (!c.ctx_auto && c.llama_parallel > 1 && c.batched_sessions == c.llama_parallel)
         c.ctx_size = c.ctx_size / c.llama_parallel > 0 ? c.ctx_size / c.llama_parallel : 1;
     if (!show_help) {
         char qerr[256];
@@ -639,7 +644,7 @@ static server_config parse_options(int argc, char **argv) {
         exit(2);
     }
     if (!show_help) p36_image_cap_set_server(image_min_tokens, image_max_tokens);
-    if (c.ctx_size > P36_CONTEXT_MAX) {
+    if (!c.ctx_auto && c.ctx_size > P36_CONTEXT_MAX) {
         server_log(P36_LOG_DEFAULT,
                    "p36-server: --ctx must not exceed %d", P36_CONTEXT_MAX);
         exit(2);

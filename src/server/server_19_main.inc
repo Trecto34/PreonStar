@@ -32,6 +32,34 @@ static p36_mem_ctx_est server_plan_ctx_cb(int ctx_size, void *ud) {
     return out;
 }
 
+static p36_mem_plan_input server_make_plan_input(const server_config *cfg,
+                                                 server_plan_ctx_ud *cud) {
+    cud->backend = cfg->engine.backend;
+    cud->prefill_chunk = cfg->engine.prefill_chunk;
+    cud->cache_type_k = cfg->engine.cache_type_k;
+    cud->cache_type_v = cfg->engine.cache_type_v;
+    p36_mem_plan_input pin = {
+        .model_path = cfg->engine.model_path,
+        .vision_path = cfg->engine.vision_path,
+        .mtp_path = cfg->engine.mtp_path,
+        .backend_name = p36_backend_name(cfg->engine.backend),
+        .is_cpu = cfg->engine.backend == P36_BACKEND_CPU,
+        .ssd_streaming = cfg->engine.ssd_streaming,
+        .ctx_auto = cfg->ctx_auto,
+        .cache_type_k = server_mem_kv_type(cfg->engine.cache_type_k),
+        .cache_type_v = server_mem_kv_type(cfg->engine.cache_type_v),
+        .ctx_size = cfg->ctx_size,
+        .prefill_chunk = cfg->engine.prefill_chunk,
+        .slot_count = cfg->batched_sessions > 0 ? cfg->batched_sessions : 1,
+        .mtp_draft_tokens = cfg->engine.mtp_draft_tokens,
+        .guard_bytes = p36_mem_guard_resolve_bytes(cfg->mem_guard_mib),
+        /* Only invoke the engine's estimator on CPU; on Vulkan it opens a device to probe gfx1013. */
+        .ctx_fn = (cfg->engine.backend == P36_BACKEND_CPU) ? server_plan_ctx_cb : NULL,
+        .ctx_ud = cud,
+    };
+    return pin;
+}
+
 int main(int argc, char **argv) {
     g_process_start_unix = (int64_t)time(NULL);
     p36_cli_expand_long_equals(&argc, &argv, "p36-server");
@@ -55,30 +83,8 @@ int main(int argc, char **argv) {
     }
     g_mem_guard_cli_mib = cfg.mem_guard_mib;
     if (cfg.plan_only) {
-        server_plan_ctx_ud cud = {
-            .backend = cfg.engine.backend,
-            .prefill_chunk = cfg.engine.prefill_chunk,
-            .cache_type_k = cfg.engine.cache_type_k,
-            .cache_type_v = cfg.engine.cache_type_v,
-        };
-        p36_mem_plan_input pin = {
-            .model_path = cfg.engine.model_path,
-            .vision_path = cfg.engine.vision_path,
-            .mtp_path = cfg.engine.mtp_path,
-            .backend_name = p36_backend_name(cfg.engine.backend),
-            .is_cpu = cfg.engine.backend == P36_BACKEND_CPU,
-            .ssd_streaming = cfg.engine.ssd_streaming,
-            .cache_type_k = server_mem_kv_type(cfg.engine.cache_type_k),
-            .cache_type_v = server_mem_kv_type(cfg.engine.cache_type_v),
-            .ctx_size = cfg.ctx_size,
-            .prefill_chunk = cfg.engine.prefill_chunk,
-            .slot_count = cfg.batched_sessions > 0 ? cfg.batched_sessions : 1,
-            .mtp_draft_tokens = cfg.engine.mtp_draft_tokens,
-            .guard_bytes = p36_mem_guard_resolve_bytes(cfg.mem_guard_mib),
-            /* Only invoke the engine's estimator on CPU; on Vulkan it opens a device to probe gfx1013. */
-            .ctx_fn = (cfg.engine.backend == P36_BACKEND_CPU) ? server_plan_ctx_cb : NULL,
-            .ctx_ud = &cud,
-        };
+        server_plan_ctx_ud cud;
+        p36_mem_plan_input pin = server_make_plan_input(&cfg, &cud);
         p36_mem_plan plan;
         char perr[256];
         if (!p36_mem_build_plan(&pin, NULL, &plan, perr, sizeof(perr))) {
@@ -86,6 +92,12 @@ int main(int argc, char **argv) {
             return 1;
         }
         p36_mem_print_plan(stdout, &pin, &plan);
+        if (cfg.ctx_auto && (!plan.has_mem || plan.ctx_auto_failed)) {
+            server_log(P36_LOG_ERROR,
+                       "p36-server: --ctx auto cannot fit minimum %u tokens under current memory budget",
+                       (unsigned)P36_MEM_CTX_AUTO_MIN);
+            return 1;
+        }
         return 0;
     }
     /* Probe the catalog before any GPU state exists: probes fork. */
@@ -118,6 +130,56 @@ int main(int argc, char **argv) {
     } else if (cfg.batched_sessions > 0) {
         cfg.engine.mtp_path = NULL;
         cfg.engine.mtp_draft_tokens = 1;
+    }
+
+    if (cfg.ctx_auto) {
+        server_plan_ctx_ud cud;
+        p36_mem_plan_input pin = server_make_plan_input(&cfg, &cud);
+        p36_mem_plan plan;
+        char perr[256];
+        if (!p36_mem_build_plan(&pin, NULL, &plan, perr, sizeof(perr))) {
+            server_log(P36_LOG_ERROR, "p36-server: --ctx auto: %s", perr);
+            server_models_free(&s);
+            return 1;
+        }
+        if (!plan.has_mem) {
+            server_log(P36_LOG_ERROR,
+                       "p36-server: --ctx auto: cannot read /proc/meminfo (MemAvailable); pass an explicit --ctx N");
+            server_models_free(&s);
+            return 1;
+        }
+        if (plan.ctx_auto_failed || plan.resolved_ctx < P36_MEM_CTX_AUTO_MIN) {
+            const double mib = 1024.0 * 1024.0;
+            server_log(P36_LOG_ERROR,
+                       "p36-server: --ctx auto: cannot fit minimum %u tokens "
+                       "(MemAvailable=%.0f MiB, min_est=%.0f MiB, headroom=%.0f MiB [%.0f MiB guard + %.0f MiB spike cushion]); "
+                       "try --ssd-streaming, a smaller quant, --mtp-draft 1, or fewer --batched-session slots",
+                       (unsigned)P36_MEM_CTX_AUTO_MIN,
+                       (double)plan.mem.mem_available_bytes / mib,
+                       (double)plan.total_estimated_bytes / mib,
+                       (double)plan.safety_headroom_bytes / mib,
+                       (double)plan.guard_bytes / mib,
+                       (double)plan.spike_cushion_bytes / mib);
+            server_models_free(&s);
+            return 1;
+        }
+        cfg.ctx_size = (int)plan.resolved_ctx;
+        server_log(P36_LOG_DEFAULT,
+                   "p36-server: resolved --ctx auto -> %d tokens (MemAvailable=%.0f MiB, est=%.0f MiB, headroom=%.0f MiB)",
+                   cfg.ctx_size,
+                   (double)plan.mem.mem_available_bytes / (1024.0 * 1024.0),
+                   (double)plan.total_estimated_bytes / (1024.0 * 1024.0),
+                   (double)plan.safety_headroom_bytes / (1024.0 * 1024.0));
+    } else if (!cfg.engine.qpool_addr && !cfg.engine.pool_connect) {
+        server_plan_ctx_ud cud;
+        p36_mem_plan_input pin = server_make_plan_input(&cfg, &cud);
+        p36_mem_plan plan;
+        char perr[256];
+        char wmsg[320];
+        if (p36_mem_build_plan(&pin, NULL, &plan, perr, sizeof(perr)) &&
+            p36_mem_explicit_ctx_warning(&pin, &plan, wmsg, sizeof(wmsg))) {
+            server_log(P36_LOG_DEFAULT, "p36-server: %s", wmsg);
+        }
     }
 
     p36_engine *engine = NULL;
