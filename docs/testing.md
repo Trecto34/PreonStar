@@ -46,12 +46,12 @@ Release QA covers throughput too, so it needs the benchmark protocol in
 
 ## Known harness limitation
 
-A handful of GPU oracles (`vulkan-kernels`, the `pq2` and `ptq1` layout oracles,
-`q8k-activation-parity`) do not probe for a Vulkan device. On a machine without
-a GPU, they report FAIL instead of SKIP. The failure count varies between runs
-because they validate host buffers that were never allocated. The other
-model-free modes skip correctly. Treat those five as SKIP on GPU-less machines.
-They are pre-existing behaviour, not a signal about your change.
+All five GPU oracles (`vulkan-kernels`, `pq2-0-layout-oracle`,
+`pq2-0-native-128`, `ptq1-0-layout-oracle`, and `q8k-activation-parity`) now
+probe for a Vulkan device and cleanly report `SKIP (no Vulkan device)` when no
+GPU exists (or `SKIP (CPU-only build)` on CPU-only builds), matching the other
+model-free test modes. Previously, those five did not probe for a Vulkan device
+and failed on GPU-less machines; that limitation has been resolved.
 
 ## Continuous integration
 

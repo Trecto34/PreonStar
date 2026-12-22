@@ -56,6 +56,9 @@ typedef struct {
     int fd;
     int next_id;
     p36_web *web;
+    bool blocked;
+    char blocked_err[256];
+    char main_frame_id[128];
 } cdp_ws;
 
 typedef struct {
@@ -624,9 +627,11 @@ static bool web_json_id_matches(const char *json, int id) {
     return atoi(p) == id;
 }
 
-static char *web_cdp_call(cdp_ws *ws, const char *method, const char *params,
-                          char *err, size_t err_len) {
-    if (web_set_cancel_err(ws ? ws->web : NULL, err, err_len)) return NULL;
+static void web_cdp_handle_event(cdp_ws *ws, const char *msg);
+
+static int web_cdp_send_only(cdp_ws *ws, const char *method, const char *params,
+                             char *err, size_t err_len) {
+    if (web_set_cancel_err(ws ? ws->web : NULL, err, err_len)) return -1;
     int id = ws->next_id++;
     web_buf req = {0};
     char head[256];
@@ -641,16 +646,21 @@ static char *web_cdp_call(cdp_ws *ws, const char *method, const char *params,
     }
     web_buf_puts(&req, "}");
     char *wire = web_buf_take(&req);
-    if (web_ws_send_text(ws, wire, err, err_len) != 0) {
-        free(wire);
-        return NULL;
-    }
+    int rc = web_ws_send_text(ws, wire, err, err_len);
     free(wire);
+    return rc ? -1 : id;
+}
+
+static char *web_cdp_call(cdp_ws *ws, const char *method, const char *params,
+                          char *err, size_t err_len) {
+    int id = web_cdp_send_only(ws, method, params, err, err_len);
+    if (id < 0) return NULL;
     for (;;) {
         if (web_set_cancel_err(ws ? ws->web : NULL, err, err_len)) return NULL;
         char *msg = web_ws_read_message(ws, err, err_len);
         if (!msg) return NULL;
         if (web_json_id_matches(msg, id)) return msg;
+        web_cdp_handle_event(ws, msg);
         free(msg);
     }
 }
@@ -761,6 +771,239 @@ static char *web_json_get_string(const char *json, const char *key) {
     return NULL;
 }
 
+static const char *web_json_skip_ws(const char *p) {
+    while (p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    return p;
+}
+
+static const char *web_json_skip_string(const char *p) {
+    if (!p || *p != '"') return NULL;
+    p++;
+    while (*p) {
+        if (*p == '\\') {
+            p++;
+            if (!*p) return NULL;
+            p++;
+            continue;
+        }
+        if (*p == '"') return p + 1;
+        p++;
+    }
+    return NULL;
+}
+
+static const char *web_json_skip_value(const char *p) {
+    p = web_json_skip_ws(p);
+    if (!p || !*p) return NULL;
+    if (*p == '"') return web_json_skip_string(p);
+    if (*p == '{' || *p == '[') {
+        int depth = 0;
+        while (*p) {
+            if (*p == '"') {
+                p = web_json_skip_string(p);
+                if (!p) return NULL;
+                continue;
+            }
+            if (*p == '{' || *p == '[') depth++;
+            else if (*p == '}' || *p == ']') {
+                depth--;
+                p++;
+                if (depth == 0) return p;
+                continue;
+            }
+            p++;
+        }
+        return NULL;
+    }
+    while (*p && *p != ',' && *p != '}' && *p != ']' &&
+           *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+        p++;
+    }
+    return p;
+}
+
+static const char *web_json_obj_value(const char *obj, const char *key) {
+    const char *p = web_json_skip_ws(obj);
+    if (!p || *p != '{') return NULL;
+    p = web_json_skip_ws(p + 1);
+    while (p && *p && *p != '}') {
+        if (*p != '"') return NULL;
+        const char *after_key = NULL;
+        char *k = web_json_parse_string_at(p, &after_key);
+        if (!k || !after_key) {
+            free(k);
+            return NULL;
+        }
+        p = web_json_skip_ws(after_key);
+        if (*p != ':') {
+            free(k);
+            return NULL;
+        }
+        p = web_json_skip_ws(p + 1);
+        if (strcmp(k, key) == 0) {
+            free(k);
+            return p;
+        }
+        free(k);
+        p = web_json_skip_value(p);
+        if (!p) return NULL;
+        p = web_json_skip_ws(p);
+        if (*p == ',') p = web_json_skip_ws(p + 1);
+    }
+    return NULL;
+}
+
+static char *web_json_obj_string(const char *obj, const char *key) {
+    const char *v = web_json_obj_value(obj, key);
+    if (!v || *v != '"') return NULL;
+    return web_json_parse_string_at(v, NULL);
+}
+
+typedef enum {
+    WEB_FETCH_IGNORE = 0,
+    WEB_FETCH_CONTINUE = 1,
+    WEB_FETCH_BLOCK = 2
+} web_fetch_action;
+
+typedef struct {
+    web_fetch_action action;
+    char *request_id;
+    char *url;
+    char *frame_id;
+    char err[256];
+} web_fetch_decision;
+
+static void web_fetch_decision_free(web_fetch_decision *d) {
+    if (!d) return;
+    free(d->request_id);
+    free(d->url);
+    free(d->frame_id);
+    d->request_id = NULL;
+    d->url = NULL;
+    d->frame_id = NULL;
+}
+
+static void web_cdp_inspect_fetch_paused(const char *msg, web_fetch_decision *out) {
+    memset(out, 0, sizeof(*out));
+    char *method = web_json_obj_string(msg, "method");
+    if (!method || strcmp(method, "Fetch.requestPaused") != 0) {
+        free(method);
+        out->action = WEB_FETCH_IGNORE;
+        return;
+    }
+    free(method);
+
+    const char *params = web_json_obj_value(msg, "params");
+    if (!params || *params != '{') {
+        out->action = WEB_FETCH_IGNORE;
+        return;
+    }
+    out->request_id = web_json_obj_string(params, "requestId");
+    if (!out->request_id || !out->request_id[0]) {
+        web_fetch_decision_free(out);
+        out->action = WEB_FETCH_IGNORE;
+        return;
+    }
+    out->frame_id = web_json_obj_string(params, "frameId");
+    char *rtype = web_json_obj_string(params, "resourceType");
+    const char *req = web_json_obj_value(params, "request");
+    if (req && *req == '{') {
+        out->url = web_json_obj_string(req, "url");
+    }
+
+    /* Validate Document navigations (initial request + every 3xx redirect hop);
+     * continue non-Document subresources without stalling Chrome. */
+    if (rtype && strcmp(rtype, "Document") != 0) {
+        free(rtype);
+        out->action = WEB_FETCH_CONTINUE;
+        return;
+    }
+    free(rtype);
+
+    if (!out->url || !p36_web_validate_url(out->url, out->err, sizeof(out->err))) {
+        if (!out->err[0]) {
+            web_set_err(out->err, sizeof(out->err),
+                        "visit_page blocked invalid redirect target");
+        }
+        out->action = WEB_FETCH_BLOCK;
+        return;
+    }
+    out->action = WEB_FETCH_CONTINUE;
+}
+
+static void web_cdp_handle_event(cdp_ws *ws, const char *msg) {
+    web_fetch_decision dec;
+    web_cdp_inspect_fetch_paused(msg, &dec);
+    if (dec.action == WEB_FETCH_IGNORE) {
+        web_fetch_decision_free(&dec);
+        return;
+    }
+
+    char *qid = web_json_quote(dec.request_id);
+    web_buf params = {0};
+    if (dec.action == WEB_FETCH_CONTINUE) {
+        web_buf_puts(&params, "{\"requestId\":");
+        web_buf_puts(&params, qid);
+        web_buf_puts(&params, "}");
+        char *params_s = web_buf_take(&params);
+        char send_err[160] = {0};
+        web_cdp_send_only(ws, "Fetch.continueRequest", params_s,
+                          send_err, sizeof(send_err));
+        free(params_s);
+    } else {
+        web_buf_puts(&params, "{\"requestId\":");
+        web_buf_puts(&params, qid);
+        web_buf_puts(&params, ",\"errorReason\":\"BlockedByClient\"}");
+        char *params_s = web_buf_take(&params);
+        char send_err[160] = {0};
+        web_cdp_send_only(ws, "Fetch.failRequest", params_s,
+                          send_err, sizeof(send_err));
+        free(params_s);
+
+        bool is_main = !ws->main_frame_id[0] ||
+                       (dec.frame_id && strcmp(dec.frame_id, ws->main_frame_id) == 0);
+        if (is_main && !ws->blocked) {
+            ws->blocked = true;
+            snprintf(ws->blocked_err, sizeof(ws->blocked_err), "%s", dec.err);
+        }
+    }
+    free(qid);
+    web_fetch_decision_free(&dec);
+}
+
+static bool web_cdp_wait_ms(cdp_ws *ws, int ms, char *err, size_t err_len) {
+    double deadline = web_now_sec() + (double)ms / 1000.0;
+    for (;;) {
+        if (web_set_cancel_err(ws ? ws->web : NULL, err, err_len)) return false;
+        if (ws && ws->blocked) {
+            web_set_err(err, err_len, "%s", ws->blocked_err);
+            return false;
+        }
+        double rem = deadline - web_now_sec();
+        if (rem <= 0.0) return true;
+        int slice = (int)(rem * 1000.0);
+        if (slice > 50) slice = 50;
+        if (slice < 1) slice = 1;
+        if (!ws || ws->fd < 0) {
+            usleep((useconds_t)slice * 1000u);
+            continue;
+        }
+        struct pollfd pfd = {.fd = ws->fd, .events = POLLIN};
+        int rc = poll(&pfd, 1, slice);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            web_set_err(err, err_len, "cdp poll failed: %s", strerror(errno));
+            return false;
+        }
+        if (rc > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
+            char *msg = web_ws_read_message(ws, err, err_len);
+            if (!msg) return false;
+            web_cdp_handle_event(ws, msg);
+            free(msg);
+        }
+    }
+}
+
 static char *web_cdp_eval_string(cdp_ws *ws, const char *expr,
                                  char *err, size_t err_len) {
     char *qexpr = web_json_quote(expr);
@@ -816,6 +1059,24 @@ static bool web_cdp_navigate(cdp_ws *ws, const char *url,
     char *resp = web_cdp_call(ws, "Page.navigate", params_s, err, err_len);
     free(params_s);
     if (!resp) return false;
+    if (ws->blocked) {
+        web_set_err(err, err_len, "%s", ws->blocked_err);
+        free(resp);
+        return false;
+    }
+    const char *res_obj = web_json_obj_value(resp, "result");
+    char *fid = (res_obj && *res_obj == '{') ? web_json_obj_string(res_obj, "frameId") : NULL;
+    if (fid) {
+        snprintf(ws->main_frame_id, sizeof(ws->main_frame_id), "%s", fid);
+        free(fid);
+    }
+    char *nav_err = (res_obj && *res_obj == '{') ? web_json_obj_string(res_obj, "errorText") : NULL;
+    if (nav_err) {
+        web_set_err(err, err_len, "navigation failed: %s", nav_err);
+        free(nav_err);
+        free(resp);
+        return false;
+    }
     free(resp);
     return true;
 }
@@ -857,13 +1118,16 @@ static bool web_wait_navigated_ready(cdp_ws *ws, const char *url,
         char *ready = NULL;
         long text_len = 0;
         bool ok = web_page_probe(ws, &href, &ready, &text_len, err, err_len);
+        if (ws->blocked) {
+            free(href);
+            free(ready);
+            web_set_err(err, err_len, "%s", ws->blocked_err);
+            return false;
+        }
         if (!ok) {
             free(href);
             free(ready);
-            if (!web_sleep_ms(ws ? ws->web : NULL, 250)) {
-                web_set_err(err, err_len, "interrupted");
-                return false;
-            }
+            if (!web_cdp_wait_ms(ws, 250, err, err_len)) return false;
             continue;
         }
 
@@ -881,15 +1145,10 @@ static bool web_wait_navigated_ready(cdp_ws *ws, const char *url,
         free(ready);
 
         if (saw_real_url && ready_state && text_len > 0 && stable >= 2) {
-            if (web_sleep_ms(ws ? ws->web : NULL, 500)) return true;
-            web_set_err(err, err_len, "interrupted");
-            return false;
+            return web_cdp_wait_ms(ws, 500, err, err_len);
         }
         if (saw_real_url && ready_state && i >= 24) return true;
-        if (!web_sleep_ms(ws ? ws->web : NULL, 250)) {
-            web_set_err(err, err_len, "interrupted");
-            return false;
-        }
+        if (!web_cdp_wait_ms(ws, 250, err, err_len)) return false;
     }
     return true;
 }
@@ -905,7 +1164,33 @@ static bool web_cdp_prepare_page(cdp_ws *ws, char *err, size_t err_len) {
                           "{\"enabled\":true}");
     web_cdp_call_optional(ws, "Emulation.setDeviceMetricsOverride",
                           "{\"width\":1365,\"height\":900,\"deviceScaleFactor\":1,\"mobile\":false}");
-    return web_wait_ready(ws, err, err_len);
+    if (!web_wait_ready(ws, err, err_len)) return false;
+
+    /* Intercept Document requests (initial load + every 3xx redirect hop) via
+     * CDP Fetch.enable so each hop is validated with p36_web_validate_url()
+     * before Fetch.continueRequest vs Fetch.failRequest("BlockedByClient").
+     *
+     * Chrome --host-resolver-rules is a browser-process startup flag, not a
+     * dynamic per-request CDP setting, and p36_web keeps an existing user
+     * browser alive rather than killing/restarting Chrome. CDP Fetch at the
+     * Request stage also cannot inspect or pin the resolved socket IP without
+     * routing Chrome through a local proxy. While CDP Fetch blocks redirect
+     * hops to file://, chrome://, 127.0.0.1, 169.254.169.254, RFC1918, local
+     * hostnames, and domains resolving to private IPs, a short-TTL DNS record
+     * that rebinds strictly between our getaddrinfo() check and Chromium's
+     * socket connect remains a known residual limitation. */
+    resp = web_cdp_call(
+        ws, "Fetch.enable",
+        "{\"patterns\":[{\"urlPattern\":\"*\",\"resourceType\":\"Document\",\"requestStage\":\"Request\"}]}",
+        err, err_len);
+    if (!resp) return false;
+    if (web_json_obj_value(resp, "error") != NULL) {
+        web_set_err(err, err_len, "CDP Fetch.enable failed");
+        free(resp);
+        return false;
+    }
+    free(resp);
+    return true;
 }
 
 static bool web_scroll_dynamic_page(cdp_ws *ws, char *err, size_t err_len) {
@@ -1277,9 +1562,8 @@ static char *web_run_page_js(p36_web *web, const char *url, const char *js,
     char *clicked = web_cdp_eval_string(&ws, web_click_google_consent_js, err, err_len);
     if (clicked && clicked[0]) {
         web_log(web, clicked);
-        if (!web_sleep_ms(web, 1500)) {
+        if (!web_cdp_wait_ms(&ws, 1500, err, err_len)) {
             free(clicked);
-            web_set_err(err, err_len, "interrupted");
             web_ws_close(&ws);
             web_close_tab(web, &tab);
             web_tab_free(&tab);
@@ -1287,10 +1571,11 @@ static char *web_run_page_js(p36_web *web, const char *url, const char *js,
         }
         char wait_err[160] = {0};
         if (!web_wait_navigated_ready(&ws, url, wait_err, sizeof(wait_err)) &&
-            web_err_is_interrupted(wait_err))
+            (ws.blocked || web_err_is_interrupted(wait_err)))
         {
             free(clicked);
-            web_set_err(err, err_len, "interrupted");
+            if (ws.blocked) web_set_err(err, err_len, "%s", ws.blocked_err);
+            else web_set_err(err, err_len, "interrupted");
             web_ws_close(&ws);
             web_close_tab(web, &tab);
             web_tab_free(&tab);
@@ -1304,6 +1589,23 @@ static char *web_run_page_js(p36_web *web, const char *url, const char *js,
         web_tab_free(&tab);
         return NULL;
     }
+    if (ws.blocked) {
+        web_set_err(err, err_len, "%s", ws.blocked_err);
+        web_ws_close(&ws);
+        web_close_tab(web, &tab);
+        web_tab_free(&tab);
+        return NULL;
+    }
+    char *final_href = web_cdp_eval_string(&ws, "location.href", err, err_len);
+    if (!final_href || !p36_web_validate_url(final_href, err, err_len)) {
+        free(final_href);
+        if (ws.blocked) web_set_err(err, err_len, "%s", ws.blocked_err);
+        web_ws_close(&ws);
+        web_close_tab(web, &tab);
+        web_tab_free(&tab);
+        return NULL;
+    }
+    free(final_href);
     char *out = web_cdp_eval_string(&ws, js, err, err_len);
     web_ws_close(&ws);
     web_close_tab(web, &tab);

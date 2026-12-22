@@ -188,8 +188,6 @@ static bool p36_hadamard_prepare(p36_vulkan_runtime *rt,
     uint32_t offset = 0;
     /* DIAGNOSTIC: measures the fusion ceiling by leaving had_q8 stale. */
     if (getenv("P36_VK_SKIP_HADAMARD")) return true;
-    /* DIAGNOSTIC: see p36_hadamard_prepare. */
-    if (getenv("P36_VK_SKIP_HADAMARD")) return true;
     if (!rt || !rt->had_q8 || !rt->had_signs) return false;
     if (!p36_hadamard_sign_offset(width, &offset)) return false;
     return p36_gpu_hadamard_prepare_tensor(rt->had_q8, src, rt->had_signs,

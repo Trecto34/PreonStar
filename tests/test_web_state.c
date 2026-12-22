@@ -160,10 +160,108 @@ static void test_url_validation(void) {
     unsetenv("P36_WEB_ALLOW_PRIVATE");
 }
 
+static void test_cdp_fetch_redirect_guard(void) {
+    unsetenv("P36_WEB_ALLOW_PRIVATE");
+    web_fetch_decision dec;
+
+    /* 1. Non-Fetch event or RPC response is ignored. */
+    web_cdp_inspect_fetch_paused("{\"id\":1,\"result\":{}}", &dec);
+    CHECK(dec.action == WEB_FETCH_IGNORE);
+    web_fetch_decision_free(&dec);
+
+    web_cdp_inspect_fetch_paused("{\"method\":\"Page.loadEventFired\",\"params\":{}}", &dec);
+    CHECK(dec.action == WEB_FETCH_IGNORE);
+    web_fetch_decision_free(&dec);
+
+    /* 2. Public Document URL is allowed (even when initiator carries a decoy "url" key). */
+    const char *public_evt =
+        "{\"method\":\"Fetch.requestPaused\",\"params\":{"
+        "\"requestId\":\"req-1\","
+        "\"frameId\":\"frame-main\","
+        "\"resourceType\":\"Document\","
+        "\"initiator\":{\"type\":\"other\",\"url\":\"http://127.0.0.1:1/decoy\"},"
+        "\"request\":{\"headers\":{\"Accept\":\"text/html\"},\"url\":\"https://93.184.216.34/page\"}"
+        "}}";
+    web_cdp_inspect_fetch_paused(public_evt, &dec);
+    CHECK(dec.action == WEB_FETCH_CONTINUE);
+    CHECK(dec.request_id && strcmp(dec.request_id, "req-1") == 0);
+    CHECK(dec.frame_id && strcmp(dec.frame_id, "frame-main") == 0);
+    CHECK(dec.url && strcmp(dec.url, "https://93.184.216.34/page") == 0);
+    web_fetch_decision_free(&dec);
+
+    /* 3. 302 redirect to loopback 127.0.0.1:8000 is blocked. */
+    const char *redir_loopback =
+        "{\"method\":\"Fetch.requestPaused\",\"params\":{"
+        "\"requestId\":\"req-2\","
+        "\"redirectedRequestId\":\"req-1\","
+        "\"frameId\":\"frame-main\","
+        "\"resourceType\":\"Document\","
+        "\"request\":{\"url\":\"http://127.0.0.1:8000/v1/models\",\"method\":\"GET\"}"
+        "}}";
+    web_cdp_inspect_fetch_paused(redir_loopback, &dec);
+    CHECK(dec.action == WEB_FETCH_BLOCK);
+    CHECK(dec.request_id && strcmp(dec.request_id, "req-2") == 0);
+    CHECK(strstr(dec.err, "blocked") != NULL);
+    web_fetch_decision_free(&dec);
+
+    /* 4. Redirect to file:///etc/passwd is blocked. */
+    const char *redir_file =
+        "{\"method\":\"Fetch.requestPaused\",\"params\":{"
+        "\"requestId\":\"req-3\","
+        "\"frameId\":\"frame-main\","
+        "\"resourceType\":\"Document\","
+        "\"request\":{\"url\":\"file:///etc/passwd\"}"
+        "}}";
+    web_cdp_inspect_fetch_paused(redir_file, &dec);
+    CHECK(dec.action == WEB_FETCH_BLOCK);
+    CHECK(strstr(dec.err, "http://") != NULL);
+    web_fetch_decision_free(&dec);
+
+    /* 5. Redirect to cloud metadata 169.254.169.254 is blocked. */
+    const char *redir_meta =
+        "{\"method\":\"Fetch.requestPaused\",\"params\":{"
+        "\"requestId\":\"req-4\","
+        "\"frameId\":\"frame-main\","
+        "\"resourceType\":\"Document\","
+        "\"request\":{\"url\":\"http://169.254.169.254/latest/meta-data/\"}"
+        "}}";
+    web_cdp_inspect_fetch_paused(redir_meta, &dec);
+    CHECK(dec.action == WEB_FETCH_BLOCK);
+    CHECK(strstr(dec.err, "blocked") != NULL);
+    web_fetch_decision_free(&dec);
+
+    /* 6. Redirect to chrome:// is blocked. */
+    const char *redir_chrome =
+        "{\"method\":\"Fetch.requestPaused\",\"params\":{"
+        "\"requestId\":\"req-5\","
+        "\"frameId\":\"frame-main\","
+        "\"resourceType\":\"Document\","
+        "\"request\":{\"url\":\"chrome://settings\"}"
+        "}}";
+    web_cdp_inspect_fetch_paused(redir_chrome, &dec);
+    CHECK(dec.action == WEB_FETCH_BLOCK);
+    CHECK(strstr(dec.err, "http://") != NULL);
+    web_fetch_decision_free(&dec);
+
+    /* 7. Non-Document subresources (e.g. Image) are continued without blocking. */
+    const char *img_evt =
+        "{\"method\":\"Fetch.requestPaused\",\"params\":{"
+        "\"requestId\":\"req-6\","
+        "\"frameId\":\"frame-main\","
+        "\"resourceType\":\"Image\","
+        "\"request\":{\"url\":\"https://cdn.example.invalid/logo.png\"}"
+        "}}";
+    web_cdp_inspect_fetch_paused(img_evt, &dec);
+    CHECK(dec.action == WEB_FETCH_CONTINUE);
+    CHECK(dec.request_id && strcmp(dec.request_id, "req-6") == 0);
+    web_fetch_decision_free(&dec);
+}
+
 int main(void) {
     test_stale_live_browser_is_stopped();
     test_exited_browser_is_reaped();
     test_url_validation();
+    test_cdp_fetch_redirect_guard();
     if (failures) { fprintf(stderr, "web state tests: %d failure(s)\n", failures); return 1; }
     puts("web state tests: ok");
     return 0;
