@@ -1,4 +1,5 @@
 #include "p36_memguard.h"
+#include "p36_hud_assets.h"
 
 static int g_mem_guard_cli_mib = -1;
 static volatile sig_atomic_t g_exit_on_device_loss = 0;
@@ -1753,7 +1754,34 @@ static void *client_main(void *arg) {
             http_request_free(&hr);
             goto next_req;
         }
-        /* Everything but OPTIONS and /health needs the key when one is set. */
+        {
+            static const struct {
+                const char *path;
+                const char *type;
+                const char *body;
+            } hud_routes[] = {
+                {"/hud", "text/html; charset=utf-8", P36_HUD_HTML},
+                {"/hud.css", "text/css; charset=utf-8", P36_HUD_CSS},
+                {"/hud.js", "application/javascript; charset=utf-8", P36_HUD_JS},
+            };
+            bool hud_handled = false;
+            if (!strcmp(hr.method, "GET")) {
+                for (size_t i = 0; i < sizeof(hud_routes) / sizeof(hud_routes[0]); i++) {
+                    if (!strcmp(hr.path, hud_routes[i].path)) {
+                        http_response_ex(fd, 200, hud_routes[i].type,
+                                         hud_routes[i].body,
+                                         P36_HUD_SECURITY_HEADERS);
+                        hud_handled = true;
+                        break;
+                    }
+                }
+            }
+            if (hud_handled) {
+                http_request_free(&hr);
+                goto next_req;
+            }
+        }
+        /* Everything but OPTIONS, /health, and /hud* needs the key when one is set. */
         if (!api_key_ok(hr.api_key)) {
             http_error_typed(fd, 401, "authentication_error", "Invalid API Key");
             http_request_free(&hr);

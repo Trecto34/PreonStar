@@ -1341,6 +1341,152 @@ static void test_tokenize_detokenize_apply_template_endpoints(void) {
     }
 }
 
+static void test_hud_routes_and_assets(void) {
+    /* 1. Static XSS/CSP/auth hygiene checks on embedded HUD assets */
+    TEST_ASSERT(strstr(P36_HUD_CSP, "'unsafe-inline'") == NULL);
+    TEST_ASSERT(strstr(P36_HUD_CSP, "'unsafe-eval'") == NULL);
+    TEST_ASSERT(strstr(P36_HUD_CSP, "script-src 'self'") != NULL);
+    TEST_ASSERT(strstr(P36_HUD_CSP, "style-src 'self'") != NULL);
+    TEST_ASSERT(strstr(P36_HUD_CSP, "img-src 'none'") != NULL);
+    TEST_ASSERT(strstr(P36_HUD_CSP, "frame-ancestors 'none'") != NULL);
+
+    TEST_ASSERT(strstr(P36_HUD_HTML, "<style") == NULL);
+    TEST_ASSERT(strstr(P36_HUD_HTML, "http://") == NULL);
+    TEST_ASSERT(strstr(P36_HUD_HTML, "https://") == NULL);
+    TEST_ASSERT(strstr(P36_HUD_HTML, "type=\"password\"") != NULL);
+
+    static const char *const js_forbidden[] = {
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "localStorage",
+        "sessionStorage",
+        "eval(",
+    };
+    for (size_t i = 0; i < sizeof(js_forbidden) / sizeof(js_forbidden[0]); i++) {
+        TEST_ASSERT(strstr(P36_HUD_JS, js_forbidden[i]) == NULL);
+    }
+    TEST_ASSERT(strstr(P36_HUD_JS, "createElement") != NULL);
+    TEST_ASSERT(strstr(P36_HUD_JS, "textContent") != NULL);
+    TEST_ASSERT(strstr(P36_HUD_JS, "Authorization") != NULL);
+    TEST_ASSERT(strstr(P36_HUD_JS, "Auth required (401)") != NULL);
+
+    /* 2. Live HTTP route tests with --api-key enabled:
+     *    /hud, /hud.css, /hud.js work unauthenticated with keep-alive + CSP;
+     *    /metrics, /slots, /props still enforce 401 without key and succeed with key. */
+    int old_n = g_n_api_keys;
+    char *old_k0 = g_api_keys[0];
+    bool old_cors = g_enable_cors;
+    int old_cors_n = g_n_cors_origins;
+
+    g_api_keys[0] = "hudsecret";
+    g_n_api_keys = 1;
+    g_enable_cors = false;
+    g_n_cors_origins = 0;
+
+    server s_hud;
+    memset(&s_hud, 0, sizeof(s_hud));
+    pthread_mutex_init(&s_hud.mu, NULL);
+    pthread_mutex_init(&s_hud.inference_mu, NULL);
+    pthread_cond_init(&s_hud.clients_cv, NULL);
+    s_hud.slot_count = 1;
+    s_hud.slots = xmalloc(sizeof(*s_hud.slots));
+    memset(s_hud.slots, 0, sizeof(*s_hud.slots));
+    s_hud.telemetry = telemetry_create(1);
+    s_hud.telemetry_enabled = true;
+    s_hud.slots_enabled = true;
+    s_hud.engine = (p36_engine *)0x1;
+
+    /* 2a. Keep-alive pipeline for /hud -> /hud.css -> /hud.js without API key */
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    static const char hud_reqs[] =
+        "GET /hud HTTP/1.1\r\nHost: x\r\n\r\n"
+        "GET /hud.css HTTP/1.1\r\nHost: x\r\n\r\n"
+        "GET /hud.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    TEST_ASSERT(send_all(sv[1], hud_reqs, sizeof(hud_reqs) - 1));
+    shutdown(sv[1], SHUT_WR);
+
+    client_arg *ca = xmalloc(sizeof(*ca));
+    ca->srv = &s_hud;
+    ca->fd = sv[0];
+    s_hud.clients = 1;
+    client_main(ca);
+
+    char *resp = read_socket_text(sv[1]);
+    const char *p_html = strstr(resp, "Content-Type: text/html; charset=utf-8\r\n");
+    const char *p_css = strstr(resp, "Content-Type: text/css; charset=utf-8\r\n");
+    const char *p_js = strstr(resp, "Content-Type: application/javascript; charset=utf-8\r\n");
+    TEST_ASSERT(p_html != NULL && p_css != NULL && p_js != NULL);
+    TEST_ASSERT(p_html < p_css && p_css < p_js);
+    TEST_ASSERT(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0);
+    TEST_ASSERT(strstr(p_html, "HTTP/1.1 200 OK\r\n") != NULL);
+    TEST_ASSERT(strstr(p_css, "HTTP/1.1 200 OK\r\n") != NULL);
+    TEST_ASSERT(strstr(resp, "Content-Security-Policy: " P36_HUD_CSP "\r\n") != NULL);
+    TEST_ASSERT(strstr(resp, "X-Content-Type-Options: nosniff\r\n") != NULL);
+    TEST_ASSERT(strstr(resp, "Referrer-Policy: no-referrer\r\n") != NULL);
+    TEST_ASSERT(strstr(p_css, "Content-Security-Policy: " P36_HUD_CSP "\r\n") != NULL);
+    TEST_ASSERT(strstr(p_js, "Content-Security-Policy: " P36_HUD_CSP "\r\n") != NULL);
+    TEST_ASSERT(strstr(p_html, "Connection: keep-alive\r\n") != NULL);
+    TEST_ASSERT(strstr(resp, "<title>p36 // live hud</title>") != NULL);
+    TEST_ASSERT(strstr(resp, ".topbar") != NULL);
+    TEST_ASSERT(strstr(resp, "pollOnce") != NULL);
+    free(resp);
+    close(sv[1]);
+
+    /* 2b. Unauthenticated /metrics, /slots, /props MUST still return 401 */
+    static const char *const protected_reqs[] = {
+        "GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        "GET /slots HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        "GET /props HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    };
+    for (size_t i = 0; i < sizeof(protected_reqs) / sizeof(protected_reqs[0]); i++) {
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        TEST_ASSERT(send_all(sv[1], protected_reqs[i], strlen(protected_reqs[i])));
+        shutdown(sv[1], SHUT_WR);
+        ca = xmalloc(sizeof(*ca));
+        ca->srv = &s_hud;
+        ca->fd = sv[0];
+        s_hud.clients = 1;
+        client_main(ca);
+        resp = read_socket_text(sv[1]);
+        TEST_ASSERT(strstr(resp, "HTTP/1.1 401 Unauthorized") != NULL);
+        free(resp);
+        close(sv[1]);
+    }
+
+    /* 2c. Authenticated /metrics and /slots succeed with 200 */
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    static const char authed_reqs[] =
+        "GET /metrics HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer hudsecret\r\n\r\n"
+        "GET /slots HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer hudsecret\r\nConnection: close\r\n\r\n";
+    TEST_ASSERT(send_all(sv[1], authed_reqs, sizeof(authed_reqs) - 1));
+    shutdown(sv[1], SHUT_WR);
+    ca = xmalloc(sizeof(*ca));
+    ca->srv = &s_hud;
+    ca->fd = sv[0];
+    s_hud.clients = 1;
+    client_main(ca);
+    resp = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+    TEST_ASSERT(strstr(resp, "llamacpp:prompt_tokens_total") != NULL);
+    TEST_ASSERT(strstr(resp, "[{\"id\":0") != NULL);
+    free(resp);
+    close(sv[1]);
+
+    telemetry_free(s_hud.telemetry);
+    free(s_hud.slots);
+    pthread_cond_destroy(&s_hud.clients_cv);
+    pthread_mutex_destroy(&s_hud.inference_mu);
+    pthread_mutex_destroy(&s_hud.mu);
+
+    g_api_keys[0] = old_k0;
+    g_n_api_keys = old_n;
+    g_enable_cors = old_cors;
+    g_n_cors_origins = old_cors_n;
+}
+
 static void test_telemetry_routes(void) {
     server s;
     memset(&s, 0, sizeof(s));
@@ -1413,6 +1559,7 @@ static void test_telemetry_routes(void) {
 
     test_telemetry_p36_metrics_suite();
     test_tokenize_detokenize_apply_template_endpoints();
+    test_hud_routes_and_assets();
 }
 
 static void test_telemetry_record_and_begin(void) {
