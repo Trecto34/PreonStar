@@ -3,6 +3,7 @@
 #include "p36_prompt_prefix.h"
 #include "p36_help.h"
 #include "p36_kvstore.h"
+#include "p36_image.h"
 #include "p36_web.h"
 #include "p36_remote.h"
 #include "linenoise.h"

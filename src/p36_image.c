@@ -126,6 +126,24 @@ static void p36_sha256_final(p36_sha256 *sha, uint8_t out[32]) {
     }
 }
 
+int p36_image_sha256_file(const char *path, uint8_t out[32]) {
+    if (!path || !out) return 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    p36_sha256 sha;
+    p36_sha256_init(&sha);
+    uint8_t buf[65536];
+    size_t got = 0;
+    int ok = 1;
+    while ((got = fread(buf, 1, sizeof(buf), fp)) > 0)
+        p36_sha256_update(&sha, buf, got);
+    if (ferror(fp)) ok = 0;
+    if (fclose(fp) != 0) ok = 0;
+    if (!ok) return 0;
+    p36_sha256_final(&sha, out);
+    return 1;
+}
+
 static void p36_image_error(char *error, size_t cap, const char *message) {
     if (!error || cap == 0) return;
     snprintf(error, cap, "%s", message);

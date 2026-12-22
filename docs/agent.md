@@ -95,8 +95,38 @@ session. `/strip <sha>` keeps its transcript and title but removes the KV
 payload. Switching to a stripped session rebuilds the KV cache by prefilling
 the saved text. `/compact` compacts the current context immediately. Exiting
 during generation stops the worker before asking whether to save. Sessions
-containing images cannot be saved yet, and declining to exit after a save
-failure returns to the current chat.
+containing images can be saved and resumed like text sessions; declining to
+exit after a save failure returns to the current chat.
+
+The checkpoint files use envelope version 2, which stays back-compatible with
+version 1 text-only saves (old files still load, and rewrites preserve a
+file's original version). Version 2 adds an optional vision binding block
+after the fixed header: the SHA-256 hash of every image in the session, the
+multimodal (M-RoPE) position metadata (token spans, grid dimensions, rope
+delta) and the SHA-256 identity of the mmproj sidecar. The session payload
+itself carries a matching vision state block (span identities plus the rope
+delta) after the layer data, so a load restores the multimodal position
+metadata instead of dropping it. Loading a vision-bound checkpoint verifies
+all of it before continuing: the mmproj identity against the loaded
+`--vision` sidecar, the envelope binding against the restored payload state,
+and every span record against the restored token history. Any mismatch —
+wrong projector, no `--vision` sidecar loaded, corrupt or tampered metadata —
+fails fast with a clear error instead of silently restoring an
+image-conditioned payload against different inputs.
+
+Vision checkpoints persist span *identities*, never embedding floats, which
+shapes what a restored session can do:
+
+- A resumed vision session can be **extended**: new turns and new images
+  continue from the restored KV rows at the correct M-RoPE positions (the
+  worker re-supplies the restored span identities on `/switch`).
+- It cannot be **rebuilt from scratch**: `/compact` on a resumed vision
+  session fails with a clear error (rebuilding would need the embedding
+  floats), and `/strip` refuses vision-bound checkpoints for the same
+  reason. A plain text sync of a prompt that contains image pad tokens is
+  likewise refused instead of embedding the pads as text.
+- `p36-server --kv-disk-dir` still skips vision sessions: the server's own
+  cache envelope has no vision binding block yet.
 
 ## Agent execution control
 

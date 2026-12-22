@@ -150,3 +150,5 @@ __pycache__/
 /tests/test_ramkv
 /tests/test_config_toml
 /dist/
+/tests/test_kvstore_vision
+/tests/test_payload_vision

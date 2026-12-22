@@ -12,10 +12,59 @@
 #define P36_KVSTORE_DEFAULT_MB 4096
 #define P36_KVSTORE_HIT_HALF_LIFE_SECONDS (6ull * 60ull * 60ull)
 
+/* KV file envelope versions.  Version 1 is the original text-only layout:
+ * [48-byte fixed header][u32 text_bytes][text][payload][trailers...].
+ * Version 2 adds an optional vision binding block between the fixed header
+ * and text_bytes (see p36_kvstore_vision_meta).  Readers accept both; writers
+ * emit the current version.  Rewrites of existing files (touch, trailer
+ * rewrite, agent strip) preserve the file's original version. */
+#define P36_KVSTORE_VERSION_LEGACY 1u
+#define P36_KVSTORE_VERSION        2u
+
 #define P36_KVSTORE_EXT_TOOL_MAP          (1u << 0)
 #define P36_KVSTORE_EXT_RESPONSES_VISIBLE (1u << 1)
 #define P36_KVSTORE_EXT_THINKING_VISIBLE  (1u << 2)
 #define P36_KVSTORE_EXT_SESSION_TITLE     (1u << 3)
+/* Set on version >= 2 files that carry a vision binding block: the checkpoint
+ * is only valid for the exact images, multimodal (M-RoPE) positions and mmproj
+ * projector it was saved with.  Loading it against anything else must fail
+ * fast instead of silently restoring garbage. */
+#define P36_KVSTORE_EXT_VISION           (1u << 4)
+
+/* Vision binding block (feature-gap #16).  Serialized right after the 48-byte
+ * fixed header, before the u32 text_bytes field, on version >= 2 files whose
+ * ext_flags carry P36_KVSTORE_EXT_VISION:
+ *
+ *   u32  magic  ('K','V','V','1' little-endian)
+ *   u32  block version (P36_KVSTORE_VISION_BLOCK_VERSION)
+ *   32   mmproj identity: raw SHA-256 over the vision sidecar file
+ *   i32  rope_delta: the M-RoPE position offset the images introduced
+ *   u32  image_count (1..P36_KVSTORE_VISION_MAX_IMAGES)
+ *   per image, 48 bytes:
+ *     32   image hash: raw SHA-256 fingerprint of the decoded image
+ *          (p36_vision_embedding.fingerprint)
+ *     u32  token_start, u32 token_count, u32 grid_width, u32 grid_height
+ *
+ * All integers little-endian.  The block binds the checkpoint to the exact
+ * image bytes, the multimodal position metadata and the projector that
+ * produced the image embeddings. */
+#define P36_KVSTORE_VISION_BLOCK_VERSION 1u
+#define P36_KVSTORE_VISION_MAX_IMAGES    64u
+
+typedef struct {
+    uint8_t fingerprint[32]; /* SHA-256 over the decoded image dimensions+RGB */
+    uint32_t token_start;
+    uint32_t token_count;
+    uint32_t grid_width;
+    uint32_t grid_height;
+} p36_kvstore_vision_image;
+
+typedef struct {
+    uint8_t mmproj_sha[32]; /* SHA-256 over the mmproj sidecar file */
+    int32_t rope_delta;
+    uint32_t image_count;
+    p36_kvstore_vision_image image[P36_KVSTORE_VISION_MAX_IMAGES];
+} p36_kvstore_vision_meta;
 
 typedef enum {
     P36_KVSTORE_REASON_UNKNOWN   = 0,
@@ -54,6 +103,13 @@ typedef struct {
     uint64_t payload_bytes;
     uint64_t text_bytes;
     uint64_t file_size;
+    /* Envelope version read from header byte 3 (1 = legacy text-only, 2 =
+     * current).  Rewrites must preserve it. */
+    uint8_t version;
+    /* Vision binding (version >= 2 with P36_KVSTORE_EXT_VISION). */
+    bool has_vision;
+    uint64_t vision_bytes; /* serialized size of the binding block */
+    p36_kvstore_vision_meta vision;
 } p36_kvstore_entry;
 
 typedef struct {
@@ -207,6 +263,28 @@ void p36_kvstore_fill_header(uint8_t h[P36_KVSTORE_FIXED_HEADER],
                              uint32_t tokens, uint32_t hits, uint32_t ctx_size,
                              uint64_t created_at, uint64_t last_used,
                              uint64_t payload_bytes);
+/* Same as p36_kvstore_fill_header but with an explicit envelope version, for
+ * rewrites that must preserve the version of an existing file. */
+void p36_kvstore_fill_header_version(uint8_t h[P36_KVSTORE_FIXED_HEADER],
+                                     uint8_t version,
+                                     uint8_t model_id, uint8_t quant_bits,
+                                     uint8_t reason, uint8_t ext_flags,
+                                     uint32_t tokens, uint32_t hits, uint32_t ctx_size,
+                                     uint64_t created_at, uint64_t last_used,
+                                     uint64_t payload_bytes);
+
+/* Vision binding block helpers (engine-free; see the format comment above).
+ * write/read serialize at the current file position; verify compares a saved
+ * binding against the live one and fails with a clear error on any mismatch
+ * (mmproj identity, image count, image hash, position metadata, rope delta). */
+uint64_t p36_kvstore_vision_block_bytes(const p36_kvstore_vision_meta *m);
+bool p36_kvstore_vision_write_block(FILE *fp, const p36_kvstore_vision_meta *m,
+                                    char *err, size_t errlen);
+bool p36_kvstore_vision_read_block(FILE *fp, p36_kvstore_vision_meta *m,
+                                   char *err, size_t errlen);
+bool p36_kvstore_vision_verify(const p36_kvstore_vision_meta *saved,
+                               const p36_kvstore_vision_meta *live,
+                               char *err, size_t errlen);
 bool p36_kvstore_touch_file(const char *path, uint32_t hits);
 bool p36_kvstore_sha_hex_name(const char *name, char sha[41]);
 void p36_kvstore_sha1_bytes_hex(const void *ptr, size_t len, char out[41]);

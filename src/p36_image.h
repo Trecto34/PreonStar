@@ -38,6 +38,10 @@ typedef struct {
 
 int p36_image_decode_memory(p36_image *out, const uint8_t *encoded,
                             size_t encoded_len, char *error, size_t error_cap);
+/* SHA-256 over a whole file, streamed in chunks (used to identify the mmproj
+ * vision sidecar for KV checkpoint vision binding).  Returns 0 on any I/O
+ * error; out holds the raw 32-byte digest on success. */
+int p36_image_sha256_file(const char *path, uint8_t out[32]);
 int p36_image_decode_file(p36_image *out, const char *path,
                           char *error, size_t error_cap);
 void p36_image_free(p36_image *image);

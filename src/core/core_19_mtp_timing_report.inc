@@ -1903,8 +1903,8 @@ static int p36_q4_payload_walk(p36_session *s, uint32_t rows, int mode, FILE *fp
 }
 #endif
 
-uint64_t p36_session_payload_bytes(p36_session *s) {
-    if (!s || s->vision_state) return 0;
+static uint64_t p36_session_payload_bytes_body(p36_session *s) {
+    if (!s) return 0;
     if (s->engine && s->engine->qpool) return q4pool_payload_bytes(s);   /* --qpool: S1 record + key, workers keep theirs */
     uint32_t rows = (uint32_t)s->checkpoint.len;
     bool typed = s->engine &&
@@ -1951,6 +1951,17 @@ uint64_t p36_session_payload_bytes(p36_session *s) {
     if (p36_payload_has_q4(s) &&
         p36_q4_payload_walk(s, rows, P36_Q4W_SIZE, NULL, &bytes, NULL, NULL, 0) != 0) return 0;
 #endif
+    return bytes;
+}
+
+uint64_t p36_session_payload_bytes(p36_session *s) {
+    uint64_t bytes = p36_session_payload_bytes_body(s);
+    /* Image-conditioned sessions append a vision state block after the layer
+     * data (p36_session_save_payload); include it in the estimate. */
+    if (bytes && s && s->vision_state && s->vision_count > 0 &&
+        s->vision_count <= P36_PAYLOAD_VISION_MAX_SPANS)
+        bytes += P36_PAYLOAD_VISION_FIXED_BYTES +
+                 (uint64_t)s->vision_count * P36_PAYLOAD_VISION_SPAN_BYTES;
     return bytes;
 }
 
@@ -2007,7 +2018,7 @@ int p36_session_stage_payload(p36_session *s, p36_session_payload_file *out,
         p36_payload_set_err(err, errlen, "a Qwen4 stage session has no full-model payload");
         return 1;
     }
-    if (!s || !s->checkpoint_valid || s->vision_state) {
+    if (!s || !s->checkpoint_valid) {
         p36_payload_set_err(err, errlen, "session has no valid checkpoint to stage");
         return 1;
     }
@@ -2063,7 +2074,7 @@ int p36_session_stage_payload(p36_session *s, p36_session_payload_file *out,
     return 0;
 }
 
-int p36_session_save_payload(p36_session *s, FILE *fp, char *err, size_t errlen) {
+static int p36_session_save_payload_body(p36_session *s, FILE *fp, char *err, size_t errlen) {
     if (!s || !fp) {
         if (err && errlen) snprintf(err, errlen, "invalid payload save arguments");
         return 1;
@@ -2075,10 +2086,6 @@ int p36_session_save_payload(p36_session *s, FILE *fp, char *err, size_t errlen)
     if (s->engine && s->engine->qpool) return q4pool_payload_save(s, fp, err, errlen) == 0 ? 0 : 1;   /* pool payload */
     if (p36_session_is_qwen4_stage(s)) {
         p36_payload_set_err(err, errlen, "a Qwen4 stage session has no full-model payload");
-        return 1;
-    }
-    if (s->vision_state) {
-        p36_payload_set_err(err, errlen, "image-conditioned checkpoints are not persistent");
         return 1;
     }
     /* A cheap rewind to the start of the verified tail restores the state but not
@@ -2226,6 +2233,113 @@ int p36_session_save_payload(p36_session *s, FILE *fp, char *err, size_t errlen)
         p36_q4_payload_walk(s, rows, P36_Q4W_WRITE, fp, NULL, NULL, err, errlen) != 0) return 1;
     return 0;
 #endif
+}
+
+/* Public save entry point: the layer data from the body, then — for an
+ * image-conditioned session — the vision state block (span identities and
+ * the M-RoPE rope delta) so a load can restore the multimodal position
+ * metadata instead of dropping it.  The block carries identity metadata
+ * only, never embedding floats; see p36_payload_vision.h. */
+int p36_session_save_payload(p36_session *s, FILE *fp, char *err, size_t errlen) {
+    if (s && s->vision_state) {
+        if (s->vision_open) {
+            p36_payload_set_err(err, errlen, "cannot save a session while an image is being prefilled");
+            return 1;
+        }
+        if (s->engine && s->engine->qpool) {
+            p36_payload_set_err(err, errlen, "vision checkpoints are not supported on a qpool session");
+            return 1;
+        }
+        if (s->vision_count == 0 || s->vision_count > P36_PAYLOAD_VISION_MAX_SPANS ||
+            !s->vision_spans) {
+            p36_payload_set_err(err, errlen, "session vision state has no recordable spans");
+            return 1;
+        }
+    }
+    int rc = p36_session_save_payload_body(s, fp, err, errlen);
+    if (rc != 0) return rc;
+    if (s->vision_state) {
+        p36_payload_vision v;
+        memset(&v, 0, sizeof(v));
+        v.rope_delta = s->rope_delta;
+        v.count = (uint32_t)s->vision_count;
+        for (size_t i = 0; i < s->vision_count; i++) {
+            const p36_vision_span *sp = &s->vision_spans[i];
+            v.span[i].token_start = sp->token_start;
+            v.span[i].token_count = sp->embedding.token_count;
+            v.span[i].grid_width = sp->embedding.grid_width;
+            v.span[i].grid_height = sp->embedding.grid_height;
+            memcpy(v.span[i].fingerprint, sp->embedding.fingerprint, 32);
+        }
+        if (p36_payload_vision_write(fp, &v, err, errlen) != 0) return 1;
+    }
+    return 0;
+}
+
+/* Validate a loaded vision state block against the restored token history
+ * and install it on the session.  Mirrors the span checks
+ * p36_session_sync_vision runs on live input, so a corrupt or tampered
+ * block fails fast instead of restoring position metadata that does not
+ * match the KV rows. */
+static int p36_session_restore_vision(p36_session *s, const p36_payload_vision *v,
+                                      char *err, size_t errlen) {
+    if (!p36_engine_has_vision(s->engine) ||
+        !p36_engine_uses_vulkan_runtime(s->engine)) {
+        p36_payload_set_err(err, errlen,
+            "image-conditioned checkpoint requires the Vulkan backend with a --vision sidecar loaded");
+        return 1;
+    }
+    const int pad = s->engine->vocab.image_pad_id;
+    const int vstart = s->engine->vocab.vision_start_id;
+    const int vend = s->engine->vocab.vision_end_id;
+    if (pad < 0 || vstart < 0 || vend < 0) {
+        p36_payload_set_err(err, errlen, "checkpoint vision block but the model vocabulary has no image tokens");
+        return 1;
+    }
+    const uint32_t rows = (uint32_t)s->checkpoint.len;
+    uint64_t previous_end = 0;
+    for (uint32_t k = 0; k < v->count; k++) {
+        const p36_payload_vision_span *sp = &v->span[k];
+        const uint64_t end = (uint64_t)sp->token_start + sp->token_count;
+        if (!sp->token_count || !sp->grid_width || !sp->grid_height ||
+            (uint64_t)sp->grid_width * sp->grid_height != sp->token_count ||
+            sp->token_start == 0 || sp->token_start - 1u < previous_end ||
+            end >= (uint64_t)rows ||
+            s->checkpoint.v[sp->token_start - 1u] != vstart ||
+            s->checkpoint.v[end] != vend) {
+            p36_payload_set_err(err, errlen, "checkpoint vision span does not match its token history");
+            return 1;
+        }
+        for (uint64_t i = sp->token_start; i < end; i++) {
+            if (s->checkpoint.v[i] != pad) {
+                p36_payload_set_err(err, errlen, "checkpoint vision span does not cover image tokens");
+                return 1;
+            }
+        }
+        previous_end = end + 1;
+    }
+    p36_vision_span *spans = malloc((size_t)v->count * sizeof(*spans));
+    if (!spans) {
+        p36_payload_set_err(err, errlen, "out of memory restoring vision state");
+        return 1;
+    }
+    for (uint32_t k = 0; k < v->count; k++) {
+        memset(&spans[k], 0, sizeof(spans[k]));
+        spans[k].token_start = v->span[k].token_start;
+        spans[k].embedding.token_count = v->span[k].token_count;
+        spans[k].embedding.grid_width = v->span[k].grid_width;
+        spans[k].embedding.grid_height = v->span[k].grid_height;
+        memcpy(spans[k].embedding.fingerprint, v->span[k].fingerprint, 32);
+        /* embedding.data stays NULL: identity metadata only, exactly what a
+         * live sync_vision stores; embedding floats are never persisted. */
+    }
+    free(s->vision_spans);
+    s->vision_spans = spans;
+    s->vision_count = v->count;
+    s->rope_delta = v->rope_delta;
+    s->vision_state = true;
+    s->vision_open = false;
+    return 0;
 }
 
 static int p36_session_load_payload_impl(p36_session *s, FILE *fp, uint64_t payload_bytes, char *err, size_t errlen) {
@@ -2449,9 +2563,19 @@ static int p36_session_load_payload_impl(p36_session *s, FILE *fp, uint64_t payl
 #endif
     }
     if (remaining != 0) {
-        p36_payload_set_err(err, errlen, "trailing bytes in session payload");
-        p36_session_invalidate(s);
-        return 1;
+        /* Optional vision state block, appended by p36_session_save_payload
+         * for image-conditioned sessions.  Payloads written before it existed
+         * end exactly after the layer data (remaining == 0) and load
+         * unchanged; readers from before this block existed reject vision
+         * payloads with their "trailing bytes in session payload" error
+         * instead of misreading them. */
+        p36_payload_vision v;
+        if (p36_payload_vision_read(fp, remaining, &v, err, errlen) != 0 ||
+            p36_session_restore_vision(s, &v, err, errlen) != 0) {
+            p36_session_invalidate(s);
+            return 1;
+        }
+        remaining = 0;
     }
     s->checkpoint_valid = true;
     return 0;
