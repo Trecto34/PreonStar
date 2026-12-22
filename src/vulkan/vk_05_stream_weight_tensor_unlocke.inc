@@ -338,6 +338,7 @@ int p36_gpu_init(void) {
         pthread_mutex_unlock(&p36_vk_mu);
         return 1;
     }
+    uint64_t lp_vk_t0 = p36_load_prof_enabled() ? p36_load_prof_now_ns() : 0;
 
     memset(&p36_vk, 0, sizeof(p36_vk));
     if (!getcwd(p36_vk.shader_root, sizeof(p36_vk.shader_root)))
@@ -991,6 +992,7 @@ int p36_gpu_init(void) {
     p36_vk_stream_profile_init();
     if (getenv("P36_VK_PROF") || getenv("P36_VK_PROF_KERNEL") || getenv("P36_VK_PROF_OP") ||
         getenv("P36_VK_PROF_WG_HIST")) atexit(p36_vk_prof_report);
+    if (lp_vk_t0) p36_load_prof_log("vk_instance_device", p36_load_prof_elapsed_ms(lp_vk_t0), 0);
     pthread_mutex_unlock(&p36_vk_mu);
     return 1;
 

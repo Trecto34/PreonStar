@@ -965,8 +965,14 @@ static void p36_vk_prepare_dense_kernels(void) {
     };
     if (!p36_vk_env_default_on("P36_VK_PREPARE_DENSE")) return;
     pthread_mutex_lock(&p36_vk_mu);
+    uint64_t lp_t0 = p36_load_prof_enabled() ? p36_load_prof_now_ns() : 0;
+    uint64_t lp_b0 = p36_vk_load_prof_shader_bytes;
     for (uint32_t i = 0; i < sizeof(kernels) / sizeof(kernels[0]); i++) {
         if (!p36_vk_kernel_init(kernels[i])) break;
+    }
+    if (lp_t0) {
+        p36_load_prof_log("vk_shaders_load", p36_load_prof_elapsed_ms(lp_t0),
+                          p36_vk_load_prof_shader_bytes - lp_b0);
     }
     pthread_mutex_unlock(&p36_vk_mu);
 }

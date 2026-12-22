@@ -15,6 +15,57 @@
 /* Forward helper p36_tensor_is_bcq is defined in core_00_f16_to_f32.inc. */
 
 #include "p36_bcq_ple_check.h"
+#include "p36_load_prof.h"
+
+typedef struct {
+    uint64_t total_t0;
+    uint64_t manifest_ns;
+    uint64_t manifest_bytes;
+    uint64_t vocab_ns;
+    uint64_t shard_ns;
+    uint64_t shard_bytes;
+    uint64_t host_ns;
+    uint64_t host_bytes;
+    uint64_t vk_ns;
+    uint64_t vk_bytes;
+    uint64_t ple_ns;
+    uint64_t ple_bytes;
+    uint64_t mtp_ns;
+    uint64_t mtp_bytes;
+    uint64_t shaders_ns;
+} bcq_load_prof_acc;
+
+static void bcq_load_prof_finish(const bcq_load_prof_acc *a, uint64_t total_bytes) {
+    if (!a || !a->total_t0) return;
+    double total_ms    = p36_load_prof_elapsed_ms(a->total_t0);
+    double manifest_ms = p36_load_prof_ns_to_ms(a->manifest_ns);
+    double vocab_ms    = p36_load_prof_ns_to_ms(a->vocab_ns);
+    double shard_ms    = p36_load_prof_ns_to_ms(a->shard_ns);
+    double host_ms     = p36_load_prof_ns_to_ms(a->host_ns);
+    double vk_ms       = p36_load_prof_ns_to_ms(a->vk_ns);
+    double ple_ms      = p36_load_prof_ns_to_ms(a->ple_ns);
+    double mtp_ms      = p36_load_prof_ns_to_ms(a->mtp_ns);
+    double shaders_ms  = p36_load_prof_ns_to_ms(a->shaders_ns);
+    p36_load_prof_log("bcq_manifest_parse", manifest_ms, a->manifest_bytes);
+    p36_load_prof_log("bcq_vocab_load", vocab_ms, 0u);
+    p36_load_prof_log("bcq_shard_read", shard_ms, a->shard_bytes);
+    p36_load_prof_log("bcq_host_transform", host_ms, a->host_bytes);
+    p36_load_prof_log("bcq_vk_upload", vk_ms, a->vk_bytes);
+    p36_load_prof_log("bcq_ple_mmap", ple_ms, a->ple_bytes);
+    p36_load_prof_log("bcq_mtp_load", mtp_ms, a->mtp_bytes);
+    const p36_load_prof_phase phases[] = {
+        { "manifest", manifest_ms, a->manifest_bytes },
+        { "vocab", vocab_ms, 0u },
+        { "shard_read", shard_ms, a->shard_bytes },
+        { "host_xform", host_ms, a->host_bytes },
+        { "vk_upload", vk_ms, a->vk_bytes },
+        { "ple_mmap", ple_ms, a->ple_bytes },
+        { "mtp", mtp_ms, a->mtp_bytes },
+        { "vk_shaders", shaders_ms, 0u },
+    };
+    p36_load_prof_summary("bcq_total", "bcq_unaccounted", total_ms, total_bytes,
+                          phases, sizeof(phases) / sizeof(phases[0]));
+}
 
 static bool p36_bcq_is_dir(const char *path) {
     struct stat st;
@@ -731,6 +782,7 @@ typedef struct {
 
     bcq_lmeta layers[P36_MAX_LAYER];
     uint32_t n_layer_entries;
+    uint64_t json_bytes;
 } bcq_manifest;
 
 static bool bcq_parse_f64_1d(bcq_jcur *c, double *out, uint32_t n) {
@@ -762,6 +814,7 @@ static bool bcq_parse_manifest(bcq_manifest *mf, const char *dir) {
     char *jtxt = bcq_read_file(path, &jlen);
     free(path);
     if (!jtxt) return false;
+    mf->json_bytes = (uint64_t)jlen;
 
     bcq_jcur c = { jtxt, jtxt + jlen };
     char *kbuf = NULL, *fbuf = NULL, *sbuf = NULL;
@@ -1288,7 +1341,10 @@ static void bcq_qwen4_merge_other(p36_qwen4_weights *q, const p36_qwen4_weights 
 }
 
 static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options *opt,
-                                         bcq_manifest *mf, const char *dir, double t0) {
+                                         bcq_manifest *mf, const char *dir, double t0,
+                                         bcq_load_prof_acc *lp) {
+    const bool lp_on = lp && lp->total_t0 != 0;
+    uint64_t lp_sub = lp_on ? p36_load_prof_now_ns() : 0;
     if (mf->n_layers != P36_SHAPE_INKLING2_MINI.n_layer || !mf->has_cb) {
         fprintf(stderr, "p36: BCQ Inkling2: invalid n_layers=%u or missing codebooks\n", mf->n_layers);
         return false;
@@ -1375,6 +1431,7 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
     }
 
     if (!p36_bcq_vocab_load(&e->vocab, dir, gen_eos_id)) return false;
+    if (lp_on) lp->vocab_ns += p36_load_prof_now_ns() - lp_sub;
 
     size_t dlen = strlen(dir);
     char *trunk_path = xmalloc(dlen + 32);
@@ -1384,12 +1441,17 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
     bcq_st_file trunk_st, head_st;
     memset(&head_st, 0, sizeof(head_st));
     head_st.fd = -1;
+    if (lp_on) lp_sub = p36_load_prof_now_ns();
     if (!bcq_st_open(&trunk_st, trunk_path) || !bcq_st_open(&head_st, head_path)) {
         fprintf(stderr, "p36: BCQ Inkling2: cannot open trunk/head safetensors in %s\n", dir);
         bcq_st_close(&trunk_st, false);
         bcq_st_close(&head_st, false);
         free(trunk_path); free(head_path);
         return false;
+    }
+    if (lp_on) {
+        lp->shard_ns += p36_load_prof_now_ns() - lp_sub;
+        lp->shard_bytes += trunk_st.file_size + head_st.file_size;
     }
     free(trunk_path); free(head_path);
 
@@ -1457,6 +1519,7 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
     }
 
     /* Global raw F32 tensors */
+    if (lp_on) lp_sub = p36_load_prof_now_ns();
     iw->token_embd_norm   = bcq_copy_raw_tensor(&rb, &trunk_st, mf, "embed_tokens.embed_norm.weight", P36_TENSOR_F32, 1, hp->n_embd, 0, 0);
     iw->output_norm       = bcq_copy_raw_tensor(&rb, &trunk_st, mf, "norm.weight", P36_TENSOR_F32, 1, hp->n_embd, 0, 0);
     iw->output_res_query  = bcq_copy_raw_tensor(&rb, &trunk_st, mf, "final_input.query", P36_TENSOR_F32, 1, hp->n_embd, 0, 0);
@@ -1532,14 +1595,19 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
     e->model.map = rb.buf;
     e->model.size = rb.used;
     e->model.file_size = rb.used;
+    if (lp_on) {
+        lp->host_ns += p36_load_prof_now_ns() - lp_sub;
+        lp->host_bytes += rb.used;
+    }
 
-#ifndef P36_NO_GPU
     uint64_t total_gpu_bytes = 0;
+#ifndef P36_NO_GPU
     if (p36_backend_uses_graph(opt->backend)) {
         if (!p36_gpu_init()) {
             bcq_st_close(&trunk_st, false);
             return false;
         }
+        if (lp_on) lp_sub = p36_load_prof_now_ns();
         p36_gpu_bcq_reset();
 
         uint32_t n_signs = 0;
@@ -1587,6 +1655,10 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
             free(plan); bcq_st_close(&trunk_st, false); return false;
         }
         free(plan);
+        if (lp_on) {
+            lp->vk_ns += p36_load_prof_now_ns() - lp_sub;
+            lp_sub = p36_load_prof_now_ns();
+        }
 
         uint32_t cb_gu[P36_BCQ_CB_WORDS] = {0}, cb_dn[P36_BCQ_CB_WORDS] = {0};
         for (int i = 0; i < 16; i++) {
@@ -1612,6 +1684,11 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
         }
         if (!p36_gpu_bcq_set_codebooks(cb_gu, cb_dn)) {
             bcq_st_close(&trunk_st, false); return false;
+        }
+        if (lp_on) {
+            lp->vk_ns += p36_load_prof_now_ns() - lp_sub;
+            lp->vk_bytes += P36_BCQ_CB_WORDS * 2u * sizeof(uint32_t);
+            lp_sub = p36_load_prof_now_ns();
         }
 
         bcq_sign_entry *sign_tab = xcalloc(n_signs ? n_signs : 1u, sizeof(*sign_tab));
@@ -1640,9 +1717,22 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
             si_idx++;
         }
         if (signs_packed) {
+            if (lp_on) {
+                lp->host_ns += p36_load_prof_now_ns() - lp_sub;
+                lp->host_bytes += (uint64_t)s_off * sizeof(uint32_t);
+                lp_sub = p36_load_prof_now_ns();
+            }
             bool sok = p36_gpu_bcq_set_signs(signs_packed, s_off) != 0;
             free(signs_packed);
             if (!sok) { free(sign_tab); bcq_st_close(&trunk_st, false); return false; }
+            if (lp_on) {
+                lp->vk_ns += p36_load_prof_now_ns() - lp_sub;
+                lp->vk_bytes += (uint64_t)s_off * sizeof(uint32_t);
+                lp_sub = p36_load_prof_now_ns();
+            }
+        } else if (lp_on) {
+            lp->host_ns += p36_load_prof_now_ns() - lp_sub;
+            lp_sub = p36_load_prof_now_ns();
         }
 
         for (uint32_t ip = 0; ip < hp->n_phys_layer; ip++) {
@@ -1689,14 +1779,20 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
         } else {
             iw->output = bcq_upload_dense_tensor(&rb, &head_st, mf, "lm_head.weight", sign_tab, n_signs, D, hp->n_vocab_padded);
         }
+        if (lp_on) {
+            lp->vk_ns += p36_load_prof_now_ns() - lp_sub;
+            lp_sub = p36_load_prof_now_ns();
+        }
 
         bcq_st_close(&trunk_st, true);
+        if (lp_on) lp->shard_ns += p36_load_prof_now_ns() - lp_sub;
 
         char *epath = xmalloc(dlen + 64);
         for (uint32_t ip = 0; ip < hp->n_phys_layer; ip++) {
             const bcq_lmeta *lm = &mf->layers[ip];
             snprintf(epath, dlen + 64, "%s/%s", dir, lm->experts_file);
             bcq_st_file est;
+            if (lp_on) lp_sub = p36_load_prof_now_ns();
             if (!bcq_st_open(&est, epath)) {
                 fprintf(stderr, "p36: BCQ Inkling2: cannot open %s\n", epath);
                 free(epath); free(sign_tab); return false;
@@ -1732,15 +1828,26 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
             }
             uint32_t gu_soff = lm->gu_rot ? bcq_find_signs_off(sign_tab, n_signs, lm->gu_signs_key, true) : 0u;
             uint32_t dn_soff = lm->dn_rot ? bcq_find_signs_off(sign_tab, n_signs, lm->dn_signs_key, true) : 0u;
+            if (lp_on) {
+                lp->shard_ns += p36_load_prof_now_ns() - lp_sub;
+                lp->shard_bytes += est.file_size;
+                lp_sub = p36_load_prof_now_ns();
+            }
             int rok = p36_gpu_bcq_register_moe_layer(ip, bptr, bbytes, eptr, hp->n_expert * 8u,
                                                      D, hp->n_ff_exp, gu_bytes, dn_bytes,
                                                      gu_soff, lm->gu_rot, dn_soff, lm->dn_rot);
+            if (lp_on) {
+                lp->vk_ns += p36_load_prof_now_ns() - lp_sub;
+                lp_sub = p36_load_prof_now_ns();
+            }
             bcq_st_close(&est, true);
+            if (lp_on) lp->shard_ns += p36_load_prof_now_ns() - lp_sub;
             if (!rok) {
                 fprintf(stderr, "p36: BCQ Inkling2: GPU upload failed for layer %u experts\n", ip);
                 free(epath); free(sign_tab); return false;
             }
         }
+        if (lp_on) lp->vk_bytes += total_gpu_bytes;
         free(epath);
         free(sign_tab);
     } else {
@@ -1762,16 +1869,25 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
     e->expert_weights_scale = hp->expert_weights_scale;
     e->mtp_expert_weights_scale = hp->expert_weights_scale;
 
+    if (lp_on) lp_sub = p36_load_prof_now_ns();
     if (!p36_inkling2_harmonic_init(e, opt)) return false;
+    if (lp_on) lp->host_ns += p36_load_prof_now_ns() - lp_sub;
 
 #ifndef P36_NO_GPU
     if (p36_backend_uses_graph(opt->backend)) {
         p36_gpu_set_quality(opt->quality);
+        if (lp_on) lp_sub = p36_load_prof_now_ns();
         p36_gpu_set_dense_model(false);
+        if (lp_on) lp->shaders_ns += p36_load_prof_now_ns() - lp_sub;
         p36_gpu_set_ssd_streaming(false);
+        if (lp_on) lp_sub = p36_load_prof_now_ns();
         if (!p36_vulkan_set_model_spans(e)) return false;
         p36_vulkan_prewarm_weights(e);
         if (!p36_gpu_finish_model_cache()) return false;
+        if (lp_on) {
+            lp->vk_ns += p36_load_prof_now_ns() - lp_sub;
+            lp->vk_bytes += e->model.bcq_raw_size;
+        }
         fprintf(stderr, "p36: BCQ Inkling-2-Mini loaded: %s (%.2f GiB GPU weights + %.1f MiB raw arena in %.2fs)\n",
                 e->model.bcq_model_name,
                 (double)total_gpu_bytes / 1073741824.0,
@@ -1779,6 +1895,7 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
                 p36_now_sec() - t0);
     }
 #endif
+    bcq_load_prof_finish(lp, total_gpu_bytes + e->model.bcq_raw_size);
     g_p36_bcq_live++;
     return true;
 }
@@ -1786,10 +1903,20 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
 static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
     const char *dir = opt->model_path;
     double t0 = p36_now_sec();
+    const bool lp_on = p36_load_prof_enabled();
+    bcq_load_prof_acc lp;
+    memset(&lp, 0, sizeof(lp));
+    if (lp_on) lp.total_t0 = p36_load_prof_now_ns();
+    uint64_t lp_sub = lp_on ? lp.total_t0 : 0;
     bcq_manifest mf;
     if (!bcq_parse_manifest(&mf, dir)) {
         fprintf(stderr, "p36: BCQ: failed to parse %s/bcq.json\n", dir);
         return false;
+    }
+    if (lp_on) {
+        lp.manifest_ns = p36_load_prof_now_ns() - lp_sub;
+        lp.manifest_bytes = mf.json_bytes;
+        lp_sub = p36_load_prof_now_ns();
     }
     if (mf.format_version != 1) {
         fprintf(stderr, "p36: BCQ: unsupported format_version %" PRId64 " (expected 1)\n", mf.format_version);
@@ -1803,7 +1930,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         return false;
     }
     if (strcmp(mf.arch, "inkling2_loop") == 0) {
-        bool ok = p36_bcq_engine_load_inkling2(e, opt, &mf, dir, t0);
+        bool ok = p36_bcq_engine_load_inkling2(e, opt, &mf, dir, t0, lp_on ? &lp : NULL);
         free(mf.tensors);
         return ok;
     }
@@ -1985,6 +2112,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         free(mf.tensors);
         return false;
     }
+    if (lp_on) lp.vocab_ns += p36_load_prof_now_ns() - lp_sub;
 
     /* Open trunk.safetensors & head.safetensors */
     size_t dlen = strlen(dir);
@@ -1997,6 +2125,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
     const bool st_head = st_first || st_last;
     memset(&head_st, 0, sizeof(head_st));
     head_st.fd = -1;
+    if (lp_on) lp_sub = p36_load_prof_now_ns();
     if (!bcq_st_open(&trunk_st, trunk_path)) {
         fprintf(stderr, "p36: BCQ: cannot open %s\n", trunk_path);
         free(trunk_path); free(head_path); free(mf.tensors);
@@ -2007,6 +2136,10 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         bcq_st_close(&trunk_st, false);
         free(trunk_path); free(head_path); free(mf.tensors);
         return false;
+    }
+    if (lp_on) {
+        lp.shard_ns += p36_load_prof_now_ns() - lp_sub;
+        lp.shard_bytes += trunk_st.file_size + (st_head ? head_st.file_size : 0u);
     }
     free(trunk_path);
     free(head_path);
@@ -2051,6 +2184,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
     }
 
     /* Copy raw trunk tensors into host arena */
+    if (lp_on) lp_sub = p36_load_prof_now_ns();
     if (st_last) {
     q->output_hc_norm = bcq_copy_raw_tensor(&rb, &trunk_st, &mf, "hyper_connection_mixer.hc_norm.weight",
                                             P36_TENSOR_F32, 1, P36_Q4_HC * P36_N_EMBD, 0, 0);
@@ -2128,6 +2262,10 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             l->ssm_norm = bcq_copy_raw_tensor(&rb, &trunk_st, &mf, nm, P36_TENSOR_F32, 1, P36_N_SSM_STATE, 0, 0);
         }
     }
+    if (lp_on) {
+        lp.host_ns += p36_load_prof_now_ns() - lp_sub;
+        lp.host_bytes += rb.used;
+    }
 
     /* Optional Qwen4 BCQ MTP companion pack (opened before finalizing raw arena so norms prewarm together) */
     bcq_st_file mtp_st;
@@ -2136,6 +2274,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
     char *mtp_path_buf = NULL;
 #ifndef P36_NO_GPU
     if (p36_backend_uses_graph(opt->backend) && st_last) {   /* MTP lives on the last stage */
+        if (lp_on) lp_sub = p36_load_prof_now_ns();
         if (opt->mtp_path && opt->mtp_path[0]) {
             mtp_path_buf = p36_strdup(opt->mtp_path);
         } else if (opt->mtp_draft_tokens > 1) {
@@ -2171,7 +2310,9 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             ml->attn_k_norm        = bcq_mtp_copy_f32(&rb, &mtp_st, "mtp__layers__0__self_attn__k_norm__weight", P36_N_HEAD_DIM);
             mql->idx_q_norm        = bcq_mtp_copy_f32(&rb, &mtp_st, "mtp__layers__0__self_attn__indexer__q_layernorm__weight", 128u);
             mql->idx_k_norm        = bcq_mtp_copy_f32(&rb, &mtp_st, "mtp__layers__0__self_attn__indexer__k_layernorm__weight", 128u);
+            if (lp_on) lp.mtp_bytes = mtp_st.file_size;
         }
+        if (lp_on) lp.mtp_ns += p36_load_prof_now_ns() - lp_sub;
     }
 #endif
 
@@ -2182,9 +2323,10 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
     e->model.size = rb.used;
     e->model.file_size = rb.used;
 
-#ifndef P36_NO_GPU
     uint64_t total_gpu_bytes = 0;
+#ifndef P36_NO_GPU
     if (p36_backend_uses_graph(opt->backend)) {
+        if (lp_on) lp_sub = p36_load_prof_now_ns();
         /* An in-process second stage keeps the first stage's BCQ registry and arena. */
         if (g_p36_bcq_live == 0u) p36_gpu_bcq_reset();
 
@@ -2217,6 +2359,11 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
                 memcpy(sign_words + total_sign_words, ptr, (size_t)nb);
                 total_sign_words += nw;
             }
+        }
+        if (lp_on) {
+            lp.host_ns += p36_load_prof_now_ns() - lp_sub;
+            lp.host_bytes += (uint64_t)total_sign_words * sizeof(uint32_t);
+            lp_sub = p36_load_prof_now_ns();
         }
 
         /* Plan BCQ Vulkan arena blocks (exact sizing, <= 2 GiB per BO) */
@@ -2267,6 +2414,10 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             return false;
         }
         free(plan);
+        if (lp_on) {
+            lp.vk_ns += p36_load_prof_now_ns() - lp_sub;
+            lp_sub = p36_load_prof_now_ns();
+        }
 
         /* Upload codebooks */
         uint32_t cb_gu[P36_BCQ_CB_WORDS] = {0}, cb_dn[P36_BCQ_CB_WORDS] = {0};
@@ -2293,6 +2444,11 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             cb_dn[128 + i] = (uint32_t)p36_f32_to_f16((float)mf.cb_dn_pv3[i][0]) |
                              ((uint32_t)p36_f32_to_f16((float)mf.cb_dn_pv3[i][1]) << 16);
         }
+        if (lp_on) {
+            lp.host_ns += p36_load_prof_now_ns() - lp_sub;
+            lp.host_bytes += P36_BCQ_CB_WORDS * 2u * sizeof(uint32_t);
+            lp_sub = p36_load_prof_now_ns();
+        }
         if (!p36_gpu_bcq_set_codebooks(cb_gu, cb_dn) ||
             !p36_gpu_bcq_set_signs(sign_words, total_sign_words)) {
             free(sign_tab); free(sign_words);
@@ -2301,6 +2457,10 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             return false;
         }
         free(sign_words);
+        if (lp_on) {
+            lp.vk_bytes += P36_BCQ_CB_WORDS * 2u * sizeof(uint32_t) +
+                           (uint64_t)(total_sign_words ? total_sign_words : 1u) * sizeof(uint32_t);
+        }
 
         /* Upload output_hc_{down,up} (raw F16) into BCQ wave32 F16 dense path (last stage) */
         if (st_last) {
@@ -2432,6 +2592,10 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             fprintf(stderr, "p36: BCQ FlashHead registered (%u clusters x %u rows, %.2f MiB overhead)\n",
                     mf.fh_n_clusters, mf.fh_cluster_size, (double)(bp + bc) / 1048576.0);
         }
+        if (lp_on) {
+            lp.vk_ns += p36_load_prof_now_ns() - lp_sub;
+            lp_sub = p36_load_prof_now_ns();
+        }
         {
             const bcq_tmeta *cold_tm = mf.has_hb ? bcq_mf_find(&mf, mf.hb_cold) : NULL;
             const char *drop_keys[6] = { "lm_head", mf.has_fh ? mf.fh_perm_key : NULL,
@@ -2459,6 +2623,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
 
         /* Release trunk.safetensors before streaming experts into VRAM */
         bcq_st_close(&trunk_st, true);
+        if (lp_on) lp.shard_ns += p36_load_prof_now_ns() - lp_sub;
 
         /* Stream this stage's experts_LL.safetensors -> VRAM -> munmap+fadvise (one file per layer) */
         char *epath = xmalloc(dlen + 64);
@@ -2466,6 +2631,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             const bcq_lmeta *lm = &mf.layers[il];
             snprintf(epath, dlen + 64, "%s/%s", dir, lm->experts_file);
             bcq_st_file est;
+            if (lp_on) lp_sub = p36_load_prof_now_ns();
             if (!bcq_st_open(&est, epath)) {
                 fprintf(stderr, "p36: BCQ: cannot open %s\n", epath);
                 free(epath); free(sign_tab); free(mf.tensors);
@@ -2513,22 +2679,34 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             }
             uint32_t gu_soff = lm->gu_rot ? bcq_find_signs_off(sign_tab, n_signs, lm->gu_signs_key, true) : 0u;
             uint32_t dn_soff = lm->dn_rot ? bcq_find_signs_off(sign_tab, n_signs, lm->dn_signs_key, true) : 0u;
+            if (lp_on) {
+                lp.shard_ns += p36_load_prof_now_ns() - lp_sub;
+                lp.shard_bytes += est.file_size;
+                lp_sub = p36_load_prof_now_ns();
+            }
             int rok = p36_gpu_bcq_register_moe_layer(il, bptr, bbytes, eptr, P36_N_EXPERT * 8u,
                                                      P36_N_EMBD, P36_N_FF_EXP,
                                                      gu_bytes, dn_bytes,
                                                      gu_soff, lm->gu_rot, dn_soff, lm->dn_rot);
+            if (lp_on) {
+                lp.vk_ns += p36_load_prof_now_ns() - lp_sub;
+                lp_sub = p36_load_prof_now_ns();
+            }
             bcq_st_close(&est, true);
+            if (lp_on) lp.shard_ns += p36_load_prof_now_ns() - lp_sub;
             if (!rok) {
                 fprintf(stderr, "p36: BCQ: GPU upload failed for layer %u experts\n", il);
                 free(epath); free(sign_tab); free(mf.tensors);
                 return false;
             }
         }
+        if (lp_on) lp.vk_bytes += total_gpu_bytes;
         free(epath);
         free(sign_tab);
 
         /* Upload optional Qwen4 BCQ MTP companion pack into VRAM */
         if (has_mtp_file) {
+            if (lp_on) lp_sub = p36_load_prof_now_ns();
             uint64_t mtp_gpu_bytes = 0;
             p36_layer_weights *ml = &q->mtp_layer;
             p36_qwen4_layer *mql = &q->layer[P36_N_LAYER];
@@ -2627,14 +2805,19 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
                     mtp_path_buf, (double)mtp_gpu_bytes / 1048576.0, e->mtp_draft_tokens, e->mtp_margin);
             free(mtp_path_buf);
             mtp_path_buf = NULL;
+            if (lp_on) lp.mtp_ns += p36_load_prof_now_ns() - lp_sub;
         }
     } else {
+        if (lp_on) lp_sub = p36_load_prof_now_ns();
         bcq_st_close(&trunk_st, false);
+        if (lp_on) lp.shard_ns += p36_load_prof_now_ns() - lp_sub;
         if (has_mtp_file) bcq_st_close(&mtp_st, false);
         free(mtp_path_buf);
     }
 #else
+    if (lp_on) lp_sub = p36_load_prof_now_ns();
     bcq_st_close(&trunk_st, false);
+    if (lp_on) lp.shard_ns += p36_load_prof_now_ns() - lp_sub;
 #endif
 
     /* Free safetensors entry metadata for head_st WITHOUT unmapping head_st.map (owned by e->model) */
@@ -2650,6 +2833,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
 
     /* Map optional ple_ngram.bin (host-only random mmap), stage with the PLE layer only */
     if (mf.has_ple && st_ple && ple_verdict == P36_BCQ_PLE_OK) {
+        if (lp_on) lp_sub = p36_load_prof_now_ns();
         char *ppath = xmalloc(dlen + 64);
         snprintf(ppath, dlen + 64, "%s/%s", dir, mf.ple_file);
         int pfd = open(ppath, O_RDONLY);
@@ -2683,6 +2867,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
 #endif
                     fprintf(stderr, "p36: BCQ PLE n-gram table mapped (%s): %" PRIu64 " rows (%.2f GiB, CPU mmap)\n",
                             mf.ple_codec, mf.ple_rows, (double)mf.ple_size_bytes / 1073741824.0);
+                    if (lp_on) lp.ple_bytes = mf.ple_size_bytes;
                 } else {
                     close(pfd);
                     fprintf(stderr, "p36: BCQ: cannot mmap %s\n", ppath);
@@ -2698,17 +2883,21 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             if (!p36_bcq_ple_allow_missing()) { free(ppath); free(mf.tensors); return false; }
         }
         free(ppath);
+        if (lp_on) lp.ple_ns += p36_load_prof_now_ns() - lp_sub;
     }
 
 #ifndef P36_NO_GPU
     if (p36_backend_uses_graph(opt->backend)) {
         p36_gpu_set_quality(opt->quality);
+        if (lp_on) lp_sub = p36_load_prof_now_ns();
         p36_gpu_set_dense_model(false);
+        if (lp_on) lp.shaders_ns += p36_load_prof_now_ns() - lp_sub;
         p36_gpu_set_recurrent_gate_sigmoid(1);
         p36_gpu_set_recurrent_group_interleaved(1);
         p36_gpu_set_attn_span_auto(true);
         p36_gpu_set_ssd_streaming(false);
         /* Prewarm the ~11 MiB raw host arena (norms, conv1d, output_hc F16) into p36_vk.arena */
+        if (lp_on) lp_sub = p36_load_prof_now_ns();
         if (!p36_vulkan_set_model_spans(e)) {
             free(mf.tensors);
             return false;
@@ -2718,6 +2907,10 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
             free(mf.tensors);
             return false;
         }
+        if (lp_on) {
+            lp.vk_ns += p36_load_prof_now_ns() - lp_sub;
+            lp.vk_bytes += e->model.bcq_raw_size;
+        }
         fprintf(stderr, "p36: BCQ model loaded: %s (%.2f GiB GPU weights + %.1f MiB raw arena in %.2fs)\n",
                 e->model.bcq_model_name,
                 (double)total_gpu_bytes / 1073741824.0,
@@ -2725,6 +2918,7 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
                 p36_now_sec() - t0);
     }
 #endif
+    bcq_load_prof_finish(&lp, total_gpu_bytes + e->model.bcq_raw_size);
     if (q_keep) {
         bcq_qwen4_merge_other(q, q_keep, st_lo, st_hi);
         free(q_keep);
