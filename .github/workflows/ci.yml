@@ -38,7 +38,7 @@ jobs:
 
       - name: Validate compiled SPIR-V shaders
         run: |
-          for f in vulkan/*.spv; do
+          for f in vulkan/*.spv vulkan_w32/*.spv; do
             spirv-val --target-env vulkan1.3 "$f" || exit 1
           done
 
