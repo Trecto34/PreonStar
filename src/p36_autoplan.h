@@ -239,7 +239,7 @@ static inline void p36_auto_print_readout(FILE *fp, const p36_auto_input *in,
                 (double)hw->mem_available_bytes / gib,
                 (double)hw->mem_available_bytes / mib);
     }
-    char kv_k[32], kv_v[32], prefill[32], mtp[32], ctx[64];
+    char kv_k[32], kv_v[32], prefill[32], mtp[32], ctx[128];
     snprintf(kv_k, sizeof(kv_k), "%s", p36_mem_kv_type_name(ch->kv_k));
     snprintf(kv_v, sizeof(kv_v), "%s", p36_mem_kv_type_name(ch->kv_v));
     p36_auto_print_choice(fp, "cache-type-k", kv_k, ch->src_kv_k, ch->reason_kv);
