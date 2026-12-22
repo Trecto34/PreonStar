@@ -1,0 +1,470 @@
+/* Unit test of the strict JSON Schema constrained decoding machinery
+ * (src/p36_json_schema.h): the schema subset compiler (accept/reject matrix),
+ * the byte-level schema FSM (valid/invalid sequences), the constrained pick,
+ * and the compact per-draft-step rollback snapshots paired with a simulated
+ * p36_session_rewind. Model-free: no engine, no GPU. */
+#include <stdio.h>
+#include <string.h>
+#include "../src/p36_json_schema.h"
+
+static int fails, total;
+#define CHECK(c, msg) do { total++; if (!(c)) { fprintf(stderr, "FAIL: %s (line %d)\n", msg, __LINE__); fails++; } } while (0)
+
+/* ---------------------------------------------------------------- */
+/* helpers                                                           */
+/* ---------------------------------------------------------------- */
+
+static bool compiles(const char *schema) {
+    p36_js_schema sch;
+    const bool ok = p36_js_compile(schema, strlen(schema), &sch);
+    if (ok) p36_js_schema_free(&sch);
+    else CHECK(sch.err[0] != '\0', "rejected schema carries an error message");
+    return ok;
+}
+
+static bool feed_str(p36_js_state *st, const char *s) {
+    for (; *s; s++)
+        if (!p36_js_feed(st, (unsigned char)*s)) return false;
+    return true;
+}
+
+/* Feed s against schema; *done (when non-NULL) receives p36_js_complete. */
+static bool run(const char *schema, const char *s, bool *done) {
+    p36_js_schema sch;
+    if (!p36_js_compile(schema, strlen(schema), &sch)) {
+        fprintf(stderr, "test schema does not compile: %s\n", sch.err);
+        fails++; total++;
+        return false;
+    }
+    p36_js_state st;
+    p36_js_init(&st, &sch);
+    const bool ok = feed_str(&st, s);
+    if (done) *done = ok && p36_js_complete(&st);
+    p36_js_schema_free(&sch);
+    return ok;
+}
+
+static bool run_done(const char *schema, const char *s) {
+    bool done = false;
+    const bool ok = run(schema, s, &done);
+    return ok && done;
+}
+
+/* ---------------------------------------------------------------- */
+/* fake vocabulary for the constrained pick                          */
+/* ---------------------------------------------------------------- */
+
+static const char *VOC[] = {
+    "{", "\"a\"", ":", "1", "\"x\"", "\"y\"", "\"z\"", "}", ",", "[", "]",
+    "true", "false", "null", "1.5", "\"ab\"", "Sure", "", " ", "{\"a\"", ":1", "\"b\"",
+};
+#define NV ((uint32_t)(sizeof(VOC) / sizeof(VOC[0])))
+
+static char *fake_text(void *ctx, int t, size_t *len) {
+    (void)ctx;
+    if (t < 0 || (uint32_t)t >= NV) return NULL;
+    char *s = strdup(VOC[t]);
+    *len = strlen(s);
+    return s;
+}
+
+static int idx(const char *s) {
+    for (uint32_t i = 0; i < NV; i++) if (!strcmp(VOC[i], s)) return (int)i;
+    return -1;
+}
+
+/* ---------------------------------------------------------------- */
+/* tests                                                             */
+/* ---------------------------------------------------------------- */
+
+static void test_compile_accept(void) {
+    CHECK(compiles("{\"type\":\"object\"}"), "bare object");
+    CHECK(compiles("{}"), "empty schema (unconstrained object)");
+    CHECK(compiles("{\"properties\":{\"a\":{\"type\":\"string\"}}}"), "properties imply object");
+    CHECK(compiles("{\"type\":[\"object\",\"null\"],\"properties\":{\"a\":{}}}"), "multi-type with properties");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"}},\"required\":[\"a\"]}"), "required");
+    CHECK(compiles("{\"type\":\"object\",\"additionalProperties\":false}"), "additionalProperties false");
+    CHECK(compiles("{\"type\":\"object\",\"additionalProperties\":true}"), "additionalProperties true");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"array\",\"items\":{\"type\":\"boolean\"}}}}"), "items");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"enum\":[\"x\",\"y\"]}}}"), "string enum");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"const\":\"x\"}}}"), "const string");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"boolean\",\"enum\":[true]}}}"), "bool enum");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"null\",\"const\":null}}}"), "null const");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"enum\":[\"x\"]}}}"), "enum implies string type");
+    CHECK(compiles("{\"type\":\"object\",\"title\":\"t\",\"description\":\"d\",\"$schema\":\"http://x\",\"default\":{},\"examples\":[1],\"name\":\"n\",\"strict\":true}"), "annotations ignored");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"object\",\"properties\":{\"c\":{\"type\":\"string\"}}}}}}}"), "nested objects");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"\":{\"type\":\"string\"}}}"), "empty property name");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"enum\":[\"\"]}}}"), "empty enum string");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":[\"string\",\"null\"]}}}"), "nullable string");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"number\"}}}"), "number");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{}}}"), "empty subschema unconstrained");
+    CHECK(compiles("{\"type\":\"object\",\"properties\":{\"a\":{\"items\":{}}}}"), "items without type implies array");
+}
+
+static void test_compile_reject(void) {
+    const char *bad[] = {
+        "{\"type\":\"array\"}",                                     /* top level not object */
+        "{\"type\":\"string\"}",
+        "{\"type\":\"object\",\"pattern\":\"^x\"}",                 /* unsupported keyword */
+        "{\"type\":\"object\",\"format\":\"email\"}",
+        "{\"type\":\"object\",\"minimum\":1}",
+        "{\"type\":\"object\",\"minLength\":2}",
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"$ref\":\"#/d\"}}}",
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"anyOf\":[{}]}}}",
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"allOf\":[{}]}}}",
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"not\":{}}}}",
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"minLength\":1}}}",
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"array\",\"items\":[{\"type\":\"string\"}]}}}", /* tuple items */
+        "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}",  /* schema form */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}},\"required\":[\"b\"]}", /* unknown required */
+        "{\"type\":\"object\",\"required\":[\"a\"]}",               /* required without properties */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"enum\":[1,2]}}}",          /* number enum */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"const\":1.5}}}",           /* number const */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"enum\":[\"x\",true]}}}",   /* mixed enum */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":[\"string\",\"null\"],\"enum\":[\"x\"]}}}", /* enum + multi type */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\",\"enum\":[\"x\"]}}}",   /* enum vs type */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"enum\":[]}}}",             /* empty enum */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"enum\":[\"x\"],\"const\":\"y\"}}}", /* enum+const */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"strin\"}}}",       /* bad type name */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":3}}}",              /* bad type value */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":[]}}}",             /* empty type array */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}},\"properties\":{\"b\":{}}}", /* dup keyword */
+        "{\"type\":\"object\",\"properties\":{\"a\":{},\"a\":{}}}",               /* dup property */
+        "{\"type\":\"object\",\"properties\":{\"a\\nb\":{}}}",                    /* name needing escape */
+        "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"enum\":[\"x\\ny\"]}}}", /* enum string needing escape */
+        "{\"type\":\"object\",\"properties\":{\"a\":{}},\"items\":{}}",          /* items on object type */
+        "true",                                                /* boolean schema form */
+        "{\"type\":\"object\"} trailing",
+        "{\"type\":\"object\"",
+        "",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(!compiles(bad[i]), "unsupported schema rejected");
+    /* cap: 65 properties */
+    {
+        char big[4096];
+        strcpy(big, "{\"type\":\"object\",\"properties\":{");
+        for (int i = 0; i < 65; i++) {
+            char kv[32];
+            snprintf(kv, sizeof(kv), "\"k%d\":{}", i);
+            strcat(big, kv);
+            if (i < 64) strcat(big, ",");
+        }
+        strcat(big, "}}");
+        CHECK(!compiles(big), "65 properties rejected");
+    }
+    /* cap: schema nesting deeper than P36_JS_MAX_DEPTH */
+    {
+        char deep[2048];
+        deep[0] = '\0';
+        strcat(deep, "{\"type\":\"object\",\"properties\":{\"a\":");
+        for (int i = 0; i < P36_JS_MAX_DEPTH + 1; i++)
+            strcat(deep, "{\"type\":\"object\",\"properties\":{\"a\":");
+        strcat(deep, "{}");
+        for (int i = 0; i < P36_JS_MAX_DEPTH + 1; i++) strcat(deep, "}}");
+        strcat(deep, "}}");
+        CHECK(strlen(deep) < sizeof(deep), "deep schema builder fits");
+        CHECK(!compiles(deep), "over-deep schema rejected");
+    }
+    /* cap: enum string longer than P36_JS_MAX_STRLEN */
+    {
+        char lng[256];
+        strcpy(lng, "{\"type\":\"object\",\"properties\":{\"a\":{\"enum\":[\"");
+        for (int i = 0; i < P36_JS_MAX_STRLEN + 1; i++) strcat(lng, "x");
+        strcat(lng, "\"]}}}");
+        CHECK(!compiles(lng), "over-long enum string rejected");
+    }
+}
+
+static void test_fsm_valid(void) {
+    const char *S = "{\"type\":\"object\",\"properties\":{"
+        "\"a\":{\"type\":\"integer\"},"
+        "\"b\":{\"type\":\"string\",\"enum\":[\"x\",\"y\"]},"
+        "\"c\":{\"type\":\"array\",\"items\":{\"type\":\"boolean\"}},"
+        "\"d\":{\"type\":\"object\",\"properties\":{\"e\":{\"type\":\"number\"}},\"required\":[\"e\"]},"
+        "\"f\":{\"type\":[\"string\",\"null\"]},"
+        "\"g\":{\"type\":\"string\"}"
+        "},\"required\":[\"a\"],\"additionalProperties\":false}";
+    bool done;
+    CHECK(run_done(S, "{\"a\":1}"), "minimal valid");
+    CHECK(run_done(S, "{\"a\":1,\"b\":\"x\",\"c\":[true,false],\"d\":{\"e\":1.5},\"f\":null,\"g\":\"s\"}"), "full valid");
+    CHECK(run_done(S, "{\"a\":-3,\"b\":\"y\"}"), "negative integer, enum y");
+    CHECK(run_done(S, "{\"a\":0,\"c\":[]}"), "empty array");
+    CHECK(run_done(S, "{\"a\":1,\"f\":\"txt\"}"), "multi-type string branch");
+    CHECK(run(S, "{\"a\":1,\"a\":2}", &done) && done, "duplicate key allowed");
+    CHECK(run(S, "  {\"a\":1}  \n", &done) && done, "leading/trailing ws");
+    CHECK(run(S, "{\"a\":1,\"g\":\"x\\n\\u00e9\\\\\\\"\"}", NULL), "escapes in unconstrained string");
+    CHECK(run(S, "{\"a\":1,\"g\":\"\xe2\x82\xac\"}", &done) && done, "raw utf-8 in string");
+    CHECK(run(S, "{\"a\":1,\"d\":{\"e\":2e+3}}", &done) && done, "exponent number");
+    /* unconstrained positions accept anything */
+    const char *U = "{\"type\":\"object\"}";
+    CHECK(run_done(U, "{\"any\":[1,{\"x\":null}],\"b\":\"s\"}"), "unconstrained object");
+    const char *U2 = "{\"type\":\"object\",\"properties\":{\"a\":{}}}";
+    CHECK(run_done(U2, "{\"a\":[1,{\"x\":[true]}],\"b\":2}"), "empty subschema unconstrained");
+    const char *U3 = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}}}";
+    CHECK(run_done(U3, "{\"a\":\"s\",\"extra\":{\"deep\":[1,2]}}"), "additional props default allowed");
+    /* prefix-valid but incomplete */
+    CHECK(run(S, "{\"a\":1,\"b\":\"", &done) && !done, "open string is a valid prefix");
+    CHECK(run(S, "{\"a\":", &done) && !done, "after colon is a valid prefix");
+    CHECK(run(S, "{\"a\":1,\"c\":[tr", &done) && !done, "partial literal is a valid prefix");
+}
+
+static void test_fsm_invalid(void) {
+    const char *S = "{\"type\":\"object\",\"properties\":{"
+        "\"a\":{\"type\":\"integer\"},"
+        "\"b\":{\"type\":\"string\",\"enum\":[\"x\",\"y\"]},"
+        "\"c\":{\"type\":\"array\",\"items\":{\"type\":\"boolean\"}},"
+        "\"d\":{\"type\":\"object\",\"properties\":{\"e\":{\"type\":\"number\"}},\"required\":[\"e\"]}"
+        "},\"required\":[\"a\"],\"additionalProperties\":false}";
+    bool done;
+    CHECK(!run(S, "{\"b\":\"x\"}", NULL), "missing required");
+    CHECK(!run(S, "{\"a\":1.5}", NULL), "float for integer");
+    CHECK(!run(S, "{\"a\":1e3}", NULL), "exponent for integer");
+    CHECK(!run(S, "{\"a\":\"s\"}", NULL), "string for integer");
+    CHECK(!run(S, "{\"a\":1,\"b\":\"z\"}", &done), "enum mismatch");
+    CHECK(!run(S, "{\"a\":1,\"b\":\"xy\"}", &done), "enum prefix too long");
+    CHECK(!run(S, "{\"a\":1,\"b\":\"x\\u0079\"}", &done), "escaped enum string cannot byte-match");
+    CHECK(!run(S, "{\"a\":1,\"b\":1}", NULL), "number for string enum");
+    CHECK(!run(S, "{\"a\":1,\"c\":[1]}", &done), "items type violated");
+    CHECK(!run(S, "{\"a\":1,\"c\":[true,1]}", &done), "items type violated later");
+    CHECK(!run(S, "{\"a\":1,\"d\":{}}", NULL), "nested required missing");
+    CHECK(!run(S, "{\"a\":1,\"d\":{\"e\":\"s\"}}", NULL), "nested type violated");
+    CHECK(!run(S, "{\"a\":1,\"zz\":1}", NULL), "additionalProperties false");
+    CHECK(!run(S, "{\"a\":1,\"zz\"", NULL), "additionalProperties false mid-key");
+    CHECK(!run(S, "{\"aa\":1}", NULL), "key that is a prop prefix but not a prop");
+    CHECK(!run(S, "{\"a\":1}{\"a\":2}", NULL), "text after the object");
+    CHECK(!run(S, "[{\"a\":1}]", NULL), "top-level array");
+    CHECK(!run(S, "{\"a\":01}", NULL), "bad number (generic oracle)");
+    CHECK(!run(S, "{\"a\":1,}", NULL), "trailing comma (generic oracle)");
+    /* output nesting deeper than the cursor stack */
+    {
+        char deep[256];
+        strcpy(deep, "{\"a\":");
+        for (int i = 0; i < P36_JS_MAX_DEPTH + 1; i++) strcat(deep, "{\"x\":");
+        strcat(deep, "1");
+        for (int i = 0; i < P36_JS_MAX_DEPTH + 1; i++) strcat(deep, "}");
+        strcat(deep, "}");
+        const char *U = "{\"type\":\"object\",\"properties\":{\"a\":{}}}";
+        CHECK(!run(U, deep, NULL), "over-deep output rejected");
+    }
+    /* additionalProperties default: unlisted key value is unconstrained */
+    const char *U = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"}}}";
+    CHECK(run_done(U, "{\"a\":1,\"zz\":{\"any\":[true,null]}}"), "unlisted key unconstrained");
+    CHECK(!run(U, "{\"a\":\"s\"}", NULL), "listed key still constrained");
+}
+
+static void test_pick(void) {
+    const char *S = "{\"type\":\"object\",\"properties\":{"
+        "\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"string\",\"enum\":[\"x\",\"y\"]}"
+        "},\"required\":[\"a\",\"b\"],\"additionalProperties\":false}";
+    p36_js_schema sch;
+    CHECK(p36_js_compile(S, strlen(S), &sch), "pick schema compiles");
+    float logits[NV];
+    for (uint32_t i = 0; i < NV; i++) logits[i] = (float)(NV - i);   /* VOC[0] best */
+    p36_js_state st, next;
+    int how = -1;
+    p36_js_init(&st, &sch);
+
+    /* preferred token kept when valid */
+    int t = p36_js_pick(logits, NV, idx("{"), &st, fake_text, NULL, -1, &next, &how);
+    CHECK(t == idx("{") && how == 0, "preferred kept");
+    st = next;
+    /* sampler wants "Sure" (invalid): fall back to the best valid token */
+    t = p36_js_pick(logits, NV, idx("Sure"), &st, fake_text, NULL, -1, &next, &how);
+    CHECK(t == idx("\"a\"") && how == 1, "top64 fallback picks the key");
+    st = next;
+    t = p36_js_pick(logits, NV, idx(":"), &st, fake_text, NULL, -1, &next, &how);
+    CHECK(t == idx(":") && how == 0, "colon kept");
+    st = next;
+    /* value must be an integer: "1" valid, "\"x\"" invalid, "1.5" invalid */
+    t = p36_js_pick(logits, NV, idx("\"x\""), &st, fake_text, NULL, -1, &next, &how);
+    CHECK(t == idx("1") && how != 0, "integer constraint forces \"1\"");
+    st = next;
+    t = p36_js_pick(logits, NV, idx(","), &st, fake_text, NULL, -1, &next, &how);
+    CHECK(t == idx(",") && how == 0, "comma kept");
+    st = next;
+    t = p36_js_pick(logits, NV, idx("\"b\""), &st, fake_text, NULL, -1, &next, &how);
+    CHECK(t == idx("\"b\"") && how == 0, "second key kept");
+    st = next;
+    t = p36_js_pick(logits, NV, idx(":"), &st, fake_text, NULL, -1, &next, &how);
+    CHECK(t == idx(":"), "colon 2 kept");
+    st = next;
+    /* enum string: only \"x\" or \"y\" continue */
+    t = p36_js_pick(logits, NV, idx("\"z\""), &st, fake_text, NULL, -1, &next, &how);
+    CHECK((t == idx("\"x\"") || t == idx("\"y\"")) && how != 0, "enum constraint on pick");
+    st = next;
+    t = p36_js_pick(logits, NV, idx("}"), &st, fake_text, NULL, -1, &next, &how);
+    CHECK(t == idx("}") && how == 0, "closer kept");
+    st = next;
+    CHECK(p36_js_complete(&st), "pick sequence completes the object");
+    p36_js_schema_free(&sch);
+
+    /* nothing in the vocabulary continues: eos with how 3. State: inside the
+     * enum string of "b" after "x" is complete but the closing quote is owed;
+     * every VOC token either breaks the enum match or the JSON syntax. */
+    CHECK(p36_js_compile(S, strlen(S), &sch), "pick schema compiles (2)");
+    p36_js_init(&st, &sch);
+    {
+        p36_js_state n2;
+        const char *prefix = "{\"a\":1,\"b\":\"x";
+        CHECK(p36_js_try(&st, prefix, strlen(prefix), &n2), "eos prefix feeds");
+        st = n2;
+        t = p36_js_pick(logits, NV, idx("1"), &st, fake_text, NULL, 99, &n2, &how);
+        CHECK(t == 99 && how == 3, "no valid continuation: eos");
+    }
+    p36_js_schema_free(&sch);
+}
+
+/* Per-draft-step rollback snapshots paired with a simulated session rewind.
+ * The fake session is a token buffer + position; "rewind" truncates it to the
+ * snapshot's pos, exactly what p36_session_rewind(session, snap.pos) does to
+ * the real session. Draft depths 1..5 are exercised. */
+static void test_snapshot_rewind_pairing(void) {
+    const char *S = "{\"type\":\"object\",\"properties\":{"
+        "\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"string\",\"enum\":[\"x\",\"y\"]},"
+        "\"c\":{\"type\":\"boolean\"}"
+        "},\"required\":[\"a\",\"b\",\"c\"],\"additionalProperties\":false}";
+    p36_js_schema sch;
+    CHECK(p36_js_compile(S, strlen(S), &sch), "snapshot schema compiles");
+
+    /* A verify batch [t0, d1..d5] as token TEXTS (what the server walks). */
+    const char *batch[6] = {"{\"a\"", ":", "1", ",\"b\"", ":\"x\"", ",\"c\":true}"};
+    /*                      t0       d1  d2   d3      d4     d5 (violates: key order fine but... see below) */
+    p36_js_state fsm;
+    p36_js_init(&fsm, &sch);
+    p36_js_snapshot snaps[6];
+    int fake_pos = 100;               /* fake session position before the batch */
+    int fake_len = 0;                 /* tokens committed to the fake session */
+    char fake_tok[6][32];
+    int n_tok = 0;
+
+    /* t0 was already fed by the constrained pick before the cycle (server contract). */
+    CHECK(p36_js_try(&fsm, batch[0], strlen(batch[0]), &fsm), "t0 feeds");
+    fake_tok[n_tok][0] = '\0';
+    strcpy(fake_tok[n_tok], batch[0]);
+    n_tok++; fake_len++; fake_pos++;
+
+    int cut_depth = -1;
+    for (int d = 1; d <= 5; d++) {
+        /* snapshot BEFORE feeding depth d, paired with the session position */
+        p36_js_snapshot_take(&snaps[d], &fsm, fake_pos);
+        p36_js_state next;
+        if (!p36_js_try(&fsm, batch[d], strlen(batch[d]), &next)) {
+            cut_depth = d;
+            break;
+        }
+        fsm = next;
+        strcpy(fake_tok[n_tok], batch[d]);
+        n_tok++; fake_len++; fake_pos++;
+    }
+    CHECK(cut_depth == -1, "batch feeds cleanly when valid");
+
+    /* Now a batch whose depth-3 draft violates the schema (\"c\" must be boolean). */
+    const char *bad_batch[6] = {"{\"a\"", ":", "1", ",\"b\"", ":\"x\"", ",\"c\":\"no\"}"};
+    p36_js_init(&fsm, &sch);
+    fake_pos = 100; fake_len = 0; n_tok = 0;
+    CHECK(p36_js_try(&fsm, bad_batch[0], strlen(bad_batch[0]), &fsm), "bad t0 feeds");
+    strcpy(fake_tok[n_tok], bad_batch[0]); n_tok++; fake_len++; fake_pos++;
+    p36_js_state state_at_depth[6];
+    cut_depth = -1;
+    for (int d = 1; d <= 5; d++) {
+        p36_js_snapshot_take(&snaps[d], &fsm, fake_pos);
+        state_at_depth[d] = fsm;
+        p36_js_state next;
+        if (!p36_js_try(&fsm, bad_batch[d], strlen(bad_batch[d]), &next)) {
+            cut_depth = d;
+            break;
+        }
+        fsm = next;
+        strcpy(fake_tok[n_tok], bad_batch[d]); n_tok++; fake_len++; fake_pos++;
+    }
+    CHECK(cut_depth == 5, "violation detected at draft depth 5");
+    if (cut_depth > 0) {
+        /* The pairing: rewind the session to snap.pos, restore the FSM. */
+        const int rewind_to = snaps[cut_depth].pos;
+        /* snap[d] was taken before depth d was fed, at session position
+         * 100 + d (t0 advanced the fake session to 101): the rewind target. */
+        CHECK(rewind_to == 100 + cut_depth, "snapshot pos is the pre-depth position");
+        /* simulate p36_session_rewind(session, rewind_to): truncate the fake session */
+        fake_len = rewind_to - 100;
+        fake_pos = rewind_to;
+        CHECK(p36_js_snapshot_restore(&fsm, &snaps[cut_depth]), "snapshot restore ok");
+        CHECK(memcmp(&fsm, &state_at_depth[cut_depth], sizeof(fsm)) == 0,
+              "restored FSM equals the pre-depth state");
+        /* kept tokens: t0 plus depths 1..cut_depth-1 == cut_depth tokens */
+        CHECK(fake_len == cut_depth, "fake session cut to the last valid depth");
+        /* decoding continues from the restored state: a valid token is accepted */
+        p36_js_state next;
+        memset(&next, 0, sizeof(next));
+        const bool cont_ok = p36_js_try(&fsm, ",\"c\":true}", strlen(",\"c\":true}"), &next);
+        CHECK(cont_ok, "valid continuation accepted after rollback");
+        if (cont_ok) CHECK(p36_js_complete(&next), "continuation completes the object");
+        /* and an invalid one is still rejected */
+        p36_js_state next2;
+        CHECK(!p36_js_try(&fsm, ",\"c\":\"no\"}", strlen(",\"c\":\"no\"}"), &next2),
+              "invalid continuation still rejected after rollback");
+        /* a bogus snapshot is refused */
+        p36_js_snapshot bogus;
+        memset(&bogus, 0, sizeof(bogus));
+        CHECK(!p36_js_snapshot_restore(&fsm, &bogus), "untagged snapshot refused");
+    }
+    p36_js_schema_free(&sch);
+}
+
+/* try/split consistency, mirroring the fuzz harness invariants. */
+static void test_try_consistency(void) {
+    const char *S = "{\"type\":\"object\",\"properties\":{"
+        "\"a\":{\"type\":\"integer\"},\"b\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"p\",\"q\"]}}"
+        "},\"required\":[\"a\"]}";
+    p36_js_schema sch;
+    CHECK(p36_js_compile(S, strlen(S), &sch), "consistency schema compiles");
+    const char *cases[] = {
+        "{\"a\":1,\"b\":[\"p\",\"q\"]}",
+        "{\"a\":1,\"b\":[\"p\",\"r\"]}",
+        "{\"a\":1,\"b\":[\"p\"",
+        "{\"a\":\"x\"}",
+        "{\"a\":1}",
+        "",
+        "{",
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        const char *s = cases[c];
+        const size_t n = strlen(s);
+        p36_js_state st, out;
+        p36_js_init(&st, &sch);
+        bool step_ok = true;
+        for (size_t i = 0; i < n; i++)
+            if (!p36_js_feed(&st, (unsigned char)s[i])) { step_ok = false; break; }
+        p36_js_state st2;
+        p36_js_init(&st2, &sch);
+        const bool try_ok = p36_js_try(&st2, s, n, &out);
+        /* n == 0 makes no progress: try is false while the feed loop is
+         * trivially true, mirroring p36_json_try's contract */
+        CHECK(try_ok == (step_ok && n > 0), "try matches byte-by-byte feed");
+        if (try_ok && n) {
+            /* split at every point: two chained tries must agree */
+            for (size_t mid = 1; mid < n; mid++) {
+                p36_js_state a, o1, o2;
+                p36_js_init(&a, &sch);
+                const bool k1 = p36_js_try(&a, s, mid, &o1);
+                const bool k2 = k1 && p36_js_try(&o1, s + mid, n - mid, &o2);
+                CHECK(k2, "split try accepts what the whole try accepts");
+                if (k2) CHECK(memcmp(&o2, &out, sizeof(out)) == 0, "split try reaches the same state");
+            }
+        }
+        if (!step_ok) CHECK(st.bad, "failed feed latches bad");
+    }
+    p36_js_schema_free(&sch);
+}
+
+int main(void) {
+    test_compile_accept();
+    test_compile_reject();
+    test_fsm_valid();
+    test_fsm_invalid();
+    test_pick();
+    test_snapshot_rewind_pairing();
+    test_try_consistency();
+    printf("test_json_schema: %d checks, %d failures\n", total, fails);
+    return fails ? 1 : 0;
+}

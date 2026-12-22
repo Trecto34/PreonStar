@@ -271,8 +271,10 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     if (s->qpool) {
         req_mtp = j->req.mtp_set ? j->req.mtp : s->qpool_mtp_default;
         if (req_mtp && (multimodal || !p36_pool_spec_supported(s->engine))) req_mtp = false;
-        /* response_format picks every token with the JSON constraint, so it never speculates (the single-node path skips
-         * spec under json_mode as well): no MTP rows, no MTP KV fill for this request */
+        /* response_format on a POOLED head still never speculates: the schema/generic constraint is
+         * enforced by the head's own pick (single-node path below keeps MTP on for strict schemas),
+         * but a remote last stage only serves the generic JSON pick (QS_CAP_JSON), so pooled MTP
+         * stays off under any json_mode (deferred: worker-side schema pick). */
         if (req_mtp && j->req.json_mode) req_mtp = false;
         if (j->req.json_mode && p36_pool_head_remote(s->engine) && !p36_pool_json_supported(s->engine)) {
             /* the last stage did not report QS_CAP_JSON (an older worker): refuse before any prefill or stream header,
@@ -644,12 +646,33 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     p36_json_state json_st;
     p36_json_init(&json_st);
     bool json_done = false;
+    /* Strict JSON Schema (json_mode == P36_JSON_MODE_STRICT_SCHEMA): a byte-level schema FSM
+     * (src/p36_json_schema.h) constrains every token, and UNLIKE the generic json_object mode it
+     * keeps MTP speculative decoding ENABLED on the single-node path: each committed verify-batch
+     * token is walked through the FSM below, with a compact per-draft-depth rollback snapshot
+     * (FSM state + session position, NOT a KV copy) paired with p36_session_rewind, so a draft
+     * that would violate the schema is cut at the last FSM-valid depth and the session rewound
+     * there (see the snapshot contract in p36_json_schema.h). */
+    p36_js_state js_st;
+    memset(&js_st, 0, sizeof(js_st));
+    bool js_done = false, js_cut = false;
+    int js_blocked_at = -1;   /* session position of the last schema cut: no spec cycle AT this pos */
+    int js_cut_pos = -1;
+    p36_js_snapshot js_snaps[P36_POOL_SPEC_MAX_VERIFY];   /* per draft depth, sized like toks[] */
+    if (j->req.json_mode == P36_JSON_MODE_STRICT_SCHEMA && j->req.json_schema)
+        p36_js_init(&js_st, j->req.json_schema);
     if (j->req.json_mode)
-        server_log(P36_LOG_GENERATION, "p36-server: response_format %s%s", j->req.json_mode == 2 ? "json_schema" : "json_object",
+        server_log(P36_LOG_GENERATION, "p36-server: response_format %s%s",
+                   j->req.json_mode == P36_JSON_MODE_STRICT_SCHEMA ? "json_schema strict" :
+                   j->req.json_mode == 2 ? "json_schema" : "json_object",
+                   j->req.json_mode == P36_JSON_MODE_STRICT_SCHEMA ?
+                       ": schema enforced (supported subset), MTP stays on" :
                    j->req.json_mode == 2 ? ": schema NOT enforced, constraining to a valid JSON object only" : "");
     server_generation_enter(s);
     while (!g_stop_requested && completion < max_tokens &&
            p36_session_pos(slot->session) + (pend >= 0 ? 1 : 0) < p36_session_ctx(slot->session)) {
+        js_cut = false;   /* per-iteration: set by the walk below when a draft violates the schema */
+        js_cut_pos = -1;
         if (server_client_gone(j->fd)) {
             finish = "error";
             snprintf(err, sizeof(err), "client disconnected");
@@ -662,6 +685,14 @@ static void generate_job(server *s, server_slot *slot, job *j) {
              * instead of answered unconstrained. */
             finish = "error";
             snprintf(err, sizeof(err), "response_format with --qpool needs a last-stage worker that serves JSON mode");
+            break;
+        }
+        if (head_remote && j->req.json_mode == P36_JSON_MODE_STRICT_SCHEMA) {
+            /* The schema FSM runs on the head; a remote last stage only serves the generic JSON
+             * pick (QS_CAP_JSON), so a strict schema cannot be enforced there. Refuse instead of
+             * answering unconstrained (deferred: worker-side schema pick). */
+            finish = "error";
+            snprintf(err, sizeof(err), "response_format strict json_schema needs a local head (not --qpool remote)");
             break;
         }
         qwen_tool_decode_state qwen_tool_state = j->req.kind == REQ_CHAT && j->req.has_tools ?
@@ -926,7 +957,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                 }
             }
         }
-        const bool json_active = !head_remote && j->req.json_mode && !p36_session_in_think(slot->session) && !hard_think_close &&
+        const bool json_active = !head_remote && j->req.json_mode && j->req.json_mode != P36_JSON_MODE_STRICT_SCHEMA &&
+                                 !p36_session_in_think(slot->session) && !hard_think_close &&
                                  close_rank == 0 && !in_tool_call && !greedy_tool_syntax;
         if (json_active) {
             int how = 0;
@@ -948,6 +980,33 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                             how == 1 ? "top64" : how == 2 ? "full scan" : "end of answer");
             token = jt;
             if (p36_json_complete(&json_st)) json_done = true;
+        }
+        /* Strict schema constraint, same activation rule as json_active. The pick advances js_st
+         * over the kept token; js_t0_fed records that toks[0] of a following spec cycle is
+         * already fed (cleared if the token is replaced below). */
+        const bool js_active = !head_remote && j->req.json_mode == P36_JSON_MODE_STRICT_SCHEMA && j->req.json_schema &&
+                               !p36_session_in_think(slot->session) && !hard_think_close &&
+                               close_rank == 0 && !in_tool_call && !greedy_tool_syntax;
+        bool js_t0_fed = false;
+        if (js_active) {
+            int how = 0;
+            const int jt = p36_session_json_schema_pick(slot->session, token, &js_st, &how);
+            if (jt < 0) {
+                finish = "error";
+                snprintf(err, sizeof(err), "json schema: no logits");
+                break;
+            }
+            if (how == 3 && !p36_js_complete(&js_st)) {
+                finish = "error";
+                snprintf(err, sizeof(err), "json schema: no token continues the object");
+                break;
+            }
+            if (how != 0)
+                trace_event(s, trace_id, "json schema: sampler token rejected, picked %d (%s)", jt,
+                            how == 1 ? "top64" : how == 2 ? "full scan" : "end of answer");
+            token = jt;
+            js_t0_fed = true;
+            if (p36_js_complete(&js_st)) js_done = true;
         }
         const int sel_token = token;   /* the drafts follow this token; a replacement below drops them */
         if (hard_think_close && think_loop_close)
@@ -976,7 +1035,10 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             snprintf(err, sizeof(err), "failed to select a token");
             break;
         }
-        if (token != sel_token) blk_n_draft = 0;
+        if (token != sel_token) {
+            blk_n_draft = 0;
+            js_t0_fed = false;   /* the replacement token's text was never fed to the schema FSM */
+        }
         if (pool_spec && draft_for >= 0 && token >= 0 && token != draft_for && token != p36_token_eos(s->engine)) {
             /* The server replaced the token S_last drafted for (hard think close, EOS -> think close). A single
              * node drafts for the token it evaluates, from the rng it holds then: unsampled for a hard close, else after
@@ -1009,11 +1071,14 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         int toks[17];
         int ntok = 0;
         const int block_start = p36_session_pos(slot->session);
+        const int cycle_t0 = token;   /* the token this block evaluates; toks[0] must equal it */
+        bool js_spec_ran = false;     /* a spec cycle ran under the strict schema constraint */
         /* Sampling, penalties and logit_bias are verified exactly inside the
          * speculative step (rejection sampling + GPU penalty/bias rows), so MTP
          * no longer needs plain greedy.  Without an MTP head only prompt lookup
-         * drafts, and that is greedy-only: sample plainly then.  JSON mode picks
-         * every token on the host (p36_session_json_pick), so it never speculates. */
+         * drafts, and that is greedy-only: sample plainly then.  The generic JSON
+         * modes still never speculate; the strict schema mode does (gate below),
+         * with the walk feeding every committed draft through the schema FSM. */
         const bool plain_greedy = temperature <= 0.0f &&
             presence_penalty == 0.0f && frequency_penalty == 0.0f &&
             repeat_penalty == 1.0f && bias.n == 0;
@@ -1069,7 +1134,17 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             pend = token;
             toks[0] = token;
             ntok = 1;
-        } else if (!s->batched_mode && !j->req.json_mode &&   /* images too: a cut rewinds via the session mark */
+        } else if (!s->batched_mode &&
+            (!j->req.json_mode ||
+             /* Strict schema: MTP STAYS ON. The cycle's drafts are not schema-aware, so the walk
+              * below feeds every committed draft token through the FSM and cuts the block at the
+              * first violation (rewind + snapshot restore). js_t0_fed + token == sel_token guarantee
+              * toks[0] is the token the pick already fed; js_blocked_at refuses a spec cycle at the
+              * exact position of the last cut (the plain constrained pick advances past it, so a
+              * deterministic draft can never livelock the decode). */
+             (j->req.json_mode == P36_JSON_MODE_STRICT_SCHEMA && js_active && js_t0_fed && !js_done &&
+              token == sel_token &&
+              (js_blocked_at < 0 || p36_session_pos(slot->session) > js_blocked_at))) &&
             (plain_greedy || p36_engine_has_mtp(s->engine)) &&
             p36_engine_spec_enabled(s->engine) &&
             getenv("P36_MTP_SPEC_DISABLE") == NULL)
@@ -1094,6 +1169,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                 finish = "error";
                 break;
             }
+            /* the walk below feeds the committed draft tokens (depth >= 1) through the schema FSM */
+            js_spec_ran = j->req.json_mode == P36_JSON_MODE_STRICT_SCHEMA && ntok > 0;
         } else {
             if (server_eval_token(s, slot, token, err, sizeof(err)) != 0) {
                 finish = "error";
@@ -1121,6 +1198,38 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
             size_t piece_len = 0;
             char *piece = p36_token_text(s->engine, token, &piece_len);
+            if (js_spec_ran && (ti > 0 || !js_t0_fed || toks[0] != cycle_t0)) {
+                /* A committed token of the verify batch that the constrained pick did not
+                 * already feed (draft depths >= 1, or a replaced t0). Feed it through the
+                 * schema FSM BEFORE keeping it. The snapshot pairs the pre-token FSM state
+                 * with the session position block_start + ti, so a violation here rolls back
+                 * to the last FSM-valid depth: p36_session_rewind(block_start + kept) below
+                 * (kept == ti at this point) + p36_js_snapshot_restore. */
+                p36_js_state js_next;
+                memset(&js_next, 0, sizeof(js_next));
+                p36_js_snapshot_take(&js_snaps[ti], &js_st, block_start + ti);
+                if (!piece || !p36_js_try(&js_st, piece, piece_len, &js_next)) {
+                    free(piece);
+                    if (ti == 0) {
+                        /* The token was replaced after the constrained pick (eos/think-close
+                         * mapping) and violates the schema: refusing it must not loop, so
+                         * fail the request instead of cutting and retrying forever. */
+                        finish = "error";
+                        snprintf(err, sizeof(err), "json schema: replaced token violates the schema");
+                        stop_decode = true;
+                        break;
+                    }
+                    p36_js_snapshot_restore(&js_st, &js_snaps[ti]);
+                    js_cut = true;
+                    js_cut_pos = js_snaps[ti].pos;
+                    js_blocked_at = block_start + ti;
+                    trace_event(s, trace_id, "json schema: draft depth %d violates the schema, cut at %d",
+                                ti, kept);
+                    break;
+                }
+                js_st = js_next;
+                if (p36_js_complete(&js_st)) js_done = true;
+            }
             if (j->req.response_language && !in_think_now && !in_tool_call && piece) {
                 for (size_t k = 0; k < piece_len; k++) reply_code_byte(&reply_code, piece[k]);
             }
@@ -1400,9 +1509,10 @@ static void generate_job(server *s, server_slot *slot, job *j) {
              * ones).  Cutting it would need p36_session_rewind, which re-prefills the
              * entire context (the recurrent state cannot be truncated): ~4 s at 3k
              * tokens, 0.3 s/token of tool-call decode in practice. */
+            if (js_spec_ran && js_done) break;   /* the object closed inside this block: cut the remaining drafts */
         }
         if (head_remote && kept == 0 && !spec_cycle_ran) pend = -1;   /* the token was not kept: nothing to evaluate */
-        if (json_done && kept > 0 && strcmp(finish, "error")) {   /* the top-level object closed: end the answer */
+        if ((json_done || js_done) && kept > 0 && strcmp(finish, "error")) {   /* the top-level object closed: end the answer */
             finish = "stop";
             stop_decode = true;
         }
@@ -1411,6 +1521,12 @@ static void generate_job(server *s, server_slot *slot, job *j) {
          * drafts followed the dropped tokens and are void. */
         if (kept < ntok && !text_stop && strcmp(finish, "error") && (!head_remote || spec_cycle_ran)) {
             spec_have = false;
+            if (js_cut && js_cut_pos != block_start + kept) {
+                /* the FSM rollback snapshot must pair with exactly this rewind target */
+                finish = "error";
+                snprintf(err, sizeof(err), "json schema: rollback snapshot position mismatch");
+                stop_decode = true;
+            }
             const double rewind_t0 = now_sec();
             pthread_mutex_lock(&s->inference_mu);
             p36_session_rewind(slot->session, block_start + kept);

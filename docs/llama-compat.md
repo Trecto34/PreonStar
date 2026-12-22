@@ -146,6 +146,13 @@ the launcher too:
   stats arrive with the final chunk.
 - No `llama-cli` drop-in, and no `/tokenize`, `/detokenize`, `/completion`
   (without `v1`), `/apply-template`, `/v1/embeddings` or `/infill`.
+- `response_format` with `"strict": true` enforces a practical JSON Schema
+  subset (type/properties/required/enum/const/items/additionalProperties; see
+  [server.md](server.md) "Structured output") and keeps MTP speculative
+  decoding on for it. Schemas outside the subset ( `$ref`, `anyOf`,
+  `pattern`, numeric bounds, number enums, ... ) are refused with HTTP 400
+  instead of being ignored. GBNF grammars (`grammar` field) are not
+  supported.
 - Unsloth warns that the build "lacks MTP support" and drops its
   speculative-decoding flags. That is harmless. p36's own `--mtp` is not set
   through Unsloth.

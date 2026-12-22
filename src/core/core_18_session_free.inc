@@ -816,6 +816,15 @@ int p36_session_json_pick(p36_session *s, int preferred, p36_json_state *st, int
     return tok;
 }
 
+int p36_session_json_schema_pick(p36_session *s, int preferred, p36_js_state *st, int *how) {
+    if (!s || !st || !st->sch || !p36_session_ensure_logits_host(s)) return -1;
+    p36_js_state next = *st;
+    int tok = p36_js_pick(s->logits, P36_N_VOCAB, preferred, st, p36_json_session_text, s->engine,
+                          p36_token_eos(s->engine), &next, how);
+    if (tok != p36_token_eos(s->engine)) *st = next;
+    return tok;
+}
+
 int p36_session_argmax_penalized_excluding(p36_session *s, int excluded_id,
                                            const int *tokens, int n_tokens,
                                            float presence, float frequency,
