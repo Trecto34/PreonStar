@@ -569,6 +569,10 @@ static server_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--metrics")) {
             c.enable_metrics = true;
             cli_set.has_metrics = true;
+        } else if (!strcmp(arg, "--expert-profile")) {
+            /* Opt-in per-layer routed-expert histogram; dumps JSON on exit
+             * and serves GET /expert-profile.  See docs/expert-profiling.md. */
+            c.expert_profile_path = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--slots")) {
             c.enable_slots = true;
             cli_set.has_slots = true;

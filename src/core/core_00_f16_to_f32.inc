@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "p36.h"
+#include "p36_expertprof.h"
 #include "p36_image.h"
 #include "p36_gpu.h"
 #include "p36_iq_tables.h"

@@ -1181,6 +1181,28 @@ static bool send_metrics(server *s, int fd) {
     return ok;
 }
 
+/* GET /expert-profile: the opt-in routed-expert histogram (feature-gap #23)
+ * as documented JSON (docs/expert-profiling.md).  404-style "not supported"
+ * when profiling was not enabled via --expert-profile / P36_EXPERT_PROFILE. */
+static bool send_expert_profile(server *s, int fd) {
+    size_t need;
+    char *json;
+    bool ok;
+    (void)s;
+    if (!p36_expertprof_enabled()) {
+        return http_error_not_supported(
+            fd, "This server does not support the expert-profile endpoint: "
+                "start it with --expert-profile FILE or P36_EXPERT_PROFILE=FILE.");
+    }
+    need = p36_expertprof_render_json(NULL, 0);
+    json = (char *)malloc(need + 1u);
+    if (!json) return http_error(fd, 500, "expert profile render failed");
+    p36_expertprof_render_json(json, need + 1u);
+    ok = http_response(fd, 200, "application/json", json);
+    free(json);
+    return ok;
+}
+
 static bool send_slots(server *s, int fd, bool fail_on_no_slot) {
     if (!s || !s->slots_enabled) {
         return http_error_not_supported(

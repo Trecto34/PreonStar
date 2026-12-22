@@ -33,6 +33,7 @@ tests/__pycache__/
 /tests/p36_layer_probe
 /tests/p36_parity_report
 /tests/test_sampling
+/tests/test_expertprof
 /tests/test-vectors/local/
 /tools/gguf-tools/quality-testing/local/
 p36_agent_test

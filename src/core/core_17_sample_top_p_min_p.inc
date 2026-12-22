@@ -1394,6 +1394,14 @@ int p36_engine_open(p36_engine **out, const p36_engine_options *opt) {
         p36_engine_close(e);
         return 1;
     }
+    /* Opt-in routed-expert histogram (feature-gap #23): arm the per-layer
+     * counters for this model when P36_EXPERT_PROFILE / --expert-profile was
+     * given.  No-op (one branch in the routed forward) when not opted in.
+     * Dense models have no routed experts and never enable. */
+    if (!P36_MODEL_DENSE) {
+        p36_expertprof_model_open(p36_engine_model_name(e),
+                                  P36_N_LAYER, P36_N_EXPERT, P36_N_EXPERT_USED);
+    }
     *out = e;
     return 0;
 }

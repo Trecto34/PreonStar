@@ -60,7 +60,7 @@ static bool p36_forward_tokens_cpu(p36_session *s,
                           P36_N_EMBD,
                           P36_RMS_EPS,
                           e->n_threads);
-        if (!p36_forward_ffn_batch(e, l, rt->batch_norm, rt->batch_hidden, n_tok, rt)) {
+        if (!p36_forward_ffn_batch(e, l, il, rt->batch_norm, rt->batch_hidden, n_tok, rt)) {
             fprintf(stderr, "p36: ffn block failed at pos=%u layer=%u\n", pos0, il);
             return false;
         }
@@ -317,6 +317,22 @@ static bool p36_hadamard_prepare_grouped(p36_vulkan_runtime *rt,
                                            g_p36_hadamard.inv_sqrt_block, 1);
 }
 
+/* Opt-in routed-expert histogram (feature-gap #23), Vulkan path.  One
+ * predictable branch per routed-MoE forward when profiling is off; when on,
+ * reads back the router's selected expert ids and normalized top-k weights
+ * for this layer (one submit+wait per tensor, acceptable for an opt-in
+ * profiling run) and folds them into the process-global counters.  `il` may
+ * equal P36_N_LAYER, which the counters record as the MTP draft head row. */
+static void p36_expertprof_record_gpu(uint32_t il, p36_vulkan_runtime *rt, uint32_t n_tok) {
+    const uint32_t *ids;
+    const float *wts;
+    if (!p36_expertprof_enabled()) return;
+    ids = (const uint32_t *)p36_gpu_tensor_contents_named(rt->ffn_selected, "expertprof_selected");
+    wts = (const float *)p36_gpu_tensor_contents_named(rt->ffn_weights, "expertprof_weights");
+    if (!ids || !wts) return;
+    p36_expertprof_record(il, ids, wts, n_tok, P36_N_EXPERT_USED);
+}
+
 static bool p36_forward_ffn_vulkan_model(p36_vulkan_runtime *rt,
                                          const p36_model *m,
                                          const p36_layer_weights *l,
@@ -459,6 +475,7 @@ static bool p36_forward_ffn_vulkan_model(p36_vulkan_runtime *rt,
             p36_gpu_tensor_matmul_scaled(m, l->ffn_down_shexp, rt->ffn_shared_mid, rt->ffn_shared_out,
                                          P36_N_FF_SHARED, P36_N_EMBD, n_tok, 1.0f);
         if (!ok) return false;
+        p36_expertprof_record_gpu(il, rt, n_tok);
         /* Fuse ffn_tail directly into bcq_moe_reduce_tail for ALL batch sizes (decode & grouped prefill, PS-10). */
         return p36_gpu_bcq_moe_tensor(out, inp, rt->ffn_selected, rt->ffn_weights,
                                       rt->ffn_shared_out, rt->ffn_scalar,
@@ -485,6 +502,7 @@ static bool p36_forward_ffn_vulkan_model(p36_vulkan_runtime *rt,
             P36_N_EMBD, 1, n_tok, 1.0f)) {
         return false;
     }
+    p36_expertprof_record_gpu(il, rt, n_tok);
     /* A non-Q8_0 shared expert never takes the fused decode branch below,
      * so record it before the routed pass: its gate/up only read the norm
      * q8, so they need no barrier after router_topk and overlap it and the

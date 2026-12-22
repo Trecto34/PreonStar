@@ -1884,6 +1884,11 @@ static void *client_main(void *arg) {
             http_request_free(&hr);
             goto next_req;
         }
+        if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/expert-profile")) {
+            send_expert_profile(s, fd);
+            http_request_free(&hr);
+            goto next_req;
+        }
         if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/slots")) {
             send_slots(s, fd, http_query_equals(&hr, "fail_on_no_slot", "1"));
             http_request_free(&hr);
@@ -2099,6 +2104,7 @@ typedef struct {
     int mixed_prefill_quantum;
     bool enable_metrics;
     bool enable_slots;
+    const char *expert_profile_path;   /* --expert-profile FILE: routed-expert histogram dump */
     bool plan_only;
     bool ctx_auto;
     bool auto_plan;             /* --auto: hardware-aware planner */
@@ -2378,6 +2384,12 @@ static void usage(FILE *fp) {
         "      Allow CORS requests only from the listed origin(s) (repeatable; implies --cors).\n"
         "  --metrics\n"
         "      Enable the Prometheus-compatible /metrics endpoint. Default: disabled\n"
+        "  --expert-profile FILE\n"
+        "      Opt-in per-layer routed-expert histogram counters (MoE models only). Dumps a\n"
+        "      documented JSON histogram of router expert-id hits and top-k mass per layer to\n"
+        "      FILE on exit and serves the same document on GET /expert-profile, for offline\n"
+        "      bcq-quant bit-allocation/pruning recipe generation. Default: disabled\n"
+        "      (P36_EXPERT_PROFILE env var also works, for p36/p36-bench/p36-eval too).\n"
         "  --no-slots\n"
         "      Disable the llama-compatible /slots endpoint. Default: enabled\n"
         "  --slots\n"

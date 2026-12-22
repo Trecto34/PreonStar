@@ -1,7 +1,7 @@
 # Environment Variables Reference
 
-Complete reference for all `getenv()` lookups audited across `src/` (302
-unique variable names: 185 literal `getenv("...")` names plus 117 names resolved
+Complete reference for all `getenv()` lookups audited across `src/` (303
+unique variable names: 186 literal `getenv("...")` names plus 117 names resolved
 through helper wrappers such as `p36_vk_env_on`, `p36_vk_env_default_on`,
 `p36_parse_env_u32`, `p36_vk_env_gib`, `q4p_env_ms`, and `P36_VK_ACC_*`).
 `scripts/` was also checked and contains no `getenv()` calls (only shell
@@ -19,13 +19,13 @@ variables in launchers).
 |---|---:|
 | [1. User-facing / Runtime Config](#1-user-facing--runtime-config) | 35 |
 | [2. Performance & Kernel Tuning](#2-performance--kernel-tuning) | 159 |
-| [3. Diagnostics / Profiling / Fault Injection](#3-diagnostics--profiling--fault-injection) | 58 |
+| [3. Diagnostics / Profiling / Fault Injection](#3-diagnostics--profiling--fault-injection) | 59 |
 | [4. Distributed (`p36-stage` / `--pool-connect` / `--qpool`)](#4-distributed-p36-stage----pool-connect----qpool) | 34 |
 | [5. Test / Internal](#5-test--internal) | 12 |
 | [6. Apparently Dead / Unused / Shadowed](#6-apparently-dead--unused--shadowed) | 4 |
-| **Total unique `getenv()` names** | **302** |
+| **Total unique `getenv()` names** | **303** |
 
-*Counting note (reconciled Wave 6): 302 = every distinct env name read in `src/`, including 4 OS vars (`HOME`, `PATH`, `TMPDIR`, `XDG_CACHE_HOME`). The CI guard `scripts/check_env_vars.py` tracks the **298** non-OS names — 284 via direct literal calls plus 14 that only appear as ternary/identifier/snprintf-constructed arguments (12× `P36_VK_ACC_*` from the `p36_vk_acc_tab[]` keys in `src/vulkan/p36_vk_acc.h`, and `P36_SERVER_PREFILL_QUANTUM` / `P36_SERVER_MIXED_PREFILL_QUANTUM` from the ternary in `src/server/server_15_trace_event.inc`) — and fails if any of the 298 is missing here.*
+*Counting note (reconciled Wave 7): 303 = every distinct env name read in `src/`, including 4 OS vars (`HOME`, `PATH`, `TMPDIR`, `XDG_CACHE_HOME`). The CI guard `scripts/check_env_vars.py` tracks the **299** non-OS names — 285 via direct literal calls plus 14 that only appear as ternary/identifier/snprintf-constructed arguments (12× `P36_VK_ACC_*` from the `p36_vk_acc_tab[]` keys in `src/vulkan/p36_vk_acc.h`, and `P36_SERVER_PREFILL_QUANTUM` / `P36_SERVER_MIXED_PREFILL_QUANTUM` from the ternary in `src/server/server_15_trace_event.inc`) — and fails if any of the 299 is missing here.*
 
 ---
 
@@ -339,6 +339,7 @@ variables in launchers).
 | `P36_DUMP_DENSE_TYPES` | off | Any non-NULL value logs tensor types per layer on dense models | `core_17_*:1185` |
 | `P36_AGENT_DUMP_REQ` | off | File path to dump `p36-agent`'s last HTTP request JSON body | `agent_14_*:327` |
 | `P36_LOGITS_DUMP` | off | Binary file path to dump raw float logits per step | `core_15_05_*:21` |
+| `P36_EXPERT_PROFILE` | off | File path for the opt-in per-layer routed-expert histogram JSON dump (written on exit; `p36-server` also serves it on `GET /expert-profile`). Values `0`/`off`/`false`/`no` disable. See docs/expert-profiling.md | `p36_expertprof.c:72` |
 | `P36_VK_DUMP_DIR` | `.` | Directory for `P36_VK_DUMP_*` / `P36_SEALKV_DUMP` binary dumps | `core_15_01_*:269` |
 | `P36_VK_DUMP_LAYER` | unset | Layer index to dump intermediates (`P36_VK_DUMP_LAYER0` dumps layer 0) | `core_15_01_*:256` |
 | `P36_VK_DUMP_LAYER0` | off | Any non-NULL value enables layer-0 tensor dumps | `core_15_01_*:259` |

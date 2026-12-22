@@ -130,6 +130,7 @@ Supported endpoints:
 - `GET /v1/models`
 - `GET /v1/models/<loaded-model-id>`
 - `GET /metrics` (requires `--metrics`)
+- `GET /expert-profile` (requires `--expert-profile FILE` or `P36_EXPERT_PROFILE`; see [expert-profiling.md](expert-profiling.md))
 - `GET /slots` (enabled by default)
 - `POST /tokenize` (`{"content": "...", "add_special": false, "parse_special": false, "with_pieces": false}` -> `{"tokens": [...]}`; caps: 8 MiB body, 1 MiB `content`)
 - `POST /detokenize` (`{"tokens": [...]}` -> `{"content": "..."}`; caps: 4 MiB body, 131072 tokens, vocabulary-checked)
@@ -317,6 +318,17 @@ length. Remaining capacity is the number of entries with `is_processing` false.
 `GET /slots?fail_on_no_slot=1` returns HTTP 503 when every slot is busy. With
 `--no-slots` the endpoint returns HTTP 501 with the same error shape as
 `/metrics`.
+
+### Expert profiling endpoint
+
+`--expert-profile FILE` (or `P36_EXPERT_PROFILE=FILE`) opts in to per-layer
+routed-expert histogram counters on MoE models. The histogram is written to
+`FILE` as JSON on exit and served at any time by `GET /expert-profile`
+(`application/json`; HTTP 501 `not_supported_error` when profiling was not
+enabled). The format, its offline use for bcq-quant bit-allocation/pruning
+recipes, and the explicit deferrals (no per-domain tagging) are documented in
+[expert-profiling.md](expert-profiling.md). Off by default: one predictable
+branch per routed-MoE forward when disabled.
 
 ### Device-loss recovery and service templates
 

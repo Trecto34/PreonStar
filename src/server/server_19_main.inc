@@ -339,6 +339,12 @@ int main(int argc, char **argv) {
     p36_engine *engine = NULL;
     cfg.engine.context_size = cfg.ctx_size;
     cfg.engine.session_count = cfg.batched_sessions > 0 ? cfg.batched_sessions : 1;
+    /* Opt-in routed-expert histogram (feature-gap #23): remember the dump
+     * path before the engine opens so p36_engine_open's model hook can arm
+     * the counters.  Without the flag, P36_EXPERT_PROFILE still applies. */
+    if (cfg.expert_profile_path) {
+        p36_expertprof_set_dump_path(cfg.expert_profile_path);
+    }
     {
         uint64_t lp_t0 = p36_load_prof_enabled() ? p36_load_prof_now_ns() : 0;
         if (p36_engine_open(&engine, &cfg.engine) != 0) return 1;

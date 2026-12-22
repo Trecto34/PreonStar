@@ -99,7 +99,8 @@ static void p36_delta_net_decode(float *state, const float *q, const float *k, c
     }
 }
 
-static bool p36_forward_ffn(const p36_engine *e, const p36_layer_weights *l, const float *inp, float *out,
+static bool p36_forward_ffn(const p36_engine *e, const p36_layer_weights *l, uint32_t il,
+                            const float *inp, float *out,
                             p36_cpu_runtime *rt) {
     float gate_logits[P36_N_EXPERT];
     uint32_t top_idx[P36_N_EXPERT_USED];
@@ -153,6 +154,11 @@ static bool p36_forward_ffn(const p36_engine *e, const p36_layer_weights *l, con
         for (uint32_t i = 0; i < P36_N_EXPERT_USED; i++) sum += top_val[i];
         if (sum < 6.103515625e-5) sum = 6.103515625e-5;
         for (uint32_t i = 0; i < P36_N_EXPERT_USED; i++) top_w[i] = (float)((double)top_val[i] / sum) * e->expert_weights_scale;
+    }
+    /* Opt-in routed-expert histogram (feature-gap #23): one predictable
+     * branch when off; the mutex-protected update only runs when enabled. */
+    if (p36_expertprof_enabled()) {
+        p36_expertprof_record(il, top_idx, top_w, 1u, P36_N_EXPERT_USED);
     }
     memset(out, 0, (size_t)P36_N_EMBD * sizeof(float));
     for (uint32_t i = 0; i < P36_N_EXPERT_USED; i++) {
@@ -457,6 +463,7 @@ typedef struct {
     float *out;
     const p36_engine *e;
     const p36_layer_weights *l;
+    uint32_t il;
     const float *inp;
     float *gate_logits;
     const uint8_t *xq;
@@ -536,6 +543,9 @@ static void p36_full_attn_scores_worker(void *opaque, uint64_t row0, uint64_t ro
 
 static void p36_ffn_routed_batch_worker(void *opaque, uint64_t row0, uint64_t row1) {
     p36_ffn_routed_batch_ctx *ctx = (p36_ffn_routed_batch_ctx *)opaque;
+    /* Hoisted out of the row loop: one predictable not-taken branch per row
+     * when profiling is off, no lock and no atomic in that case. */
+    const bool prof_on = p36_expertprof_enabled();
     for (uint64_t t = row0; t < row1; t++) {
         float top_val[P36_N_EXPERT_USED];
         float top_w[P36_N_EXPERT_USED];
@@ -556,6 +566,9 @@ static void p36_ffn_routed_batch_worker(void *opaque, uint64_t row0, uint64_t ro
             for (uint32_t i = 0; i < P36_N_EXPERT_USED; i++) sum += top_val[i];
             if (sum < 6.103515625e-5) sum = 6.103515625e-5;
             for (uint32_t i = 0; i < P36_N_EXPERT_USED; i++) top_w[i] = (float)((double)top_val[i] / sum) * ctx->e->expert_weights_scale;
+        }
+        if (prof_on) {
+            p36_expertprof_record(ctx->il, top_idx, top_w, 1u, P36_N_EXPERT_USED);
         }
         memset(out, 0, (size_t)P36_N_EMBD * sizeof(float));
         for (uint32_t i = 0; i < P36_N_EXPERT_USED; i++) {
@@ -606,6 +619,7 @@ static void p36_ffn_combine_batch_worker(void *opaque, uint64_t row0, uint64_t r
 
 static bool p36_forward_ffn_batch(const p36_engine *e,
                                   const p36_layer_weights *l,
+                                  uint32_t il,
                                   const float *inp,
                                   float *out,
                                   uint32_t n_tok,
@@ -667,6 +681,7 @@ static bool p36_forward_ffn_batch(const p36_engine *e,
     routed_ctx.out = out;
     routed_ctx.e = e;
     routed_ctx.l = l;
+    routed_ctx.il = il;
     routed_ctx.inp = inp;
     routed_ctx.gate_logits = rt->batch_ffn_gate_logits;
     inpq_kind = p36_activation_quant_kind_for_type(l->ffn_gate_exps->type);

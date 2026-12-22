@@ -662,7 +662,7 @@ static bool p36_forward_token_cpu(p36_session *s, int token, uint32_t pos, bool 
         }
         for (uint32_t i = 0; i < P36_N_EMBD; i++) rt->next_hidden[i] += rt->hidden[i];
         p36_ref_rms_norm(rt->work0, rt->next_hidden, (const float *)(e->model.map + l->post_attention_norm->abs_offset), P36_N_EMBD, P36_RMS_EPS);
-        if (!p36_forward_ffn(e, l, rt->work0, rt->work1, rt)) {
+        if (!p36_forward_ffn(e, l, il, rt->work0, rt->work1, rt)) {
             fprintf(stderr, "p36: ffn block failed for token=%d pos=%u layer=%u\n", token, pos, il);
             return false;
         }
