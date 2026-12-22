@@ -1501,29 +1501,63 @@ static void test_response_format_parse(void) {
     for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++) {
         const char *p = shapes[i];
         int mode = -1;
-        TEST_ASSERT(parse_response_format(&p, &mode));
+        p36_js_schema *sch = NULL;
+        char rerr[192] = {0};
+        TEST_ASSERT(parse_response_format(&p, &mode, &sch, rerr, sizeof(rerr)));
         TEST_ASSERT(mode == want[i]);
         TEST_ASSERT(*p == '\0');
+        /* strict:true with a supported schema compiles and hands over the compiled schema */
+        TEST_ASSERT((mode == P36_JSON_MODE_STRICT_SCHEMA) == (sch != NULL));
+        if (sch) {
+            p36_js_schema_free(sch);
+            free(sch);
+        }
     }
     const char *bad[] = {"{\"type\":\"xml\"}", "3", "\"json_object\"", "{\"type\":3}", "{\"type\":\"json_object\""};
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         const char *p = bad[i];
         int mode = 0;
-        TEST_ASSERT(!parse_response_format(&p, &mode));
+        p36_js_schema *sch = NULL;
+        char rerr[192] = {0};
+        TEST_ASSERT(!parse_response_format(&p, &mode, &sch, rerr, sizeof(rerr)));
+        TEST_ASSERT(sch == NULL);
+    }
+    /* strict:true with an UNSUPPORTED schema is refused with the compiler's reason */
+    {
+        const char *p = "{\"type\":\"json_schema\",\"json_schema\":{\"strict\":true,"
+            "\"schema\":{\"type\":\"object\",\"properties\":{\"k\":{\"type\":\"string\",\"pattern\":\"^x\"}}}}}";
+        int mode = 0;
+        p36_js_schema *sch = NULL;
+        char rerr[192] = {0};
+        TEST_ASSERT(!parse_response_format(&p, &mode, &sch, rerr, sizeof(rerr)));
+        TEST_ASSERT(sch == NULL);
+        TEST_ASSERT(strstr(rerr, "pattern") != NULL);
+    }
+    /* strict:true without a schema is refused */
+    {
+        const char *p = "{\"type\":\"json_schema\",\"json_schema\":{\"strict\":true}}";
+        int mode = 0;
+        p36_js_schema *sch = NULL;
+        char rerr[192] = {0};
+        TEST_ASSERT(!parse_response_format(&p, &mode, &sch, rerr, sizeof(rerr)));
+        TEST_ASSERT(strstr(rerr, "schema") != NULL);
     }
     TEST_ASSERT(!parse_chat_request(NULL, NULL,
         "{\"messages\":[],\"response_format\":{\"type\":\"xml\"}}", 128, 4096, &r, err, sizeof(err)));
     TEST_ASSERT(!parse_completion_request(NULL, NULL,
         "{\"prompt\":\"hi\",\"response_format\":{\"type\":\"xml\"}}", 128, 4096, &r, err, sizeof(err)));
-    /* strict json_schema is refused with its own message, not downgraded or reported as bad JSON */
+    /* strict json_schema with an unsupported schema is refused with its own message,
+     * not downgraded or reported as bad JSON */
     TEST_ASSERT(!parse_chat_request(NULL, NULL,
-        "{\"messages\":[],\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"strict\":true}}}",
+        "{\"messages\":[],\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"strict\":true,"
+        "\"schema\":{\"type\":\"object\",\"properties\":{\"k\":{\"$ref\":\"#/d\"}}}}}}",
         128, 4096, &r, err, sizeof(err)));
-    TEST_ASSERT(strstr(err, "strict") != NULL);
+    TEST_ASSERT(strstr(err, "schema") != NULL);
     TEST_ASSERT(!parse_completion_request(NULL, NULL,
-        "{\"prompt\":\"hi\",\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"strict\":true}}}",
+        "{\"prompt\":\"hi\",\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"strict\":true,"
+        "\"schema\":{\"type\":\"object\",\"properties\":{\"k\":{\"$ref\":\"#/d\"}}}}}}",
         128, 4096, &r, err, sizeof(err)));
-    TEST_ASSERT(strstr(err, "strict") != NULL);
+    TEST_ASSERT(strstr(err, "schema") != NULL);
 }
 
 static void test_api_parsers_reject_nonfinite_numbers(void) {

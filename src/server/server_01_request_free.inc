@@ -15,6 +15,10 @@ static void request_free(request *r) {
     free(r->bias_vals);
     free(r->tool_schema_key);
     free(r->tools_raw);
+    if (r->json_schema) {
+        p36_js_schema_free(r->json_schema);
+        free(r->json_schema);
+    }
     tool_schema_orders_free(&r->tool_orders);
     for (size_t i = 0; i < r->tmpl_kwarg_count; i++) {
         free((char *)r->tmpl_kwargs[i].name);
@@ -457,8 +461,10 @@ static bool parse_stream_options(const char **p, bool *include_usage) {
     return true;
 }
 
-/* Reads json_schema.strict out of a response_format "json_schema" object; every other key is skipped. */
-static bool parse_json_schema_strict(const char **p, bool *strict) {
+/* Reads json_schema.strict out of a response_format "json_schema" object and captures the raw
+ * JSON text of its "schema" key (malloc'd, *schema_text; NULL when absent). Other keys are skipped. */
+static bool parse_json_schema_strict(const char **p, bool *strict, char **schema_text) {
+    *schema_text = NULL;
     json_ws(p);
     if (**p != '{') return json_skip_value(p);
     (*p)++;
@@ -472,7 +478,21 @@ static bool parse_json_schema_strict(const char **p, bool *strict) {
             return false;
         }
         (*p)++;
-        const bool ok = !strcmp(key, "strict") ? json_bool(p, strict) : json_skip_value(p);
+        bool ok;
+        if (!strcmp(key, "strict")) {
+            ok = json_bool(p, strict);
+        } else if (!strcmp(key, "schema")) {
+            json_ws(p);
+            const char *start = *p;
+            ok = json_skip_value(p);
+            if (ok) {
+                free(*schema_text);
+                *schema_text = xstrndup(start, (size_t)(*p - start));
+                if (!*schema_text) ok = false;
+            }
+        } else {
+            ok = json_skip_value(p);
+        }
         free(key);
         if (!ok) return false;
         json_ws(p);
@@ -486,13 +506,14 @@ static bool parse_json_schema_strict(const char **p, bool *strict) {
 
 /* OpenAI response_format: {"type":"text"|"json_object"|"json_schema","json_schema":{...}}, or null.
  * mode: 0 text (no change), 1 json_object, 2 json_schema (enforced as json_object, schema NOT enforced),
- * P36_JSON_MODE_STRICT_SCHEMA json_schema with "strict":true: the caller refuses it, because a strict
- * schema is a promise this server cannot keep and a silent downgrade would break that client. */
+ * P36_JSON_MODE_STRICT_SCHEMA json_schema with "strict":true: the schema is compiled with
+ * p36_js_compile (src/p36_json_schema.h) and enforced byte-by-byte during generation; a schema
+ * outside the supported subset is refused HERE with the compiler's reason (fail fast, never a
+ * silent downgrade). *out_schema receives the compiled schema (owned by the request) on mode 3. */
 #define P36_JSON_MODE_STRICT_SCHEMA 3
-#define P36_JSON_STRICT_SCHEMA_ERR \
-    "response_format json_schema with \"strict\": true is not supported (the schema is not enforced); " \
-    "use {\"type\":\"json_object\"} or a non-strict json_schema"
-static bool parse_response_format(const char **p, int *mode) {
+static bool parse_response_format(const char **p, int *mode, p36_js_schema **out_schema,
+                                  char *err, size_t errlen) {
+    *out_schema = NULL;
     json_ws(p);
     if (!strncmp(*p, "null", 4)) { *p += 4; *mode = 0; return true; }
     if (**p != '{') return false;
@@ -500,13 +521,14 @@ static bool parse_response_format(const char **p, int *mode) {
     json_ws(p);
     int m = 0;
     bool strict = false;
+    char *schema_text = NULL;
     while (**p && **p != '}') {
         char *key = NULL;
-        if (!json_string(p, &key)) return false;
+        if (!json_string(p, &key)) goto bad;
         json_ws(p);
         if (**p != ':') {
             free(key);
-            return false;
+            goto bad;
         }
         (*p)++;
         if (!strcmp(key, "type")) {
@@ -514,7 +536,7 @@ static bool parse_response_format(const char **p, int *mode) {
             json_ws(p);
             if (!json_string(p, &t)) {
                 free(key);
-                return false;
+                goto bad;
             }
             if (!strcmp(t, "text")) m = 0;
             else if (!strcmp(t, "json_object")) m = 1;
@@ -522,27 +544,53 @@ static bool parse_response_format(const char **p, int *mode) {
             else {
                 free(t);
                 free(key);
-                return false;
+                goto bad;
             }
             free(t);
         } else if (!strcmp(key, "json_schema")) {
-            if (!parse_json_schema_strict(p, &strict)) {
+            free(schema_text);   /* a duplicate "json_schema" key replaces the first capture */
+            schema_text = NULL;
+            if (!parse_json_schema_strict(p, &strict, &schema_text)) {
                 free(key);
-                return false;
+                goto bad;
             }
         } else if (!json_skip_value(p)) {
             free(key);
-            return false;
+            goto bad;
         }
         free(key);
         json_ws(p);
         if (**p == ',') (*p)++;
         json_ws(p);
     }
-    if (**p != '}') return false;
+    if (**p != '}') goto bad;
     (*p)++;
-    *mode = (m == 2 && strict) ? P36_JSON_MODE_STRICT_SCHEMA : m;
+    if (m == 2 && strict) {
+        if (!schema_text) {
+            if (err && errlen)
+                snprintf(err, errlen, "response_format json_schema with \"strict\": true needs a \"schema\"");
+            goto bad;
+        }
+        p36_js_schema *sch = calloc(1, sizeof(*sch));
+        if (!sch) goto bad;
+        if (!p36_js_compile(schema_text, strlen(schema_text), sch)) {
+            if (err && errlen)
+                snprintf(err, errlen, "response_format strict json_schema not supported: %.128s", sch->err);
+            p36_js_schema_free(sch);
+            free(sch);
+            goto bad;
+        }
+        free(schema_text);
+        *out_schema = sch;
+        *mode = P36_JSON_MODE_STRICT_SCHEMA;
+        return true;
+    }
+    free(schema_text);
+    *mode = m;
     return true;
+bad:
+    free(schema_text);
+    return false;
 }
 
 static bool parse_function_call(const char **p, tool_call *tc) {

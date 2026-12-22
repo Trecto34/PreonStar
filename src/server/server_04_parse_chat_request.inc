@@ -469,14 +469,15 @@ static bool parse_chat_request_ex(p36_engine *e, server *s, const char *body, in
                 goto bad;
             }
         } else if (!strcmp(key, "response_format")) {
-            if (!parse_response_format(&p, &r->json_mode)) {
+            char rf_err[192] = {0};
+            if (!parse_response_format(&p, &r->json_mode, &r->json_schema, rf_err, sizeof(rf_err))) {
                 free(key);
+                if (rf_err[0]) {
+                    /* the schema itself was refused (unsupported subset): keep the reason */
+                    snprintf(err, errlen, "%s", rf_err);
+                    goto image_error;   /* same cleanup as bad, keeps this message */
+                }
                 goto bad;
-            }
-            if (r->json_mode == P36_JSON_MODE_STRICT_SCHEMA) {
-                free(key);
-                snprintf(err, errlen, "%s", P36_JSON_STRICT_SCHEMA_ERR);
-                goto image_error;   /* same cleanup as bad, keeps this message */
             }
         } else if (!strcmp(key, "stream_options")) {
             if (!parse_stream_options(&p, &r->stream_include_usage)) {

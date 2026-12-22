@@ -550,6 +550,76 @@ it starts useful work. Keep `--kv-disk-dir` enabled. After the first expensive
 prefill, the disk KV cache lets later continuations or restarted sessions
 reuse the saved prefix. They do not process the whole prompt again.
 
+## Structured output (`response_format`)
+
+`POST /v1/chat/completions` and `/v1/completions` accept the OpenAI
+`response_format` field:
+
+- `{"type":"json_object"}` constrains the answer to a valid JSON object
+  (byte-level prefix validation, `src/p36_json_mode.h`). Every token is picked
+  against the constraint on the host; the sampler's token is kept when it
+  extends the JSON prefix, otherwise the best valid token is taken (top 64 by
+  logit, then the whole vocabulary, else the answer ends). This mode disables
+  MTP speculative decoding for the request.
+- `{"type":"json_schema", ...}` without `"strict": true` behaves like
+  `json_object`: the schema is **not** enforced.
+- `{"type":"json_schema","json_schema":{"strict":true,"schema":{...}}}`
+  **enforces the schema** byte-by-byte during generation
+  (`src/p36_json_schema.h`) and — unlike the modes above — **keeps MTP
+  speculative decoding enabled** on a single node (no `--qpool` remote head).
+
+### Supported schema subset (strict mode)
+
+The schema is compiled when the request is parsed. Anything outside the
+subset is refused with HTTP 400 naming the offending keyword — never silently
+ignored or downgraded:
+
+- `type`: `"object"`, `"array"`, `"string"`, `"number"`, `"integer"`,
+  `"boolean"`, `"null"`, or an array of those strings. The top-level schema
+  must allow `"object"` (the answer is a JSON object).
+- `properties`, `required`, `additionalProperties` (`true`/`false` only),
+  `items` (single schema; without `type` it implies an array node).
+- `enum` / `const` for **string, boolean and null** values only (number
+  enum/const is refused; `const` compiles to a one-entry `enum`). The node
+  must have exactly one scalar type. Enum strings are byte-matched, so they
+  must be emitted without JSON escapes.
+- Annotations are accepted and ignored: `title`, `description`, `$schema`,
+  `$id`, `id`, `$comment`, `default`, `examples`, `name`, `strict`.
+- Limits: schema nesting ≤ 16, ≤ 64 properties or enum values per node,
+  property names and enum strings ≤ 63 bytes and free of characters that need
+  JSON escaping in the output (`"`, `\`, control bytes). Output nesting deeper
+  than 16 open containers is rejected. Duplicate object keys are allowed.
+
+Refused (HTTP 400 with the reason): `$ref`/`$defs`, `anyOf`/`oneOf`/`allOf`/
+`not`, `if`/`then`/`else`, `pattern`, `format`, numeric bounds
+(`minimum`/`maximum`/`multipleOf`), `minLength`/`maxLength`,
+`minItems`/`maxItems`/`uniqueItems`, `propertyNames`, `patternProperties`,
+`dependencies`, tuple-form `items`, schema-form `additionalProperties`, and
+any other unknown keyword.
+
+### Strict mode and MTP speculative decoding
+
+The schema FSM runs on the head. A speculative verify batch `[t0, d1..dk]` is
+committed by the MTP machinery without knowing the schema, so the server walks
+every committed token through the FSM before keeping it, taking a **compact
+per-draft-depth rollback snapshot** (the ~600-byte FSM state plus the session
+position — not a KV copy) at each depth. When a draft would violate the
+schema, the block is cut at the last FSM-valid depth: `p36_session_rewind`
+restores the session to the snapshot's position (cheap in-place rewind inside
+the last speculative tail, full re-prefill on models without that fast path)
+and the FSM is restored from the snapshot; decoding then continues with a
+constrained pick. A cut position refuses further spec cycles until a plain
+constrained token advances past it, so a deterministic draft cannot livelock
+the decode. Drafts themselves are not schema-aware yet, so a violating draft
+costs one rewind + re-pick; greedy decoding without penalties is exact, while
+sampled decoding after a cut can deviate slightly from an uninterrupted decode
+(the restored logits row may carry the cycle's penalty finalization).
+
+Deferred (not in this slice): pooled `--qpool` heads refuse strict schemas
+(the remote worker only serves the generic JSON pick); generic
+`json_object`/non-strict `json_schema` keep MTP off; tool-call argument
+schemas; GBNF grammar constraints; constraint-aware drafting.
+
 ## Server extension fields (`/v1/chat/completions`)
 
 All fields are optional and ignored unless sent:

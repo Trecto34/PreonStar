@@ -924,7 +924,9 @@ typedef struct {
     bool ignore_eos;
     bool mtp_set, mtp;         /* "mtp": true|false, per request (--qpool only; ignored elsewhere); mtp_set = the field was given */
     bool cache_prompt_off;     /* "cache_prompt": false: no prefix reuse, same answer whatever ran before */
-    int json_mode;             /* response_format: 0 text, 1 json_object, 2 json_schema (not enforced) */
+    int json_mode;             /* response_format: 0 text, 1 json_object, 2 json_schema (not enforced),
+                                * P36_JSON_MODE_STRICT_SCHEMA json_schema strict:true (schema enforced) */
+    p36_js_schema *json_schema; /* compiled strict schema, owned; set only when json_mode == STRICT_SCHEMA */
     p36_think_mode think_mode;
     int thinking_budget;
     /* Agent-control extensions (chat only, all off by default). */
