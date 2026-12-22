@@ -1063,6 +1063,15 @@ int p36_engine_open(p36_engine **out, const p36_engine_options *opt) {
             p36_engine_close(e);
             return 1;
         }
+        /* Opt-in routed-expert histogram (feature-gap #23): the BCQ path
+         * returns here, before the common arming hook at the end of
+         * p36_engine_open, so arm the counters on this path too (same call
+         * as the GGUF path below).  Live-caught on the BC-250: without this
+         * the flag/env never armed for BCQ models. */
+        if (!P36_MODEL_DENSE) {
+            p36_expertprof_model_open(p36_engine_model_name(e),
+                                      P36_N_LAYER, P36_N_EXPERT, P36_N_EXPERT_USED);
+        }
         *out = e;
         return 0;
     }
