@@ -103,9 +103,12 @@ board and a few model families, with kernels tuned for each.
   looped logical layers), resident or streamed from disk.
 - An interactive CLI, an HTTP server with OpenAI and Anthropic wire formats, a
   native coding agent, and a batch evaluation harness. The server supports
-  OpenAI `response_format` JSON mode (`json_object`, and `json_schema` without
-  `strict`) and caps image tokens per server (`--image-max-tokens`) and per
-  request (`image_max_tokens`).
+  OpenAI `response_format` JSON mode (`json_object`, non-strict `json_schema`,
+  and strict `json_schema` with a supported subset enforced byte-by-byte while
+  MTP speculative decoding stays enabled — see
+  [docs/server.md](docs/server.md#structured-output-response_format)) and caps
+  image tokens per server (`--image-max-tokens`) and per request
+  (`image_max_tokens`).
 - `p36-perplexity` for perplexity and for KL divergence against a saved
   reference run (`--kld-save` / `--kld-base`, the llama.cpp method).
 - Kernels tuned and measured on the AMD BC-250 (gfx1013, Vulkan/RADV). Other
@@ -231,6 +234,9 @@ These flags cover most use. The rest are in
 | `--backend` | `vulkan` or `cpu` |
 | `P36_POWER_HINT` (env) | BC-250 CPU power hint: `auto` (default), `off`, `listener` or `sysfs`. `listener` sends UDP `ACTIVE <inst> <seq>` / `IDLE <inst>` to 127.0.0.1:47800 (`P36_POWER_HINT_PORT`). `sysfs` sets the cpufreq governor to `performance` while busy and restores it after `P36_POWER_HINT_IDLE_S` (default 60) seconds idle. `auto` uses the listener if one is bound, else does nothing. Governors are only written with an explicit `sysfs` |
 | `--kv-disk-dir DIR` | Persist the KV cache so restarts skip prefill |
+| `--auto` | Hardware-aware planner: probes RAM/VRAM/GPU features and picks KV type, `--prefill-chunk`, `--mtp-draft` and `--ctx`, printed like `--plan`; explicit flags stay authoritative |
+| `--ram-kv-pool-mib N` | RAM pool of up to 2 immutable pinned system+tools prefix-KV snapshots shared across `--batched-session` slots (keyed on model+KV type+exact prefix tokens; accounted in `--plan`/`--ctx auto`) |
+| `--expert-profile FILE` | Opt-in per-layer routed-expert histogram (JSON dump on exit + `GET /expert-profile`) for offline bcq-quant bit-allocation/pruning recipes — see [docs/expert-profiling.md](docs/expert-profiling.md) |
 
 Hardware-specific flags (prefill chunk width, cache sizing, CU occupancy hints)
 are documented with the backend they affect.
