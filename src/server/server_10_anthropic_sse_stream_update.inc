@@ -335,8 +335,38 @@ typedef struct {
 
 #define SERVER_IMAGE_CACHE_ENTRIES 32
 /* One 1600x1000 screenshot is ~10 MB (fp32 embedding + PNG).  Hold the 16-image
- * request limit, or an agent with 4+ screenshots re-encodes all of them each turn. */
-#define SERVER_IMAGE_CACHE_BYTES (192u * 1024u * 1024u)
+ * request limit, or an agent with 4+ screenshots re-encodes all of them each turn.
+ * Default budget; override with P36_VISION_CACHE_MAX_MIB (1..4096 MiB). */
+#define SERVER_IMAGE_CACHE_DEFAULT_MIB 192u
+#define SERVER_IMAGE_CACHE_MAX_MIB 4096u
+
+/* Parse a P36_VISION_CACHE_MAX_MIB value: whole MiB in [1, SERVER_IMAGE_CACHE_MAX_MIB].
+ * Returns false (caller falls back to the default) for unset/invalid/out-of-range. */
+static bool server_image_cache_parse_mib(const char *env, size_t *out_mib) {
+    if (!env || !env[0] || !out_mib) return false;
+    for (const char *p = env; *p; p++)
+        if (*p < '0' || *p > '9') return false;   /* digits only: no spaces, signs, junk */
+    char *end = NULL;
+    errno = 0;
+    unsigned long v = strtoul(env, &end, 10);
+    if (errno || end == env || *end != '\0' || v < 1 || v > SERVER_IMAGE_CACHE_MAX_MIB)
+        return false;
+    *out_mib = (size_t)v;
+    return true;
+}
+
+/* Resolved reusable vision-embedding cache budget in bytes (read per encode;
+ * encodes take seconds, so getenv cost is irrelevant).  The budget covers
+ * exactly the cache-owned allocations: the encoded image copy plus the fp32
+ * embedding (token_count * embd_dim * sizeof(float)).  Request-owned copies,
+ * ViT staging buffers, session KV and Vulkan buffers are separate consumers
+ * and are NOT part of this budget — see docs/models.md. */
+static size_t server_image_cache_budget_bytes(void) {
+    size_t mib = SERVER_IMAGE_CACHE_DEFAULT_MIB;
+    if (!server_image_cache_parse_mib(getenv("P36_VISION_CACHE_MAX_MIB"), &mib))
+        mib = SERVER_IMAGE_CACHE_DEFAULT_MIB;
+    return mib * 1024u * 1024u;
+}
 
 typedef struct {
     uint8_t *encoded;
@@ -565,7 +595,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
     }
     server_image_cache_put(&s->image_cache, input, out,
                             (uint32_t)p36_engine_embd_dim(s->engine),
-                            SERVER_IMAGE_CACHE_BYTES);
+                            server_image_cache_budget_bytes());
     server_log(P36_LOG_KVCACHE, "vision: encoded image, %u tokens (%ux%u grid); cache %.1f MB",
                out->token_count, out->grid_width, out->grid_height,
                (double)s->image_cache.bytes / (1024.0 * 1024.0));

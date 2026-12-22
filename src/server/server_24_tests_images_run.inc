@@ -129,6 +129,34 @@ static void test_tool_only_continuation_binding(void) {
 }
 
 /* option parsing, per-request override parsing, cache key and the 400 message. */
+static void test_server_image_cache_budget_env(void) {
+    size_t mib = 0;
+    /* parser: unset/invalid/out-of-range all refuse (caller falls back to default) */
+    TEST_ASSERT(!server_image_cache_parse_mib(NULL, &mib));
+    TEST_ASSERT(!server_image_cache_parse_mib("", &mib));
+    TEST_ASSERT(!server_image_cache_parse_mib("0", &mib));
+    TEST_ASSERT(!server_image_cache_parse_mib("4097", &mib));
+    TEST_ASSERT(!server_image_cache_parse_mib("-1", &mib));
+    TEST_ASSERT(!server_image_cache_parse_mib("abc", &mib));
+    TEST_ASSERT(!server_image_cache_parse_mib("12x", &mib));
+    TEST_ASSERT(!server_image_cache_parse_mib(" 32", &mib));
+    TEST_ASSERT(server_image_cache_parse_mib("1", &mib) && mib == 1);
+    TEST_ASSERT(server_image_cache_parse_mib("32", &mib) && mib == 32);
+    TEST_ASSERT(server_image_cache_parse_mib("192", &mib) && mib == 192);
+    TEST_ASSERT(server_image_cache_parse_mib("4096", &mib) && mib == 4096);
+    /* resolver: default 192 MiB without the env, override with it, default again after unset */
+    unsetenv("P36_VISION_CACHE_MAX_MIB");
+    TEST_ASSERT(server_image_cache_budget_bytes() == (size_t)192 * 1024 * 1024);
+    setenv("P36_VISION_CACHE_MAX_MIB", "8", 1);
+    TEST_ASSERT(server_image_cache_budget_bytes() == (size_t)8 * 1024 * 1024);
+    setenv("P36_VISION_CACHE_MAX_MIB", "bogus", 1);
+    TEST_ASSERT(server_image_cache_budget_bytes() == (size_t)192 * 1024 * 1024);
+    setenv("P36_VISION_CACHE_MAX_MIB", "4096", 1);
+    TEST_ASSERT(server_image_cache_budget_bytes() == (size_t)4096 * 1024 * 1024);
+    unsetenv("P36_VISION_CACHE_MAX_MIB");
+    TEST_ASSERT(server_image_cache_budget_bytes() == (size_t)192 * 1024 * 1024);
+}
+
 static void test_server_image_cap_options(void) {
     uint32_t v = 0;
     TEST_ASSERT(server_parse_image_tokens_arg("16384", &v) && v == 16384u);
@@ -852,6 +880,7 @@ static void p36_server_unit_tests_run(void) {
     test_anthropic_tool_image_output();
     test_responses_tool_image_output();
     test_server_image_embedding_cache();
+    test_server_image_cache_budget_env();
     test_server_image_cap_options();
     test_tool_only_continuation_binding();
     test_batched_prefill_round_robin();

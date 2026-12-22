@@ -40,8 +40,17 @@ JPEG/PNG decoding is built in. Vision prompt execution currently requires
 Vulkan. `p36-agent --vision FILE` exposes `view_image` for local files.
 `p36-server --vision FILE` accepts OpenAI image data URIs, Responses image
 blocks, and Anthropic base64 images (it rejects remote image URLs). The server
-caches at most 32 MiB of decoded image embeddings, and projector weights stay
-streamed from disk. Vision sessions can be saved and resumed as *agent*
+keeps a reusable cache of encoded images so repeat images in a conversation are
+not re-encoded: up to 32 entries, LRU-evicted at insert when over budget, with a
+default budget of **192 MiB** (one 1600x1000 screenshot is ~10 MB of fp32
+embedding + PNG, so this holds the 16-image request limit). Override with
+`P36_VISION_CACHE_MAX_MIB` (whole MiB, 1..4096; invalid values fall back to the
+default). The budget counts exactly the cache-owned allocations — the encoded
+image copy plus the fp32 embedding (`token_count x embd_dim x 4` bytes); it does
+NOT include request-owned embedding copies (freed when the request finishes),
+the ViT encode staging buffers, session KV for image tokens, or Vulkan/GTT
+vision buffers, which are separate consumers. Projector weights stay streamed
+from disk. Vision sessions can be saved and resumed as *agent*
 sessions (`p36-agent --vision FILE`, `/save` and `/switch`): the checkpoint
 records the SHA-256 hash of every image, the multimodal (M-RoPE) position
 metadata and the mmproj identity, the payload restores the vision spans and
