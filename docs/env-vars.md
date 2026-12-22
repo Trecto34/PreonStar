@@ -25,6 +25,8 @@ variables in launchers).
 | [6. Apparently Dead / Unused / Shadowed](#6-apparently-dead--unused--shadowed) | 4 |
 | **Total unique `getenv()` names** | **302** |
 
+*Counting note (reconciled Wave 6): 302 = every distinct env name read in `src/`, including 4 OS vars (`HOME`, `PATH`, `TMPDIR`, `XDG_CACHE_HOME`). The CI guard `scripts/check_env_vars.py` tracks the **298** non-OS names — 284 via direct literal calls plus 14 that only appear as ternary/identifier/snprintf-constructed arguments (12× `P36_VK_ACC_*` from the `p36_vk_acc_tab[]` keys in `src/vulkan/p36_vk_acc.h`, and `P36_SERVER_PREFILL_QUANTUM` / `P36_SERVER_MIXED_PREFILL_QUANTUM` from the ternary in `src/server/server_15_trace_event.inc`) — and fails if any of the 298 is missing here.*
+
 ---
 
 ## 1. User-facing / Runtime Config
