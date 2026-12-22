@@ -1,6 +1,7 @@
 /* the p36-server main() (normal build).
  * Split out of server_18_parse_options.inc (textual include, order matters: see MAP.md). */
 #include "p36_load_prof.h"
+#include "p36_autoplan.h"
 typedef struct {
     p36_backend backend;
     uint32_t prefill_chunk;
@@ -61,6 +62,147 @@ static p36_mem_plan_input server_make_plan_input(const server_config *cfg,
     return pin;
 }
 
+static p36_kv_cache_type server_kv_cache_type_from_mem(p36_mem_kv_type t) {
+    switch (t) {
+    case P36_MEM_KV_Q8_0: return P36_KV_CACHE_Q8_0;
+    case P36_MEM_KV_Q4_0: return P36_KV_CACHE_Q4_0;
+    case P36_MEM_KV_SEALKV4: return P36_KV_CACHE_SEALKV4;
+    case P36_MEM_KV_SEALKV2: return P36_KV_CACHE_SEALKV2;
+    default: return P36_KV_CACHE_F16;
+    }
+}
+
+/* Resolve --auto: probe host memory and (on Vulkan) the GPU, choose the KV
+ * cache type / --prefill-chunk / --mtp-draft / --ctx from the probed hardware
+ * plus the memguard plan, apply every choice that is not explicit, and print
+ * the --plan-style readout to readout_fp. Explicit CLI/env/TOML values stay
+ * authoritative. Returns 0 on success; logs and returns 1 on failure. */
+static int server_resolve_auto(server_config *cfg, FILE *readout_fp) {
+    const bool is_cpu = cfg->engine.backend == P36_BACKEND_CPU;
+    char perr[256];
+
+    p36_auto_hw_info hw;
+    p36_auto_probe(&hw, !is_cpu);
+    hw.is_cpu = is_cpu;
+
+    /* Model facts first: the MTP candidate only makes sense when the model
+     * actually carries an MTP shard (or --mtp was passed); the memguard
+     * estimator otherwise counts draft>1 as MTP memory on plain GGUF models. */
+    p36_mem_model_stats mstats;
+    if (!p36_mem_inspect_model(cfg->engine.model_path, &mstats, perr, sizeof(perr))) {
+        server_log(P36_LOG_ERROR, "p36-server: --auto: %s", perr);
+        return 1;
+    }
+    const bool mtp_possible = mstats.has_mtp_shard ||
+        (cfg->engine.mtp_path && cfg->engine.mtp_path[0]);
+
+    const bool resolve_ctx = !cfg->ctx_explicit || cfg->ctx_auto;
+    const int saved_mtp_draft = cfg->engine.mtp_draft_tokens;
+    const bool saved_ctx_auto = cfg->ctx_auto;
+    if (!cfg->mtp_draft_explicit && mtp_possible)
+        cfg->engine.mtp_draft_tokens = P36_AUTO_MTP_DRAFT_CANDIDATE;
+    cfg->ctx_auto = resolve_ctx;
+
+    /* Candidate plan: current KV types / prefill chunk, MTP candidate depth,
+     * ctx auto-sized, so max_safe_ctx and the verdict reflect what --auto
+     * would run. */
+    server_plan_ctx_ud cud;
+    p36_mem_plan_input pin = server_make_plan_input(cfg, &cud);
+    p36_mem_plan cand;
+    if (!p36_mem_build_plan(&pin, NULL, &cand, perr, sizeof(perr))) {
+        server_log(P36_LOG_ERROR, "p36-server: --auto: %s", perr);
+        cfg->engine.mtp_draft_tokens = saved_mtp_draft;
+        cfg->ctx_auto = saved_ctx_auto;
+        return 1;
+    }
+
+    p36_auto_input in;
+    memset(&in, 0, sizeof(in));
+    in.hw = &hw;
+    in.model_arch_name = cand.model.arch_name;
+    in.model_has_mtp_shard = cand.model.has_mtp_shard;
+    in.mtp_path_set = cfg->engine.mtp_path && cfg->engine.mtp_path[0];
+    in.model_max_ctx_train = cand.model.max_ctx_train;
+    in.plan_has_mem = cand.has_mem && cand.mem.has_mem_available;
+    in.plan_verdict = cand.verdict;
+    in.plan_mem_available_bytes = cand.mem.mem_available_bytes;
+    in.plan_headroom_bytes = cand.safety_headroom_bytes;
+    in.plan_total_estimated_bytes = cand.total_estimated_bytes;
+    in.plan_max_safe_ctx = cand.max_safe_ctx;
+    in.is_cpu = is_cpu;
+    in.ssd_streaming = cfg->engine.ssd_streaming;
+    in.quality = cfg->engine.quality;
+    in.ctx_explicit = cfg->ctx_explicit;
+    in.ctx_auto = saved_ctx_auto;
+    in.ctx_size = cfg->ctx_size;
+    in.kv_k_explicit = cfg->kv_k_explicit;
+    in.kv_v_explicit = cfg->kv_v_explicit;
+    in.cur_kv_k = server_mem_kv_type(cfg->engine.cache_type_k);
+    in.cur_kv_v = server_mem_kv_type(cfg->engine.cache_type_v);
+    in.prefill_explicit = cfg->prefill_explicit;
+    in.cur_prefill_chunk = cfg->engine.prefill_chunk;
+    in.prefill_env_set = p36_config_env_prefill_chunk(is_cpu, NULL);
+    in.mtp_draft_explicit = cfg->mtp_draft_explicit;
+    in.cur_mtp_draft = saved_mtp_draft;
+    in.mtp_candidate = P36_AUTO_MTP_DRAFT_CANDIDATE;
+    in.strict_parity_env = getenv("P36_VK_STRICT_PARITY") != NULL;
+
+    p36_auto_choices ch;
+    p36_auto_choose(&in, &ch);
+
+    /* Apply the choices; explicit ones already equal the current values. */
+    cfg->engine.cache_type_k = server_kv_cache_type_from_mem(ch.kv_k);
+    cfg->engine.cache_type_v = server_kv_cache_type_from_mem(ch.kv_v);
+    cfg->engine.prefill_chunk = ch.prefill_chunk;
+    cfg->engine.mtp_draft_tokens = ch.mtp_draft;
+    cfg->ctx_auto = ch.ctx_resolve;
+
+    /* Final plan rebuilt with the chosen values. */
+    p36_mem_plan_input pin2 = server_make_plan_input(cfg, &cud);
+    p36_mem_plan final;
+    if (!p36_mem_build_plan(&pin2, NULL, &final, perr, sizeof(perr))) {
+        server_log(P36_LOG_ERROR, "p36-server: --auto: %s", perr);
+        return 1;
+    }
+
+    if (ch.ctx_resolve) {
+        if (!final.has_mem || !final.mem.has_mem_available) {
+            server_log(P36_LOG_ERROR,
+                       "p36-server: --auto: cannot read /proc/meminfo (MemAvailable); pass an explicit --ctx N");
+            return 1;
+        }
+        if (final.ctx_auto_failed || final.resolved_ctx < P36_MEM_CTX_AUTO_MIN) {
+            const double mib = 1024.0 * 1024.0;
+            server_log(P36_LOG_ERROR,
+                       "p36-server: --auto: cannot fit minimum %u tokens "
+                       "(MemAvailable=%.0f MiB, min_est=%.0f MiB, headroom=%.0f MiB [%.0f MiB guard + %.0f MiB spike cushion]); "
+                       "try --ssd-streaming, a smaller quant, --mtp-draft 1, or fewer --batched-session slots",
+                       (unsigned)P36_MEM_CTX_AUTO_MIN,
+                       (double)final.mem.mem_available_bytes / mib,
+                       (double)final.total_estimated_bytes / mib,
+                       (double)final.safety_headroom_bytes / mib,
+                       (double)final.guard_bytes / mib,
+                       (double)final.spike_cushion_bytes / mib);
+            return 1;
+        }
+        cfg->ctx_size = (int)final.resolved_ctx;
+        server_log(P36_LOG_DEFAULT,
+                   "p36-server: resolved --ctx auto -> %d tokens (MemAvailable=%.0f MiB, est=%.0f MiB, headroom=%.0f MiB)",
+                   cfg->ctx_size,
+                   (double)final.mem.mem_available_bytes / (1024.0 * 1024.0),
+                   (double)final.total_estimated_bytes / (1024.0 * 1024.0),
+                   (double)final.safety_headroom_bytes / (1024.0 * 1024.0));
+    } else {
+        /* Explicit --ctx N: honor it, with the usual oversized-ctx warning. */
+        char wmsg[320];
+        if (p36_mem_explicit_ctx_warning(&pin2, &final, wmsg, sizeof(wmsg)))
+            server_log(P36_LOG_DEFAULT, "p36-server: %s", wmsg);
+    }
+
+    p36_auto_print_readout(readout_fp, &in, &ch, &final);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     uint64_t lp_main_t0 = p36_load_prof_enabled() ? p36_load_prof_now_ns() : 0;
     g_process_start_unix = (int64_t)time(NULL);
@@ -87,6 +229,8 @@ int main(int argc, char **argv) {
     }
     g_mem_guard_cli_mib = cfg.mem_guard_mib;
     if (cfg.plan_only) {
+        if (cfg.auto_plan && server_resolve_auto(&cfg, stdout) != 0)
+            return 1;
         server_plan_ctx_ud cud;
         p36_mem_plan_input pin = server_make_plan_input(&cfg, &cud);
         p36_mem_plan plan;
@@ -136,7 +280,12 @@ int main(int argc, char **argv) {
         cfg.engine.mtp_draft_tokens = 1;
     }
 
-    if (cfg.ctx_auto) {
+    if (cfg.auto_plan) {
+        if (server_resolve_auto(&cfg, stderr) != 0) {
+            server_models_free(&s);
+            return 1;
+        }
+    } else if (cfg.ctx_auto) {
         server_plan_ctx_ud cud;
         p36_mem_plan_input pin = server_make_plan_input(&cfg, &cud);
         p36_mem_plan plan;

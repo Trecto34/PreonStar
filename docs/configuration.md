@@ -213,7 +213,9 @@ subset file via `--config FILE` and `--profile NAME` (see
 - **Precedence**: `CLI flags > env vars > [profile.<name>] > [default] > built-in defaults`.
   Specifically, `P36_MEM_GUARD_MIB`, `P36_THREADS`, `P36_VK_PREFILL_CHUNK` /
   `P36_CPU_PREFILL_CHUNK`, and `P36_CHAT_TEMPLATE` override TOML values unless
-  the corresponding CLI flag is explicitly passed.
+  the corresponding CLI flag is explicitly passed. `--auto` choices sit below
+  all of these layers: they only fill values that would otherwise fall
+  through to built-in defaults.
 - **Path resolution**: Relative paths in path keys (`model`, `vision`/`mmproj`,
   `mtp`, `chat_template` unless keyword `off`/`none`/`false`/`0`/`default`,
   `kv_disk_dir`, `api_key_file`, `models_dir`, `vision_dir`, `trace`) resolve
@@ -227,6 +229,33 @@ subset file via `--config FILE` and `--profile NAME` (see
   (or 1024; minimum `2048` tokens). Fails at startup if the minimum cannot fit.
   Explicit `--ctx N` values are always honored, with a startup warning if the
   estimate is `TIGHT` or `LIKELY OOM`.
+- **`--auto`** (server only, default off; also settable as `auto = true` in
+  TOML): Extends `--ctx auto` into a full hardware-aware planner. It probes
+  host `MemAvailable` and, on the Vulkan backend, the GPU's UMA/VRAM size and
+  shader features (instance-level enumeration only, like `p36-doctor`; no
+  device is created), then chooses:
+  - **KV cache type**: the built-in default stays, except on Vulkan with a
+    Qwen4-family model, working f16 shaders, no SSD streaming / `--quality` /
+    `P36_VK_STRICT_PARITY`, and memory binding below the model's trained
+    context (`max safe --ctx` < model `max_ctx_train`): then the mildest
+    SealKV pair `sealkv4`/`sealkv2` (K4V2) is picked to fit more context.
+    SealKV needs both K and V, so the pair is only auto-chosen when neither
+    `-ctk` nor `-ctv` was set.
+  - **`--prefill-chunk`**: the engine's variant-aware default stays (it
+    already clamps on gfx1013), except when the candidate plan verdicts
+    `TIGHT`/`LIKELY OOM` on Vulkan: then `512` halves the prefill scratch.
+    `P36_VK_PREFILL_CHUNK` / `P36_CPU_PREFILL_CHUNK` win over `--auto`.
+  - **`--mtp-draft`**: stays `1` unless the model carries an MTP shard (or
+    `--mtp` was passed) and a candidate plan built with draft depth `3`
+    still verdicts `OK`: then `3` is adopted.
+  - **`--ctx`**: auto-sized from the final memguard plan unless an explicit
+    `--ctx N` was passed (which is honored with the usual warning).
+
+  Every choice is printed in a `--plan`-style readout tagged `explicit`,
+  `auto`, or `default`. Precedence: **CLI flags > env vars > TOML > `--auto`
+  choices > built-in defaults** — `--auto` never overrides a value you set
+  explicitly. Combine with `--plan` to see the readout plus the full memory
+  dry-run without loading the model.
 - **`--plan`**: Prints the full memory and config dry-run (GPU weights,
   host-mmap PLE/embed weights, KV bytes/token, MTP/vision overhead, scratch,
   `MemAvailable`, verdict `OK`/`TIGHT`/`LIKELY OOM`, and `max safe --ctx`) and

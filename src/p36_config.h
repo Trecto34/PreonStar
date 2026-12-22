@@ -78,6 +78,7 @@ typedef struct {
     bool has_models_dir;           char *models_dir;
     bool has_vision_dir;           char *vision_dir;
     bool has_trace;                char *trace;
+    bool has_auto;                 bool auto_plan;
 } p36_config_data;
 
 typedef enum {
@@ -116,6 +117,7 @@ typedef enum {
     P36_CK_MODELS_DIR,
     P36_CK_VISION_DIR,
     P36_CK_TRACE,
+    P36_CK_AUTO,
     P36_CK_COUNT
 } p36_cfg_key_id;
 
@@ -553,6 +555,7 @@ static inline bool p36_cfg_lookup_key(const char *key, p36_cfg_key_id *id_out) {
         {"models_dir", P36_CK_MODELS_DIR},
         {"vision_dir", P36_CK_VISION_DIR},
         {"trace", P36_CK_TRACE},
+        {"auto", P36_CK_AUTO},
     };
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
         if (!strcmp(key, map[i].name)) {
@@ -793,6 +796,11 @@ static inline bool p36_cfg_store_entry(const char *path, int line_no, const char
         d->has_ssd_streaming = true;
         d->ssd_streaming = bv;
         return true;
+    case P36_CK_AUTO:
+        if (!p36_cfg_expect_bool(path, line_no, key, val, &bv, err, errlen)) return false;
+        d->has_auto = true;
+        d->auto_plan = bv;
+        return true;
     case P36_CK_THREADS:
         if (!p36_cfg_expect_int(path, line_no, key, val, 1, INT_MAX, &iv, err, errlen)) return false;
         d->has_threads = true;
@@ -879,6 +887,7 @@ static inline void p36_cfg_apply_layer(p36_config_data *dst, const p36_config_da
     if (src->has_models_dir) p36_cfg_replace_str(&dst->has_models_dir, &dst->models_dir, p36_cfg_strdup(src->models_dir));
     if (src->has_vision_dir) p36_cfg_replace_str(&dst->has_vision_dir, &dst->vision_dir, p36_cfg_strdup(src->vision_dir));
     if (src->has_trace) p36_cfg_replace_str(&dst->has_trace, &dst->trace, p36_cfg_strdup(src->trace));
+    if (src->has_auto) { dst->has_auto = true; dst->auto_plan = src->auto_plan; }
 }
 
 static inline bool p36_config_load_file(const char *path, const char *profile_name,
@@ -1271,6 +1280,8 @@ static inline void p36_config_resolve(p36_config_data *out, const p36_config_dat
     out->mem_guard_mib = P36_CONFIG_DEFAULT_GUARD_MIB;
     out->has_slots = true;
     out->slots = true;
+    out->has_auto = true;
+    out->auto_plan = false;
 
     /* Layer 1: TOML (profile merged over [default]) */
     p36_cfg_apply_layer(out, toml);

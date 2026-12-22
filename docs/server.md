@@ -21,6 +21,23 @@ For a model larger than memory, stream experts from SSD:
   --ssd-streaming-cache-experts 512 --ctx 4096
 ```
 
+Let the hardware-aware planner pick the memory-related options for you:
+
+```sh
+./p36-server --vulkan -m ~/models/qwen4-35b-bcq-m --auto
+```
+
+`--auto` probes host `MemAvailable` and (on the Vulkan backend) the GPU's
+UMA/VRAM size and shader features, then chooses the KV cache type,
+`--prefill-chunk`, `--mtp-draft`, and `--ctx` from the memguard plan, printing
+a `--plan`-style readout of every choice and its source (`explicit`, `auto`,
+or `default`). It extends `--ctx auto`: context is auto-sized unless an
+explicit `--ctx N` is passed. Explicit values always win — precedence is
+CLI flags > env vars > TOML > `--auto` choices > built-in defaults — so
+`--auto` never overrides a flag you passed. See
+[configuration.md](configuration.md#server-memory-planning-oom-guard-and-resilience)
+for the exact decision rules.
+
 Without extra options the server keeps one mutable backend/KV checkpoint and
 uses the original single graph worker. Stateless clients that resend a longer
 version of the same prompt can reuse that prefix instead of pre-filling from

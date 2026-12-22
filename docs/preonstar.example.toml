@@ -13,6 +13,11 @@ host = "127.0.0.1"
 port = 8000
 ctx = "auto"
 
+# Hardware-aware planner: pick cache_type_k/v, prefill_chunk, mtp_draft and ctx
+# from probed memory/GPU features + the memguard plan. Any key set explicitly
+# (here, in a profile, via env, or on the CLI) wins over the --auto choice.
+# auto = true
+
 # Disk KV checkpoint cache (survives session switches and server restarts)
 kv_disk_dir = "~/.p36/server-kv"
 kv_disk_space_mb = 8192
