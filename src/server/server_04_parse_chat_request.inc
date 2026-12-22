@@ -461,6 +461,11 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
                 free(key);
                 goto bad;
             }
+        } else if (!strcmp(key, "return_progress")) {
+            if (!json_bool(&p, &r->return_progress)) {
+                free(key);
+                goto bad;
+            }
         } else if (!strcmp(key, "response_format")) {
             if (!parse_response_format(&p, &r->json_mode)) {
                 free(key);
@@ -544,7 +549,16 @@ static bool parse_chat_request(p36_engine *e, server *s, const char *body, int d
         r, &msgs, active_tool_schemas, err, errlen);
     if (!r->prompt_text) goto image_error;
     request_note_tool_continuation(r, &msgs, active_tool_schemas);
-    if (!request_tokenize_multimodal_prompt(e, s, r, &msgs, ctx_size, err, errlen)) goto image_error;
+    bool has_images = false;
+    for (int i = 0; i < msgs.len; i++) {
+        if (msgs.v[i].images.len) {
+            has_images = true;
+            break;
+        }
+    }
+    if ((e || has_images) &&
+        !request_tokenize_multimodal_prompt(e, s, r, &msgs, ctx_size, err, errlen))
+        goto image_error;
     chat_msgs_free(&msgs);
     free(tool_schemas);
     return true;
@@ -889,6 +903,11 @@ static bool parse_responses_request(p36_engine *e, server *s, const char *body,
                 free(key);
                 goto bad;
             }
+        } else if (!strcmp(key, "return_progress")) {
+            if (!json_bool(&p, &r->return_progress)) {
+                free(key);
+                goto bad;
+            }
         } else if (!strcmp(key, "chat_template_kwargs")) {
             if (!parse_chat_template_kwargs_ex(&p, &thinking_enabled, &got_thinking,
                                                 &r->preserve_thinking, &reasoning_effort, r)) {
@@ -956,7 +975,16 @@ static bool parse_responses_request(p36_engine *e, server *s, const char *body,
         r, &msgs, active_tools, err, errlen);
     if (!r->prompt_text) goto image_error;
     request_note_tool_continuation(r, &msgs, active_tools);
-    if (!request_tokenize_multimodal_prompt(e, s, r, &msgs, ctx_size, err, errlen)) goto image_error;
+    bool has_images = false;
+    for (int i = 0; i < msgs.len; i++) {
+        if (msgs.v[i].images.len) {
+            has_images = true;
+            break;
+        }
+    }
+    if ((e || has_images) &&
+        !request_tokenize_multimodal_prompt(e, s, r, &msgs, ctx_size, err, errlen))
+        goto image_error;
     chat_msgs_free(&msgs);
     free(instructions);
     free(tool_schemas);

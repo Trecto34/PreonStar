@@ -155,6 +155,11 @@ static bool parse_anthropic_request(p36_engine *e, server *s, const char *body, 
                 free(key);
                 goto bad;
             }
+        } else if (!strcmp(key, "return_progress")) {
+            if (!json_bool(&p, &r->return_progress)) {
+                free(key);
+                goto bad;
+            }
         } else if (!strcmp(key, "stop_sequences")) {
             if (!parse_stop(&p, &r->stops)) {
                 free(key);
@@ -406,6 +411,11 @@ static bool parse_completion_request(p36_engine *e, server *s, const char *body,
                 free(key);
                 goto bad;
             }
+        } else if (!strcmp(key, "return_progress")) {
+            if (!json_bool(&p, &r->return_progress)) {
+                free(key);
+                goto bad;
+            }
         } else if (!strcmp(key, "response_format")) {
             if (!parse_response_format(&p, &r->json_mode)) {
                 free(key);
@@ -478,7 +488,7 @@ static bool parse_completion_request(p36_engine *e, server *s, const char *body,
     r->think_mode = P36_THINK_NONE;
     r->prompt_text = prompt;
     prompt = NULL;
-    p36_tokenize_rendered_chat(e, r->prompt_text, &r->prompt);
+    if (e) p36_tokenize_rendered_chat(e, r->prompt_text, &r->prompt);
     return true;
 bad:
     snprintf(err, errlen, "invalid JSON request");

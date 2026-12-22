@@ -168,6 +168,7 @@ int main(int argc, char **argv) {
     }
     s.session = s.slots[0].session;
     s.telemetry = telemetry_create(slot_count);
+    telemetry_set_engine_speculative(&s);
     if (s.batched_mode) {
         server_log(P36_LOG_DEFAULT,
                    "p36-server: batched mode resident_sessions=%d prefill_quantum=%d mixed_prefill_quantum=%d decode_coalesce_us=%ld",

@@ -920,6 +920,7 @@ typedef struct {
     uint64_t seed;
     bool stream;
     bool stream_include_usage;
+    bool return_progress;
     bool ignore_eos;
     bool mtp_set, mtp;         /* "mtp": true|false, per request (--qpool only; ignored elsewhere); mtp_set = the field was given */
     bool cache_prompt_off;     /* "cache_prompt": false: no prefix reuse, same answer whatever ran before */

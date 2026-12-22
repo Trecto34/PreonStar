@@ -113,6 +113,45 @@ static bool sse_chunk(int fd, const request *r, const char *id, const char *text
     return ok;
 }
 
+static void append_prompt_progress_json(buf *b, int total, int cache,
+                                        int processed, double time_ms) {
+    if (total < 0) total = 0;
+    if (cache < 0) cache = 0;
+    if (cache > total) cache = total;
+    if (processed < cache) processed = cache;
+    if (processed > total) processed = total;
+    if (time_ms < 0.0) time_ms = 0.0;
+    buf_printf(b,
+               ",\"prompt_progress\":{\"total\":%d,\"cache\":%d,\"processed\":%d,\"time_ms\":%.1f}",
+               total, cache, processed, time_ms);
+}
+
+static bool sse_prompt_progress_chunk(int fd, const request *r, const char *id,
+                                      int total, int cache, int processed,
+                                      double time_ms) {
+    if (!r || !r->stream || !r->return_progress || r->api != API_OPENAI) return true;
+    buf b = {0};
+    long now = (long)time(NULL);
+    if (r->kind == REQ_CHAT) {
+        buf_printf(&b,
+                   "data: {\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%ld,\"model\":",
+                   id ? id : "", now);
+        json_escape(&b, r->model);
+        buf_puts(&b, ",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}]");
+    } else {
+        buf_printf(&b,
+                   "data: {\"id\":\"%s\",\"object\":\"text_completion\",\"created\":%ld,\"model\":",
+                   id ? id : "", now);
+        json_escape(&b, r->model);
+        buf_puts(&b, ",\"choices\":[{\"text\":\"\",\"index\":0,\"finish_reason\":null}]");
+    }
+    append_prompt_progress_json(&b, total, cache, processed, time_ms);
+    buf_puts(&b, "}\n\n");
+    bool ok = send_all(fd, b.ptr, b.len);
+    buf_free(&b);
+    return ok;
+}
+
 /* OpenAI-standard reasoning_tokens plus p36 timings, appended inside "usage". */
 static void append_usage_ext(buf *b, const request *r, int completion_tokens) {
     if (r->kind != REQ_CHAT) return;
