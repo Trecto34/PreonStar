@@ -896,6 +896,8 @@ static void p36_server_unit_tests_run(void) {
     test_telemetry_progress_values();
     test_telemetry_metrics_golden();
     test_telemetry_slots_json();
+    test_telemetry_slots_speculative();
+    test_decode_rewind_exclusion();
     test_telemetry_routes();
     test_telemetry_record_and_begin();
     test_telemetry_spec_stats();
@@ -917,6 +919,7 @@ static void p36_server_unit_tests_run(void) {
     test_openai_tool_stream_holds_partial_utf8_arguments();
     test_openai_tool_stream_handles_multiple_calls();
     test_streaming_holds_partial_utf8();
+    test_prompt_progress_parse_and_sse();
     test_parse_short_qwen_tool_and_canonical_suffix();
     test_qwen_tool_parser_preserves_multiline_parameters();
     test_tool_arguments_preserve_schema_strings();

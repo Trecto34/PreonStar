@@ -1277,3 +1277,86 @@ static void test_http_image_paths_and_urls_are_rejected(void) {
         chat_msgs_free(&msgs);
     }
 }
+
+static void test_telemetry_slots_speculative(void) {
+    char types[32];
+    telemetry_format_speculative_types(false, false, false, types, sizeof(types));
+    TEST_ASSERT(!strcmp(types, "none"));
+    telemetry_format_speculative_types(true, false, false, types, sizeof(types));
+    TEST_ASSERT(!strcmp(types, "mtp"));
+    telemetry_format_speculative_types(false, true, false, types, sizeof(types));
+    TEST_ASSERT(!strcmp(types, "lookup"));
+    telemetry_format_speculative_types(true, true, false, types, sizeof(types));
+    TEST_ASSERT(!strcmp(types, "mtp,lookup"));
+    telemetry_format_speculative_types(false, false, true, types, sizeof(types));
+    TEST_ASSERT(!strcmp(types, "block"));
+
+    telemetry_slot slots[2] = {0};
+    slots[0].has_snapshot = true;
+    slots[0].is_processing = true;
+    slots[0].speculative = true;
+    snprintf(slots[0].speculative_types, sizeof(slots[0].speculative_types), "mtp,lookup");
+    slots[0].id = 0;
+    slots[0].id_task = 1;
+    slots[0].n_ctx = 4096;
+    slots[1].id = 1;
+    slots[1].n_ctx = 4096;
+    slots[1].speculative = false;
+
+    telemetry_snapshot snap = {.slot_count = 2, .slots = slots, .idle_slots = 1};
+    buf b = {0};
+    telemetry_append_slots(&b, &snap);
+    const char *out = b.ptr ? b.ptr : "";
+    TEST_ASSERT(strstr(out, "{\"id\":0,\"n_ctx\":4096,\"speculative\":true,\"is_processing\":true") != NULL);
+    TEST_ASSERT(strstr(out, "\"speculative.types\":\"mtp,lookup\"") != NULL);
+    TEST_ASSERT(strstr(out, "{\"id\":1,\"n_ctx\":4096,\"speculative\":false,\"is_processing\":false}") != NULL);
+    buf_free(&b);
+
+    /* telemetry_set_mtp and idle snapshot fallback */
+    server s;
+    memset(&s, 0, sizeof(s));
+    pthread_mutex_init(&s.mu, NULL);
+    pthread_mutex_init(&s.inference_mu, NULL);
+    s.slot_count = 2;
+    s.slots = xmalloc(2 * sizeof(*s.slots));
+    memset(s.slots, 0, 2 * sizeof(*s.slots));
+    s.slots[0].id = 0;
+    s.slots[1].id = 1;
+    s.qpool = true;
+    s.telemetry = telemetry_create(2);
+    s.telemetry->speculative = true;
+    snprintf(s.telemetry->speculative_types, sizeof(s.telemetry->speculative_types), "mtp");
+
+    telemetry_set_mtp(&s, &s.slots[0], MTP_STATE_ON);
+    TEST_ASSERT(s.telemetry->slots[0].speculative);
+    TEST_ASSERT(!strcmp(s.telemetry->slots[0].speculative_types, "mtp"));
+
+    telemetry_snapshot live_snap;
+    TEST_ASSERT(telemetry_snapshot_build(&s, &live_snap, false));
+    TEST_ASSERT(live_snap.slots[1].speculative);
+    TEST_ASSERT(!strcmp(live_snap.slots[1].speculative_types, "mtp"));
+    telemetry_snapshot_free(&live_snap);
+
+    telemetry_set_mtp(&s, &s.slots[0], MTP_STATE_OFF_HOLE);
+    TEST_ASSERT(!s.telemetry->slots[0].speculative);
+    TEST_ASSERT(!strcmp(s.telemetry->slots[0].speculative_types, "none"));
+
+    telemetry_free(s.telemetry);
+    free(s.slots);
+    pthread_mutex_destroy(&s.inference_mu);
+    pthread_mutex_destroy(&s.mu);
+}
+
+static void test_decode_rewind_exclusion(void) {
+    double d = server_decode_elapsed_excluding_rewind(10.0, 15.0, 0.0);
+    TEST_ASSERT(d > 4.999999 && d < 5.000001);
+
+    d = server_decode_elapsed_excluding_rewind(10.0, 15.0, 3.5);
+    TEST_ASSERT(d > 1.499999 && d < 1.500001);
+
+    d = server_decode_elapsed_excluding_rewind(10.0, 15.0, 8.0);
+    TEST_ASSERT(d == 0.0);
+
+    d = server_decode_elapsed_excluding_rewind(10.0, 9.0, 0.0);
+    TEST_ASSERT(d == 0.0);
+}

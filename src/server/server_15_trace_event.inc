@@ -75,6 +75,11 @@ typedef struct {
     double last_t;
     int last_current;
     bool seen;
+    bool stream_progress;
+    bool sse_failed;
+    int sse_fd;
+    const request *req;
+    const char *id;
 } server_prefill_progress;
 
 /* "912", "20.2K": token counts a person reads at a glance. */
@@ -147,15 +152,22 @@ static void log_debug_token(const char *tag, int n, int token, const char *piece
     funlockfile(stderr);
 }
 
+static double server_decode_elapsed_excluding_rewind(double decode_t0,
+                                                   double now,
+                                                   double rewind_s) {
+    double elapsed = (now - decode_t0) - (rewind_s > 0.0 ? rewind_s : 0.0);
+    return elapsed > 0.0 ? elapsed : 0.0;
+}
+
 /* Decode progress.  -v: a line every 50 tokens; default: the TTY status row.
  * The phase says what the model is writing, in words a reader knows. */
 static void log_decode_progress(const char *tag, int completion,
                                 bool thinking, bool in_tool_call,
-                                double decode_t0,
+                                double decode_t0, double rewind_s,
                                 double *last_t, int *last_completion) {
-    const double now = now_sec();
-    const double elapsed = now - decode_t0;
-    const double interval_s = now - *last_t;
+    const double effective_now = now_sec() - (rewind_s > 0.0 ? rewind_s : 0.0);
+    const double elapsed = effective_now > decode_t0 ? effective_now - decode_t0 : 0.0;
+    const double interval_s = effective_now > *last_t ? effective_now - *last_t : 0.0;
     const int interval_tokens = completion - *last_completion;
     const double chunk_tps = interval_s > 0.0 ? (double)interval_tokens / interval_s : 0.0;
     const double avg_tps = elapsed > 0.0 ? (double)completion / elapsed : 0.0;
@@ -165,7 +177,7 @@ static void log_decode_progress(const char *tag, int completion,
                    tag, completion, phase, avg_tps, interval_tokens, chunk_tps, elapsed);
     else
         server_status("%s gen %d tok (%s) %.1f t/s %.1fs", tag, completion, phase, avg_tps, elapsed);
-    *last_t = now;
+    *last_t = effective_now;
     *last_completion = completion;
 }
 
@@ -1176,6 +1188,20 @@ static void server_progress_cb(void *ud, const char *event, int current, int tot
     else
         server_status("%s prefill %d/%d (%.0f%%) %.0f t/s %.1fs",
                       p->tag, display_current, display_total, pct, avg_tps, elapsed);
+    if (p->stream_progress && !p->sse_failed && p->req && p->id) {
+        int total_tok = p->prompt_tokens > 0 ? p->prompt_tokens : total;
+        int cache_tok = p->cached_tokens;
+        if (cache_tok < 0) cache_tok = 0;
+        if (cache_tok > total_tok) cache_tok = total_tok;
+        int proc_tok = current;
+        if (proc_tok < cache_tok) proc_tok = cache_tok;
+        if (proc_tok > total_tok) proc_tok = total_tok;
+        if (!sse_prompt_progress_chunk(p->sse_fd, p->req, p->id,
+                                       total_tok, cache_tok, proc_tok,
+                                       elapsed * 1000.0)) {
+            p->sse_failed = true;
+        }
+    }
     if (p->srv && p->slot && current > p->cached_tokens)
         kv_cache_maybe_store_continued(p->srv, p->slot);
 }

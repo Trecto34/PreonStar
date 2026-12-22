@@ -135,6 +135,23 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     static unsigned request_seq;
     char ctx_span[16];
     snprintf(ctx_span, sizeof(ctx_span), "#%u", __atomic_add_fetch(&request_seq, 1u, __ATOMIC_RELAXED));
+    char id[96];
+    if (j->req.api == API_RESPONSES) {
+        responses_random_id(id, sizeof(id), "resp_");
+    } else {
+        responses_random_id(id, sizeof(id),
+                            j->req.kind == REQ_CHAT ? "chatcmpl-" : "cmpl-");
+    }
+    bool sse_started = false;
+    if (j->req.stream && j->req.return_progress && j->req.api == API_OPENAI) {
+        if (!sse_headers(j->fd)) {
+            server_log(P36_LOG_GENERATION, "%s WARN sse headers failed", ctx_span);
+            p36_tokens_free(&effective_prompt);
+            telemetry_record_interrupted(s, slot, &j->req, prompt_tokens, t0);
+            return;
+        }
+        sse_started = true;
+    }
     server_prefill_progress progress = {
         .srv = s,
         .slot = slot,
@@ -142,6 +159,10 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         .prompt_tokens = prompt_tokens,
         .cached_tokens = cached,
         .t0 = t0,
+        .stream_progress = sse_started,
+        .sse_fd = sse_started ? j->fd : -1,
+        .req = &j->req,
+        .id = id,
     };
     snprintf(progress.tag, sizeof(progress.tag), "%s", ctx_span);
     log_request_start(ctx_span, &j->req, prompt_tokens, cached);
@@ -165,7 +186,18 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             p36_session_set_progress(slot->session, NULL, NULL);
     p36_session_set_cancel(slot->session, NULL, NULL);
             trace_event(s, trace_id, "prefill failed: %s", err);
-            http_error(j->fd, 500, err);
+            if (sse_started) {
+                if (!progress.sse_failed) {
+                    buf eb = {0};
+                    buf_puts(&eb, "data: {\"error\":{\"message\":");
+                    json_escape(&eb, err[0] ? err : "prefill failed");
+                    buf_puts(&eb, ",\"type\":\"server_error\",\"code\":500}}\n\ndata: [DONE]\n\n");
+                    (void)send_all(j->fd, eb.ptr, eb.len);
+                    buf_free(&eb);
+                }
+            } else {
+                http_error(j->fd, 500, err);
+            }
             telemetry_record_interrupted(s, slot, &j->req, prompt_tokens, t0);
             return;
         }
@@ -201,7 +233,18 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             p36_session_set_progress(slot->session, NULL, NULL);
     p36_session_set_cancel(slot->session, NULL, NULL);
             trace_event(s, trace_id, "prefill failed: %s", err);
-            http_error(j->fd, 500, err);
+            if (sse_started) {
+                if (!progress.sse_failed) {
+                    buf eb = {0};
+                    buf_puts(&eb, "data: {\"error\":{\"message\":");
+                    json_escape(&eb, err[0] ? err : "prefill failed");
+                    buf_puts(&eb, ",\"type\":\"server_error\",\"code\":500}}\n\ndata: [DONE]\n\n");
+                    (void)send_all(j->fd, eb.ptr, eb.len);
+                    buf_free(&eb);
+                }
+            } else {
+                http_error(j->fd, 500, err);
+            }
             telemetry_record_interrupted(s, slot, &j->req, prompt_tokens, t0);
             return;
         }
@@ -217,12 +260,38 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         p36_session_set_progress(slot->session, NULL, NULL);
     p36_session_set_cancel(slot->session, NULL, NULL);
         trace_event(s, trace_id, "prefill failed: %s", err);
-        http_error(j->fd, 500, err);
+        if (sse_started) {
+            if (!progress.sse_failed) {
+                buf eb = {0};
+                buf_puts(&eb, "data: {\"error\":{\"message\":");
+                json_escape(&eb, err[0] ? err : "prefill failed");
+                buf_puts(&eb, ",\"type\":\"server_error\",\"code\":500}}\n\ndata: [DONE]\n\n");
+                (void)send_all(j->fd, eb.ptr, eb.len);
+                buf_free(&eb);
+            }
+        } else {
+            http_error(j->fd, 500, err);
+        }
         telemetry_record_interrupted(s, slot, &j->req, prompt_tokens, t0);
         return;
     }
     p36_session_set_progress(slot->session, NULL, NULL);
     p36_session_set_cancel(slot->session, NULL, NULL);
+    if (sse_started && progress.sse_failed) {
+        server_log(P36_LOG_GENERATION, "%s WARN prompt_progress sse write failed", ctx_span);
+        p36_tokens_free(&effective_prompt);
+        telemetry_record_interrupted(s, slot, &j->req, prompt_tokens, t0);
+        return;
+    }
+    if (sse_started && !progress.seen) {
+        if (!sse_prompt_progress_chunk(j->fd, &j->req, id, prompt_tokens, cached,
+                                       prompt_tokens, (now_sec() - t0) * 1000.0)) {
+            server_log(P36_LOG_GENERATION, "%s WARN prompt_progress sse write failed", ctx_span);
+            p36_tokens_free(&effective_prompt);
+            telemetry_record_interrupted(s, slot, &j->req, prompt_tokens, t0);
+            return;
+        }
+    }
     /* Read now: decode steps sync this slot again and overwrite it.  A vision
      * mark rollback reuses more than the request's cache lookup saw. */
     const int prompt_reused = multimodal && slot->vision_reused > cached ? slot->vision_reused : cached;
@@ -231,20 +300,13 @@ static void generate_job(server *s, server_slot *slot, job *j) {
             kv_cache_note_store(slot, cold_store_len);
         }
     }
-    char id[96];
-    if (j->req.api == API_RESPONSES) {
-        responses_random_id(id, sizeof(id), "resp_");
-    } else {
-        responses_random_id(id, sizeof(id),
-                            j->req.kind == REQ_CHAT ? "chatcmpl-" : "cmpl-");
-    }
 
     bool structured_stream = request_uses_structured_stream(&j->req);
     anthropic_stream anthropic_live = {0};
     openai_stream openai_live = {0};
     const bool openai_live_chat = request_uses_openai_live_stream(&j->req);
     if (j->req.stream) {
-        if (!sse_headers(j->fd)) {
+        if (!sse_started && !sse_headers(j->fd)) {
             server_log(P36_LOG_GENERATION, "%s WARN sse headers failed", ctx_span);
             p36_tokens_free(&effective_prompt);
             telemetry_record_interrupted(s, slot, &j->req, prompt_tokens, t0);
@@ -294,6 +356,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     if (max_tokens > room) max_tokens = room;
     trace_event(s, trace_id, "prefill done; decode_max=%d ctx_room=%d", max_tokens, room);
     const double decode_t0 = now_sec();
+    double rewind_s = 0.0;
     double last_decode_log_t = decode_t0;
     double debug_last_tok_t = decode_t0;
     int last_decode_log_completion = 0;
@@ -825,6 +888,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                 generated_tokens.v, (int)generated_tokens.len,
                 presence_penalty, frequency_penalty, repeat_penalty, &bias, &rng,
             };
+            pthread_mutex_lock(&s->inference_mu);
             ntok = p36_session_eval_speculative(slot->session,
                                                 token,
                                                 max_tokens - completion,
@@ -834,6 +898,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                                                 (int)(sizeof(toks) / sizeof(toks[0])),
                                                 err,
                                                 sizeof(err));
+            pthread_mutex_unlock(&s->inference_mu);
             if (ntok < 0) {
                 finish = "error";
                 break;
@@ -1135,13 +1200,6 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                 break;
             }
 
-            if (completion >= next_decode_log) {
-                log_decode_progress(ctx_span, completion, thinking.inside, saw_tool_start,
-                                    decode_t0, &last_decode_log_t, &last_decode_log_completion);
-                next_decode_log += 50;
-            }
-
-
             /* A speculative block that crosses the tool-syntax -> payload boundary is
              * kept whole (the few payload tokens inside it are the verified greedy
              * ones).  Cutting it would need p36_session_rewind, which re-prefills the
@@ -1158,15 +1216,25 @@ static void generate_job(server *s, server_slot *slot, job *j) {
          * drafts followed the dropped tokens and are void. */
         if (kept < ntok && !text_stop && strcmp(finish, "error") && (!head_remote || spec_cycle_ran)) {
             spec_have = false;
+            const double rewind_t0 = now_sec();
             pthread_mutex_lock(&s->inference_mu);
             p36_session_rewind(slot->session, block_start + kept);
             bool ok = p36_session_pos(slot->session) == block_start + kept;
             pthread_mutex_unlock(&s->inference_mu);
+            const double rewind_dt = now_sec() - rewind_t0;
+            rewind_s += rewind_dt;
+            debug_last_tok_t += rewind_dt;
             if (!ok) {
                 finish = "error";
                 snprintf(err, sizeof(err), "failed to restore speculative boundary");
                 stop_decode = true;
             }
+        }
+        if (completion >= next_decode_log) {
+            log_decode_progress(ctx_span, completion, thinking.inside, saw_tool_start,
+                                decode_t0, rewind_s,
+                                &last_decode_log_t, &last_decode_log_completion);
+            while (next_decode_log <= completion) next_decode_log += 50;
         }
         if (stop_decode) break;
     }
@@ -1186,7 +1254,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     free(leak);
     j->req.reasoning_tokens = thinking_tokens;
     j->req.prefill_s = decode_t0 - t0;
-    j->req.decode_s = now_sec() - decode_t0;
+    j->req.decode_s = server_decode_elapsed_excluding_rewind(decode_t0, now_sec(), rewind_s);
     j->req.timing_prompt_tokens = prompt_tokens;
     j->req.timing_completion_tokens = completion;
     telemetry_record_request(s, slot, &j->req, prompt_tokens, completion);
@@ -1201,7 +1269,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
 
     if (g_log_level >= 1 && completion > last_decode_log_completion) {
         log_decode_progress(ctx_span, completion, thinking.inside, saw_tool_start,
-                            decode_t0, &last_decode_log_t, &last_decode_log_completion);
+                            decode_t0, rewind_s,
+                            &last_decode_log_t, &last_decode_log_completion);
     }
 
     if (j->req.stream && !structured_stream && text.len > plain_stream_pos) {

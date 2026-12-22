@@ -911,3 +911,105 @@ static void test_streaming_holds_partial_utf8(void) {
     close(sv[0]);
     close(sv[1]);
 }
+
+static void test_prompt_progress_parse_and_sse(void) {
+    request r;
+    char err[160];
+
+    TEST_ASSERT(parse_chat_request(NULL, NULL,
+        "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"return_progress\":true}",
+        128, 4096, &r, err, sizeof(err)));
+    TEST_ASSERT(r.stream && r.return_progress);
+    request_free(&r);
+
+    TEST_ASSERT(parse_chat_request(NULL, NULL,
+        "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}",
+        128, 4096, &r, err, sizeof(err)));
+    TEST_ASSERT(r.stream && !r.return_progress);
+    request_free(&r);
+
+    TEST_ASSERT(!parse_chat_request(NULL, NULL,
+        "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"return_progress\":\"yes\"}",
+        128, 4096, &r, err, sizeof(err)));
+
+    TEST_ASSERT(parse_completion_request(NULL, NULL,
+        "{\"prompt\":\"hi\",\"stream\":true,\"return_progress\":true}",
+        128, 4096, &r, err, sizeof(err)));
+    TEST_ASSERT(r.stream && r.return_progress);
+    request_free(&r);
+
+    TEST_ASSERT(!parse_completion_request(NULL, NULL,
+        "{\"prompt\":\"hi\",\"return_progress\":123}",
+        128, 4096, &r, err, sizeof(err)));
+
+    TEST_ASSERT(parse_responses_request(NULL, NULL,
+        "{\"input\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"return_progress\":true}",
+        128, 4096, &r, err, sizeof(err)));
+    TEST_ASSERT(r.stream && r.return_progress);
+    request_free(&r);
+
+    TEST_ASSERT(!parse_responses_request(NULL, NULL,
+        "{\"input\":[{\"role\":\"user\",\"content\":\"hi\"}],\"return_progress\":0}",
+        128, 4096, &r, err, sizeof(err)));
+
+    /* Chat SSE with return_progress=true emits llama.cpp prompt_progress JSON */
+    int sv[2];
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    request_init(&r, REQ_CHAT, 128);
+    r.api = API_OPENAI;
+    r.stream = true;
+    r.return_progress = true;
+    TEST_ASSERT(sse_prompt_progress_chunk(sv[0], &r, "chatcmpl_prog", 100, 20, 60, 12.5));
+    TEST_ASSERT(sse_prompt_progress_chunk(sv[0], &r, "chatcmpl_prog", 100, 20, 150, 25.0));
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "\"object\":\"chat.completion.chunk\"") != NULL);
+    TEST_ASSERT(strstr(out, "\"prompt_progress\":{\"total\":100,\"cache\":20,\"processed\":60,\"time_ms\":12.5}") != NULL);
+    TEST_ASSERT(strstr(out, "\"prompt_progress\":{\"total\":100,\"cache\":20,\"processed\":100,\"time_ms\":25.0}") != NULL);
+    free(out);
+    request_free(&r);
+    close(sv[0]);
+    close(sv[1]);
+
+    /* Completion SSE with return_progress=true emits text_completion prompt_progress */
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    request_init(&r, REQ_COMPLETION, 128);
+    r.api = API_OPENAI;
+    r.stream = true;
+    r.return_progress = true;
+    TEST_ASSERT(sse_prompt_progress_chunk(sv[0], &r, "cmpl_prog", 80, 0, 80, 5.0));
+    shutdown(sv[0], SHUT_WR);
+    out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "\"object\":\"text_completion\"") != NULL);
+    TEST_ASSERT(strstr(out, "\"prompt_progress\":{\"total\":80,\"cache\":0,\"processed\":80,\"time_ms\":5.0}") != NULL);
+    free(out);
+    request_free(&r);
+    close(sv[0]);
+    close(sv[1]);
+
+    /* Gated off when return_progress=false or non-OpenAI API */
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    request_init(&r, REQ_CHAT, 128);
+    r.api = API_OPENAI;
+    r.stream = true;
+    r.return_progress = false;
+    TEST_ASSERT(sse_prompt_progress_chunk(sv[0], &r, "chatcmpl_off", 100, 0, 50, 10.0));
+    r.api = API_ANTHROPIC;
+    r.return_progress = true;
+    TEST_ASSERT(sse_prompt_progress_chunk(sv[0], &r, "msg_off", 100, 0, 50, 10.0));
+    r.api = API_OPENAI;
+    r.return_progress = false;
+    TEST_ASSERT(sse_chunk(sv[0], &r, "chatcmpl_off", "ok", NULL));
+    TEST_ASSERT(sse_done(sv[0], &r, "chatcmpl_off", 10, 1));
+    shutdown(sv[0], SHUT_WR);
+    out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "prompt_progress") == NULL);
+    TEST_ASSERT(strstr(out, "\"content\":\"ok\"") != NULL);
+    free(out);
+    request_free(&r);
+    close(sv[0]);
+    close(sv[1]);
+}

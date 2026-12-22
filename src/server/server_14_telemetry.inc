@@ -36,6 +36,8 @@ typedef struct {
     bool task_pending;
     bool progress_started;
     bool window_rebase;
+    bool speculative;
+    char speculative_types[32];
     int mtp_state;   /* MTP_STATE_*, --qpool only: what the request on this slot does */
     /* Scrape bookkeeping. */
     int counted_processed;
@@ -60,6 +62,8 @@ typedef struct server_telemetry {
     uint64_t window_prompt_tokens;
     uint64_t window_predict_tokens;
     double window_start;
+    bool speculative;
+    char speculative_types[32];
 } server_telemetry;
 
 typedef struct {
@@ -145,6 +149,53 @@ static void telemetry_note_decode(server *s, int busy_slots) {
     telemetry_atomic_add(&s->telemetry->n_busy_slots_total, (uint64_t)busy_slots);
 }
 
+static void telemetry_format_speculative_types(bool mtp, bool lookup, bool block,
+                                               char *dst, size_t dst_cap) {
+    if (!dst || !dst_cap) return;
+    if (mtp && lookup) snprintf(dst, dst_cap, "mtp,lookup");
+    else if (mtp) snprintf(dst, dst_cap, "mtp");
+    else if (lookup) snprintf(dst, dst_cap, "lookup");
+    else if (block) snprintf(dst, dst_cap, "block");
+    else snprintf(dst, dst_cap, "none");
+}
+
+static void telemetry_engine_speculative_state(p36_engine *e, bool qpool,
+                                               bool qpool_mtp_default,
+                                               bool batched_mode,
+                                               bool *out_speculative,
+                                               char *out_types, size_t out_cap) {
+    bool spec = false;
+    bool mtp = false;
+    bool lookup = false;
+    bool block = false;
+    if (e) {
+        if (qpool) {
+            mtp = p36_pool_spec_supported(e) && qpool_mtp_default;
+            spec = mtp;
+        } else if (!batched_mode && getenv("P36_MTP_SPEC_DISABLE") == NULL) {
+            mtp = p36_engine_mtp_draft_tokens(e) > 1;
+            lookup = p36_engine_lookup_k(e) > 1;
+            block = !mtp && !lookup && p36_engine_spec_enabled(e);
+            spec = mtp || lookup || block;
+        }
+    }
+    if (out_speculative) *out_speculative = spec;
+    telemetry_format_speculative_types(mtp, lookup, block, out_types, out_cap);
+}
+
+static void telemetry_set_engine_speculative(server *s) {
+    if (!s || !s->telemetry) return;
+    bool spec = false;
+    char types[32] = "none";
+    telemetry_engine_speculative_state(s->engine, s->qpool, s->qpool_mtp_default,
+                                       s->batched_mode, &spec, types, sizeof(types));
+    pthread_mutex_lock(&s->telemetry->mu);
+    s->telemetry->speculative = spec;
+    snprintf(s->telemetry->speculative_types, sizeof(s->telemetry->speculative_types),
+             "%s", types);
+    pthread_mutex_unlock(&s->telemetry->mu);
+}
+
 /* --qpool: record what MTP does for the request on this slot (/slots, "mtp"). */
 static void telemetry_set_mtp(server *s, server_slot *slot, int mtp_state) {
     if (!s || !s->telemetry || !slot) return;
@@ -152,6 +203,10 @@ static void telemetry_set_mtp(server *s, server_slot *slot, int mtp_state) {
     if (slot->id < 0 || slot->id >= t->slot_count) return;
     pthread_mutex_lock(&t->mu);
     t->slots[slot->id].mtp_state = mtp_state;
+    t->slots[slot->id].speculative = (mtp_state == MTP_STATE_ON);
+    snprintf(t->slots[slot->id].speculative_types,
+             sizeof(t->slots[slot->id].speculative_types),
+             "%s", mtp_state == MTP_STATE_ON ? "mtp" : "none");
     pthread_mutex_unlock(&t->mu);
 }
 
@@ -193,6 +248,34 @@ static void telemetry_begin_request(server *s, server_slot *slot,
     ts->repeat_penalty = r->repeat_penalty;
     ts->ignore_eos = r->ignore_eos;
     ts->stream = r->stream;
+    if (s->engine) {
+        bool eng_spec = false;
+        char eng_types[32] = "none";
+        telemetry_engine_speculative_state(s->engine, s->qpool, s->qpool_mtp_default,
+                                           s->batched_mode, &eng_spec, eng_types,
+                                           sizeof(eng_types));
+        t->speculative = eng_spec;
+        snprintf(t->speculative_types, sizeof(t->speculative_types), "%s", eng_types);
+        if (!s->qpool) {
+            const bool plain_greedy = r->temperature <= 0.0f &&
+                r->presence_penalty == 0.0f && r->frequency_penalty == 0.0f &&
+                r->repeat_penalty == 1.0f && r->n_bias == 0;
+            const bool spec_allowed = !s->batched_mode && !r->json_mode &&
+                getenv("P36_MTP_SPEC_DISABLE") == NULL;
+            const bool mtp = spec_allowed && p36_engine_mtp_draft_tokens(s->engine) > 1;
+            const bool lookup = spec_allowed &&
+                (plain_greedy || p36_engine_has_mtp(s->engine)) &&
+                p36_engine_lookup_k(s->engine) > 1;
+            const bool block = spec_allowed && !mtp && !lookup && plain_greedy &&
+                p36_engine_spec_enabled(s->engine);
+            ts->speculative = mtp || lookup || block;
+            telemetry_format_speculative_types(mtp, lookup, block,
+                                               ts->speculative_types,
+                                               sizeof(ts->speculative_types));
+        }
+    } else {
+        snprintf(ts->speculative_types, sizeof(ts->speculative_types), "none");
+    }
     const int pos = p36_session_pos(slot->session);
     ts->counted_processed = 0;
     ts->counted_generated = 0;
@@ -325,6 +408,9 @@ static bool telemetry_snapshot_build(server *s, telemetry_snapshot *out,
         const bool request_active = dst->is_processing;
         dst->is_processing = request_active || slot_busy[i];
         if (!dst->has_snapshot) {
+            dst->speculative = t->speculative;
+            snprintf(dst->speculative_types, sizeof(dst->speculative_types), "%s",
+                     t->speculative_types[0] ? t->speculative_types : "none");
             if (!dst->is_processing) out->idle_slots++;
             continue;
         }
@@ -537,11 +623,7 @@ static void telemetry_append_params(buf *b, const telemetry_slot *slot) {
         "\"reasoning_in_content\":false,"
         "\"generation_prompt\":\"\","
         "\"samplers\":[\"penalties\",\"top_k\",\"top_p\",\"min_p\",\"temperature\"],"
-        "\"speculative.types\":\"none\","
-        "\"timings_per_token\":false,"
-        "\"post_sampling_probs\":false,"
-        "\"backend_sampling\":false,"
-        "\"lora\":[]}",
+        "\"speculative.types\":",
         (unsigned long long)slot->seed,
         slot->temperature,
         slot->top_k,
@@ -554,6 +636,12 @@ static void telemetry_append_params(buf *b, const telemetry_slot *slot) {
         slot->max_tokens,
         slot->ignore_eos ? "true" : "false",
         slot->stream ? "true" : "false");
+    json_escape(b, slot->speculative_types[0] ? slot->speculative_types : "none");
+    buf_puts(b,
+        ",\"timings_per_token\":false,"
+        "\"post_sampling_probs\":false,"
+        "\"backend_sampling\":false,"
+        "\"lora\":[]}");
 }
 
 static void telemetry_append_slots(buf *b, const telemetry_snapshot *s) {
@@ -562,8 +650,9 @@ static void telemetry_append_slots(buf *b, const telemetry_snapshot *s) {
         const telemetry_slot *slot = &s->slots[i];
         if (i) buf_putc(b, ',');
         buf_printf(b,
-                   "{\"id\":%d,\"n_ctx\":%d,\"speculative\":false,\"is_processing\":%s",
+                   "{\"id\":%d,\"n_ctx\":%d,\"speculative\":%s,\"is_processing\":%s",
                    slot->id, slot->n_ctx,
+                   slot->speculative ? "true" : "false",
                    slot->is_processing ? "true" : "false");
         if (s->qpool && slot->mtp_state != MTP_STATE_NA)
             buf_printf(b, ",\"mtp\":\"%s\"",
