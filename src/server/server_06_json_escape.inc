@@ -914,6 +914,250 @@ static void append_tool_call_deltas_json(buf *b, const tool_calls *calls, const 
     buf_putc(b, ']');
 }
 
+#define P36_MAX_CORS_ORIGINS 32
+#define P36_CORS_FD_CAP 256
+#define P36_CORS_ALLOW_HEADERS "Authorization, X-Api-Key, Content-Type, Accept"
+
+typedef struct {
+    char scheme[16];
+    char host[256];
+    uint16_t port;
+    char raw[512];
+} cors_origin_entry;
+
+static cors_origin_entry g_cors_origins[P36_MAX_CORS_ORIGINS];
+static int g_n_cors_origins = 0;
+
+typedef struct {
+    bool active;
+    int fd;
+    char origin[512];
+} cors_fd_entry;
+
+static pthread_mutex_t g_cors_fd_mu = PTHREAD_MUTEX_INITIALIZER;
+static cors_fd_entry g_cors_fds[P36_CORS_FD_CAP];
+
+static uint16_t cors_default_port(const char *scheme) {
+    if (!strcmp(scheme, "http")) return 80;
+    if (!strcmp(scheme, "https")) return 443;
+    return 0;
+}
+
+static bool cors_parse_port(const char *s, uint16_t *out) {
+    if (!s || !s[0]) return false;
+    unsigned long v = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9') return false;
+        v = v * 10ul + (unsigned long)(*p - '0');
+        if (v > 65535ul) return false;
+    }
+    if (v == 0) return false;
+    *out = (uint16_t)v;
+    return true;
+}
+
+static bool cors_origin_parse(const char *s, cors_origin_entry *out) {
+    if (!s || !s[0]) return false;
+    size_t slen_total = strlen(s);
+    if (slen_total >= sizeof(out->raw)) return false;
+    for (size_t i = 0; i < slen_total; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c == 0x7f) return false;
+    }
+    const char *sep = strstr(s, "://");
+    if (!sep || sep == s) return false;
+    size_t sch_len = (size_t)(sep - s);
+    if (sch_len >= sizeof(out->scheme)) return false;
+    if (!isalpha((unsigned char)s[0])) return false;
+    for (size_t i = 0; i < sch_len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!isalnum(c) && c != '+' && c != '-' && c != '.') return false;
+        out->scheme[i] = (char)tolower(c);
+    }
+    out->scheme[sch_len] = '\0';
+
+    const char *auth = sep + 3;
+    if (!auth[0]) return false;
+    if (strcspn(auth, "/\\?#@") != strlen(auth)) return false;
+
+    if (auth[0] == '[') {
+        const char *rb = strchr(auth + 1, ']');
+        if (!rb || rb == auth + 1) return false;
+        size_t hlen = (size_t)(rb - (auth + 1));
+        if (hlen >= sizeof(out->host)) return false;
+        char tmp[256];
+        memcpy(tmp, auth + 1, hlen);
+        tmp[hlen] = '\0';
+        if (strchr(tmp, '%')) return false;
+        struct in6_addr in6;
+        if (inet_pton(AF_INET6, tmp, &in6) != 1) return false;
+        if (!inet_ntop(AF_INET6, &in6, out->host, sizeof(out->host))) return false;
+        const char *rest = rb + 1;
+        if (*rest == '\0') {
+            out->port = cors_default_port(out->scheme);
+        } else if (*rest == ':') {
+            if (!cors_parse_port(rest + 1, &out->port)) return false;
+        } else {
+            return false;
+        }
+    } else {
+        const char *colon = strchr(auth, ':');
+        size_t hlen = colon ? (size_t)(colon - auth) : strlen(auth);
+        if (colon) {
+            if (strchr(colon + 1, ':')) return false;
+            if (!cors_parse_port(colon + 1, &out->port)) return false;
+        } else {
+            out->port = cors_default_port(out->scheme);
+        }
+        if (hlen == 0 || hlen >= sizeof(out->host)) return false;
+        for (size_t i = 0; i < hlen; i++) {
+            out->host[i] = (char)tolower((unsigned char)auth[i]);
+        }
+        out->host[hlen] = '\0';
+    }
+    memcpy(out->raw, s, slen_total + 1);
+    return true;
+}
+
+static bool server_add_cors_origin(const char *raw) {
+    if (!raw) return false;
+    while (*raw == ' ' || *raw == '\t') raw++;
+    size_t len = strlen(raw);
+    while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) len--;
+    if (len == 0 || len >= sizeof(g_cors_origins[0].raw)) return false;
+    char trimmed[512];
+    memcpy(trimmed, raw, len);
+    trimmed[len] = '\0';
+
+    cors_origin_entry entry;
+    if (!cors_origin_parse(trimmed, &entry)) return false;
+    for (int i = 0; i < g_n_cors_origins; i++) {
+        if (!strcmp(g_cors_origins[i].scheme, entry.scheme) &&
+            !strcmp(g_cors_origins[i].host, entry.host) &&
+            g_cors_origins[i].port == entry.port) {
+            return true;
+        }
+    }
+    if (g_n_cors_origins >= P36_MAX_CORS_ORIGINS) return false;
+    g_cors_origins[g_n_cors_origins++] = entry;
+    return true;
+}
+
+static void header_origin(const char *h, size_t n, char *out, size_t outlen) {
+    if (!out || outlen == 0) return;
+    out[0] = '\0';
+    const char *p = h, *end = h + n;
+    bool seen = false;
+    while (p < end) {
+        const char *line = p;
+        while (p < end && *p != '\n') p++;
+        size_t len = (size_t)(p - line);
+        if (len && line[len - 1] == '\r') len--;
+        if (len >= 7 && strncasecmp(line, "Origin:", 7) == 0) {
+            if (seen) {
+                out[0] = '\0';
+                return;
+            }
+            seen = true;
+            const char *v = line + 7;
+            const char *lend = line + len;
+            while (v < lend && (*v == ' ' || *v == '\t')) v++;
+            while (lend > v && (lend[-1] == ' ' || lend[-1] == '\t')) lend--;
+            size_t vl = (size_t)(lend - v);
+            if (vl > 0 && vl < outlen) {
+                memcpy(out, v, vl);
+                out[vl] = '\0';
+            }
+        }
+        if (p < end) p++;
+    }
+}
+
+static void cors_set_fd_origin(int fd, const char *origin) {
+    if (fd < 0) return;
+    pthread_mutex_lock(&g_cors_fd_mu);
+    int empty = -1;
+    for (int i = 0; i < P36_CORS_FD_CAP; i++) {
+        if (g_cors_fds[i].active && g_cors_fds[i].fd == fd) {
+            if (!origin || !origin[0]) {
+                g_cors_fds[i].active = false;
+                g_cors_fds[i].origin[0] = '\0';
+            } else {
+                snprintf(g_cors_fds[i].origin, sizeof(g_cors_fds[i].origin), "%s", origin);
+            }
+            pthread_mutex_unlock(&g_cors_fd_mu);
+            return;
+        }
+        if (!g_cors_fds[i].active && empty < 0) empty = i;
+    }
+    if (origin && origin[0] && empty >= 0) {
+        g_cors_fds[empty].active = true;
+        g_cors_fds[empty].fd = fd;
+        snprintf(g_cors_fds[empty].origin, sizeof(g_cors_fds[empty].origin), "%s", origin);
+    }
+    pthread_mutex_unlock(&g_cors_fd_mu);
+}
+
+static void cors_clear_fd_origin(int fd) {
+    cors_set_fd_origin(fd, NULL);
+}
+
+static void cors_lookup_fd_origin(int fd, char *out, size_t outlen) {
+    if (!out || outlen == 0) return;
+    out[0] = '\0';
+    if (fd < 0) return;
+    pthread_mutex_lock(&g_cors_fd_mu);
+    for (int i = 0; i < P36_CORS_FD_CAP; i++) {
+        if (g_cors_fds[i].active && g_cors_fds[i].fd == fd) {
+            snprintf(out, outlen, "%s", g_cors_fds[i].origin);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_cors_fd_mu);
+}
+
+static bool cors_match_origin(const char *origin, char *matched, size_t matched_len) {
+    if (!origin || !origin[0]) return false;
+    cors_origin_entry req;
+    if (!cors_origin_parse(origin, &req)) return false;
+    for (int i = 0; i < g_n_cors_origins; i++) {
+        if (!strcmp(req.scheme, g_cors_origins[i].scheme) &&
+            !strcmp(req.host, g_cors_origins[i].host) &&
+            req.port == g_cors_origins[i].port) {
+            snprintf(matched, matched_len, "%s", req.raw);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void append_cors_headers(buf *h, int fd) {
+    if (!g_enable_cors && g_n_cors_origins == 0) return;
+    if (g_n_cors_origins == 0) {
+        buf_puts(h,
+            "Access-Control-Allow-Origin: *\r\n"
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            "Access-Control-Allow-Headers: " P36_CORS_ALLOW_HEADERS "\r\n");
+        return;
+    }
+    char origin[512];
+    char matched[512];
+    cors_lookup_fd_origin(fd, origin, sizeof(origin));
+    if (cors_match_origin(origin, matched, sizeof(matched))) {
+        buf_printf(h,
+            "Access-Control-Allow-Origin: %s\r\n"
+            "Vary: Origin\r\n"
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            "Access-Control-Allow-Headers: " P36_CORS_ALLOW_HEADERS "\r\n",
+            matched);
+    } else {
+        buf_puts(h,
+            "Vary: Origin\r\n"
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            "Access-Control-Allow-Headers: " P36_CORS_ALLOW_HEADERS "\r\n");
+    }
+}
+
 static bool http_response_ex(int fd, int code, const char *type,
                              const char *body, const char *extra_headers) {
     const char *reason = code == 200 ? "OK" :
@@ -930,12 +1174,7 @@ static bool http_response_ex(int fd, int code, const char *type,
         "Content-Type: %s\r\n"
         "Content-Length: %zu\r\n",
         code, reason, type, strlen(body));
-    if (g_enable_cors) {
-        buf_puts(&h,
-            "Access-Control-Allow-Origin: *\r\n"
-            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: *\r\n");
-    }
+    append_cors_headers(&h, fd);
     if (extra_headers && extra_headers[0]) buf_puts(&h, extra_headers);
     buf_puts(&h, "Connection: close\r\n\r\n");
     bool ok = send_all(fd, h.ptr, h.len) && send_all(fd, body, strlen(body));

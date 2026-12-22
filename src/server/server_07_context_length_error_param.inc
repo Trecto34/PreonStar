@@ -46,12 +46,7 @@ static bool sse_headers(int fd) {
         "HTTP/1.1 200 OK\r\n"
         "Content-Type: text/event-stream\r\n"
         "Cache-Control: no-cache\r\n");
-    if (g_enable_cors) {
-        buf_puts(&h,
-            "Access-Control-Allow-Origin: *\r\n"
-            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: *\r\n");
-    }
+    append_cors_headers(&h, fd);
     buf_puts(&h, "Connection: close\r\n\r\n");
     bool ok = send_all(fd, h.ptr, h.len);
     buf_free(&h);

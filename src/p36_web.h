@@ -25,6 +25,9 @@ typedef struct p36_web p36_web;
 p36_web *p36_web_create(const p36_web_config *cfg);
 void p36_web_free(p36_web *web);
 
+bool p36_web_validate_url_syntax(const char *url, char *err, size_t err_len);
+bool p36_web_validate_url(const char *url, char *err, size_t err_len);
+
 char *p36_web_google_search(p36_web *web, const char *query,
                             char *err, size_t err_len);
 char *p36_web_visit_page(p36_web *web, const char *url,
