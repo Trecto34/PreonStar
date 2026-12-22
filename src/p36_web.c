@@ -1361,14 +1361,246 @@ char *p36_web_google_search(p36_web *web, const char *query,
     return out;
 }
 
+static bool web_is_blocked_ipv4(uint32_t ip) {
+    uint8_t a = (uint8_t)(ip >> 24);
+    uint8_t b = (uint8_t)((ip >> 16) & 0xffu);
+    if (a == 0) return true;                          /* 0.0.0.0/8 */
+    if (a == 10) return true;                         /* 10.0.0.0/8 */
+    if (a == 100 && (b & 0xc0u) == 64) return true;   /* 100.64.0.0/10 */
+    if (a == 127) return true;                        /* 127.0.0.0/8 */
+    if (a == 169 && b == 254) return true;            /* 169.254.0.0/16 */
+    if (a == 172 && (b & 0xf0u) == 16) return true;   /* 172.16.0.0/12 */
+    if (a == 192 && b == 168) return true;            /* 192.168.0.0/16 */
+    if (a >= 224) return true;                        /* 224.0.0.0/4+ */
+    return false;
+}
+
+static bool web_is_blocked_ipv6(const struct in6_addr *addr) {
+    const uint8_t *b = addr->s6_addr;
+    bool all_zero_12 = true;
+    for (int i = 0; i < 12; i++) {
+        if (b[i] != 0) { all_zero_12 = false; break; }
+    }
+    if (all_zero_12) {
+        uint32_t v4 = ((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) |
+                      ((uint32_t)b[14] << 8) | (uint32_t)b[15];
+        if (v4 <= 1u) return true;                    /* :: and ::1 */
+        return web_is_blocked_ipv4(v4);               /* ::a.b.c.d */
+    }
+    bool all_zero_10 = true;
+    for (int i = 0; i < 10; i++) {
+        if (b[i] != 0) { all_zero_10 = false; break; }
+    }
+    if (all_zero_10 && b[10] == 0xff && b[11] == 0xff) {
+        uint32_t v4 = ((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) |
+                      ((uint32_t)b[14] << 8) | (uint32_t)b[15];
+        return web_is_blocked_ipv4(v4);               /* ::ffff:a.b.c.d */
+    }
+    if ((b[0] & 0xfe) == 0xfc) return true;                 /* fc00::/7 */
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true; /* fe80::/10 */
+    if (b[0] == 0xff) return true;                          /* ff00::/8 */
+    return false;
+}
+
+static bool web_is_blocked_hostname(const char *host, size_t hlen) {
+    if (hlen == 9 && strncasecmp(host, "localhost", 9) == 0) return true;
+    if (hlen > 10 && strncasecmp(host + hlen - 10, ".localhost", 10) == 0) return true;
+    if (hlen == 5 && strncasecmp(host, "local", 5) == 0) return true;
+    if (hlen > 6 && strncasecmp(host + hlen - 6, ".local", 6) == 0) return true;
+    return false;
+}
+
+static bool web_valid_port_str(const char *p, size_t len) {
+    if (len == 0) return true;
+    unsigned long port = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (p[i] < '0' || p[i] > '9') return false;
+        port = port * 10ul + (unsigned long)(p[i] - '0');
+        if (port > 65535ul) return false;
+    }
+    return port >= 1ul;
+}
+
+static bool web_validate_url_impl(const char *url, bool resolve_dns,
+                                  char *err, size_t err_len) {
+    if (!url || !url[0]) {
+        web_set_err(err, err_len, "visit_page requires url");
+        return false;
+    }
+    for (size_t i = 0; url[i]; i++) {
+        unsigned char ch = (unsigned char)url[i];
+        if (ch <= 0x20 || ch == 0x7f) {
+            web_set_err(err, err_len, "visit_page rejected URL with whitespace or control characters");
+            return false;
+        }
+    }
+
+    const char *auth = NULL;
+    if (strncasecmp(url, "http://", 7) == 0) auth = url + 7;
+    else if (strncasecmp(url, "https://", 8) == 0) auth = url + 8;
+    else {
+        web_set_err(err, err_len, "visit_page allows only http:// and https:// URLs");
+        return false;
+    }
+
+    size_t auth_len = strcspn(auth, "/\\?#");
+    if (auth_len == 0) {
+        web_set_err(err, err_len, "visit_page URL is missing a host");
+        return false;
+    }
+
+    const char *hostport = auth;
+    size_t hp_len = auth_len;
+    for (size_t i = auth_len; i > 0; i--) {
+        if (auth[i - 1] == '@') {
+            hostport = auth + i;
+            hp_len = auth_len - i;
+            break;
+        }
+    }
+    if (hp_len == 0) {
+        web_set_err(err, err_len, "visit_page URL is missing a host");
+        return false;
+    }
+
+    char host[512];
+    bool is_ipv6_literal = false;
+    if (hostport[0] == '[') {
+        const char *rb = memchr(hostport + 1, ']', hp_len - 1);
+        if (!rb || rb == hostport + 1) {
+            web_set_err(err, err_len, "visit_page URL has malformed IPv6 host");
+            return false;
+        }
+        size_t hlen = (size_t)(rb - (hostport + 1));
+        if (hlen >= sizeof(host) || memchr(hostport + 1, '%', hlen)) {
+            web_set_err(err, err_len, "visit_page URL has invalid IPv6 host");
+            return false;
+        }
+        memcpy(host, hostport + 1, hlen);
+        host[hlen] = '\0';
+        const char *after = rb + 1;
+        size_t rem = hp_len - (size_t)(after - hostport);
+        if (rem > 0) {
+            if (after[0] != ':' || !web_valid_port_str(after + 1, rem - 1)) {
+                web_set_err(err, err_len, "visit_page URL has invalid port");
+                return false;
+            }
+        }
+        is_ipv6_literal = true;
+    } else {
+        const char *colon = memchr(hostport, ':', hp_len);
+        size_t hlen = colon ? (size_t)(colon - hostport) : hp_len;
+        if (colon) {
+            const char *pstr = colon + 1;
+            size_t plen = hp_len - hlen - 1;
+            if (memchr(pstr, ':', plen) || !web_valid_port_str(pstr, plen)) {
+                web_set_err(err, err_len, "visit_page URL has invalid port");
+                return false;
+            }
+        }
+        while (hlen > 0 && hostport[hlen - 1] == '.') hlen--;
+        if (hlen == 0 || hlen >= sizeof(host)) {
+            web_set_err(err, err_len, "visit_page URL has invalid host");
+            return false;
+        }
+        memcpy(host, hostport, hlen);
+        host[hlen] = '\0';
+    }
+
+    const char *allow_priv = getenv("P36_WEB_ALLOW_PRIVATE");
+    if (allow_priv && !strcmp(allow_priv, "1")) {
+        if (is_ipv6_literal) {
+            struct in6_addr in6;
+            if (inet_pton(AF_INET6, host, &in6) != 1) {
+                web_set_err(err, err_len, "visit_page URL has invalid IPv6 address");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if (is_ipv6_literal) {
+        struct in6_addr in6;
+        if (inet_pton(AF_INET6, host, &in6) != 1) {
+            web_set_err(err, err_len, "visit_page URL has invalid IPv6 address");
+            return false;
+        }
+        if (web_is_blocked_ipv6(&in6)) {
+            web_set_err(err, err_len, "visit_page blocked private or reserved IPv6 address");
+            return false;
+        }
+        return true;
+    }
+
+    size_t hlen = strlen(host);
+    if (web_is_blocked_hostname(host, hlen)) {
+        web_set_err(err, err_len, "visit_page blocked local hostname '%s'", host);
+        return false;
+    }
+
+    struct in_addr in4;
+    if (inet_aton(host, &in4) != 0) {
+        if (web_is_blocked_ipv4(ntohl(in4.s_addr))) {
+            web_set_err(err, err_len, "visit_page blocked private or reserved IPv4 address");
+            return false;
+        }
+        return true;
+    }
+
+    if (!resolve_dns) return true;
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(host, NULL, &hints, &res);
+    if (gai != 0 || !res) {
+        web_set_err(err, err_len, "visit_page could not resolve host '%s': %s",
+                    host, gai_strerror(gai));
+        if (res) freeaddrinfo(res);
+        return false;
+    }
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        if (ai->ai_family == AF_INET) {
+            uint32_t v4 = ntohl(((const struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr);
+            if (web_is_blocked_ipv4(v4)) {
+                freeaddrinfo(res);
+                web_set_err(err, err_len,
+                            "visit_page blocked host '%s' resolving to private/reserved IPv4",
+                            host);
+                return false;
+            }
+        } else if (ai->ai_family == AF_INET6) {
+            const struct in6_addr *in6 = &((const struct sockaddr_in6 *)ai->ai_addr)->sin6_addr;
+            if (web_is_blocked_ipv6(in6)) {
+                freeaddrinfo(res);
+                web_set_err(err, err_len,
+                            "visit_page blocked host '%s' resolving to private/reserved IPv6",
+                            host);
+                return false;
+            }
+        }
+    }
+    freeaddrinfo(res);
+    return true;
+}
+
+bool p36_web_validate_url_syntax(const char *url, char *err, size_t err_len) {
+    return web_validate_url_impl(url, false, err, err_len);
+}
+
+bool p36_web_validate_url(const char *url, char *err, size_t err_len) {
+    return web_validate_url_impl(url, true, err, err_len);
+}
+
 char *p36_web_visit_page(p36_web *web, const char *url,
                          char *err, size_t err_len) {
     if (!web) {
         web_set_err(err, err_len, "web subsystem is not initialized");
         return NULL;
     }
-    if (!url || !url[0]) {
-        web_set_err(err, err_len, "visit_page requires url");
+    if (!p36_web_validate_url(url, err, err_len)) {
         return NULL;
     }
     return web_run_page_js(web, url, web_extract_page_js, true, err, err_len);

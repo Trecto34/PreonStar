@@ -291,22 +291,159 @@ static void test_responses_stream_item_lifecycle(void) {
     close(sv[1]);
 }
 
-static void test_cors_headers_are_opt_in(void) {
+static void test_cors_wildcard_and_auth_headers(void) {
     int sv[2] = {-1, -1};
     TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
     if (sv[0] < 0 || sv[1] < 0) return;
-    bool old = g_enable_cors;
+    bool old_cors = g_enable_cors;
+    int old_n = g_n_cors_origins;
     g_enable_cors = true;
+    g_n_cors_origins = 0;
     TEST_ASSERT(http_response(sv[0], 200, "text/plain", ""));
     shutdown(sv[0], SHUT_WR);
     char *out = read_socket_text(sv[1]);
     TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin: *") != NULL);
     TEST_ASSERT(strstr(out, "Access-Control-Allow-Methods: GET, POST, OPTIONS") != NULL);
-    TEST_ASSERT(strstr(out, "Access-Control-Allow-Headers: *") != NULL);
-    g_enable_cors = old;
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Headers: Authorization, X-Api-Key, Content-Type, Accept") != NULL);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Headers: *") == NULL);
+    g_enable_cors = old_cors;
+    g_n_cors_origins = old_n;
     free(out);
     close(sv[0]);
     close(sv[1]);
+
+    /* SSE streaming headers share the same CORS policy. */
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    g_enable_cors = true;
+    g_n_cors_origins = 0;
+    TEST_ASSERT(sse_headers(sv[0]));
+    shutdown(sv[0], SHUT_WR);
+    out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin: *") != NULL);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Headers: Authorization, X-Api-Key, Content-Type, Accept") != NULL);
+    g_enable_cors = old_cors;
+    g_n_cors_origins = old_n;
+    free(out);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+static char *run_cors_response_with_origin(const char *origin_header, bool sse) {
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return xstrdup("");
+    if (origin_header) cors_set_fd_origin(sv[0], origin_header);
+    else cors_clear_fd_origin(sv[0]);
+    TEST_ASSERT(sse ? sse_headers(sv[0]) : http_response(sv[0], 200, "text/plain", ""));
+    cors_clear_fd_origin(sv[0]);
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    close(sv[0]);
+    close(sv[1]);
+    return out;
+}
+
+static void test_cors_origin_allowlist(void) {
+    bool old_cors = g_enable_cors;
+    int old_n = g_n_cors_origins;
+    cors_origin_entry saved[P36_MAX_CORS_ORIGINS];
+    if (old_n > 0) memcpy(saved, g_cors_origins, (size_t)old_n * sizeof(saved[0]));
+
+    g_n_cors_origins = 0;
+    g_enable_cors = true;
+    TEST_ASSERT(server_add_cors_origin("https://app.example.com"));
+    TEST_ASSERT(server_add_cors_origin("http://localhost:3000"));
+    TEST_ASSERT(server_add_cors_origin("http://[::1]:5173"));
+    TEST_ASSERT(!server_add_cors_origin("https://app.example.com/path"));
+    TEST_ASSERT(!server_add_cors_origin("https://user@app.example.com"));
+    TEST_ASSERT(!server_add_cors_origin("*"));
+
+    /* Exact matches echo Origin and Vary: Origin (both regular and SSE). */
+    char *out = run_cors_response_with_origin("https://app.example.com", false);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin: https://app.example.com\r\n") != NULL);
+    TEST_ASSERT(strstr(out, "Vary: Origin\r\n") != NULL);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Headers: Authorization, X-Api-Key, Content-Type, Accept\r\n") != NULL);
+    free(out);
+
+    out = run_cors_response_with_origin("http://localhost:3000", true);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin: http://localhost:3000\r\n") != NULL);
+    TEST_ASSERT(strstr(out, "Vary: Origin\r\n") != NULL);
+    free(out);
+
+    out = run_cors_response_with_origin("http://[::1]:5173", false);
+    TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin: http://[::1]:5173\r\n") != NULL);
+    free(out);
+
+    /* Mismatches (wrong port, scheme, substring/prefix/suffix, invalid path) and absent Origin omit ACAO and never fall back to *. */
+    const char *bad_origins[] = {
+        NULL,
+        "",
+        "http://app.example.com",
+        "https://app.example.com:8443",
+        "https://app.example.com.evil.com",
+        "https://evilapp.example.com",
+        "http://localhost:30000",
+        "http://localhost:300",
+        "http://localhost",
+        "https://app.example.com/sub",
+    };
+    for (size_t i = 0; i < sizeof(bad_origins) / sizeof(bad_origins[0]); i++) {
+        out = run_cors_response_with_origin(bad_origins[i], false);
+        TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin:") == NULL);
+        TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin: *") == NULL);
+        free(out);
+    }
+
+    /* Full HTTP request header parsing via read_http_request extracts Origin for the fd. */
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] >= 0 && sv[1] >= 0) {
+        const char req_txt[] =
+            "OPTIONS /v1/chat/completions HTTP/1.1\r\n"
+            "Host: 127.0.0.1:8000\r\n"
+            "Origin: http://localhost:3000\r\n\r\n";
+        TEST_ASSERT(send_all(sv[0], req_txt, sizeof(req_txt) - 1));
+        shutdown(sv[0], SHUT_WR);
+        http_request hr = {0};
+        TEST_ASSERT(read_http_request(sv[1], &hr));
+        TEST_ASSERT(http_response(sv[1], 200, "text/plain", ""));
+        cors_clear_fd_origin(sv[1]);
+        http_request_free(&hr);
+        shutdown(sv[1], SHUT_WR);
+        out = read_socket_text(sv[0]);
+        TEST_ASSERT(strstr(out, "Access-Control-Allow-Origin: http://localhost:3000\r\n") != NULL);
+        TEST_ASSERT(strstr(out, "Vary: Origin\r\n") != NULL);
+        free(out);
+        close(sv[0]);
+        close(sv[1]);
+    }
+
+    g_enable_cors = old_cors;
+    g_n_cors_origins = old_n;
+    if (old_n > 0) memcpy(g_cors_origins, saved, (size_t)old_n * sizeof(saved[0]));
+}
+
+static void test_cors_headers_are_opt_in(void) {
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return;
+    bool old = g_enable_cors;
+    int old_n = g_n_cors_origins;
+    g_enable_cors = false;
+    g_n_cors_origins = 0;
+    TEST_ASSERT(http_response(sv[0], 200, "text/plain", ""));
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    TEST_ASSERT(strstr(out, "Access-Control-") == NULL);
+    g_enable_cors = old;
+    g_n_cors_origins = old_n;
+    free(out);
+    close(sv[0]);
+    close(sv[1]);
+
+    test_cors_wildcard_and_auth_headers();
+    test_cors_origin_allowlist();
 }
 
 static void test_api_key_auth(void) {

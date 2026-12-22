@@ -395,6 +395,25 @@ static server_config parse_options(int argc, char **argv) {
             }
         } else if (!strcmp(arg, "--cors")) {
             c.enable_cors = true;
+        } else if (!strcmp(arg, "--cors-origin")) {
+            c.enable_cors = true;
+            char *origins = xstrdup(need_arg(&i, argc, argv, arg));
+            int added = 0;
+            for (char *o = strtok(origins, ","); o; o = strtok(NULL, ",")) {
+                if (!server_add_cors_origin(o)) {
+                    server_log(P36_LOG_DEFAULT,
+                               "p36-server: invalid or too many --cors-origin values: %s", o);
+                    free(origins);
+                    exit(2);
+                }
+                added++;
+            }
+            free(origins);
+            if (added == 0) {
+                server_log(P36_LOG_DEFAULT,
+                           "p36-server: --cors-origin requires at least one origin");
+                exit(2);
+            }
         } else if (!strcmp(arg, "--metrics")) {
             c.enable_metrics = true;
         } else if (!strcmp(arg, "--slots")) {

@@ -33,6 +33,11 @@ static bool read_http_request(int fd, http_request *r) {
         hend = header_end(b.ptr, b.len);
     }
     if (hend < 0) goto fail;
+    {
+        char origin[512];
+        header_origin(b.ptr, (size_t)hend, origin, sizeof(origin));
+        cors_set_fd_origin(fd, origin);
+    }
 
     /* Validate the request line length so oversized URIs return 414 instead of
      * being silently truncated to 255 bytes. */
@@ -937,6 +942,7 @@ static void *client_main(void *arg) {
     request_free(&j.req);
 done:
     if (model_locked) pthread_rwlock_unlock(&s->swap_lock);
+    cors_clear_fd_origin(fd);
     close(fd);
     client_done(s);
     return NULL;
@@ -1279,6 +1285,8 @@ static void usage(FILE *fp) {
         "      With --models: explicit sidecar for one catalog id (repeatable; wins over --vision-dir).\n"
         "  --cors\n"
         "      Add Access-Control-Allow-* headers and answer browser preflight requests.\n"
+        "  --cors-origin ORIGIN[,ORIGIN]\n"
+        "      Allow CORS requests only from the listed origin(s) (repeatable; implies --cors).\n"
         "  --metrics\n"
         "      Enable the Prometheus-compatible /metrics endpoint. Default: disabled\n"
         "  --no-slots\n"
