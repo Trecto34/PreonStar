@@ -1232,6 +1232,28 @@ static void server_kv_set_identity(server *s, const char *model_path) {
     server_log(P36_LOG_KVCACHE, "p36-server: KV cache identity %s", s->kv.ident);
 }
 
+/* RAM KV pool identity: the model content fingerprint keys every pinned
+ * snapshot, independent of whether the disk cache is enabled.  Quant bits,
+ * KV cache types and the prefill chunk are compared as separate key
+ * components (p36_ramkv_key), so unlike the disk cache no payload-format tag
+ * is folded in here: the pool lives only as long as this process.  An empty
+ * s->ramkv_ident means the pool is inactive (flag off or fingerprint
+ * failed); any model swap clears the snapshots whose keys no longer apply. */
+static void server_ramkv_set_identity(server *s, const char *model_path,
+                                      const char *steering_path) {
+    if (!s || s->ramkv.budget_bytes == 0) return;
+    p36_ramkv_pool_clear(&s->ramkv);
+    s->ramkv_ident[0] = '\0';
+    if (!kv_model_fingerprint(model_path, steering_path, s->ramkv_ident)) {
+        server_log(P36_LOG_DEFAULT,
+                   "p36-server: RAM KV pool inactive: cannot fingerprint model %s",
+                   model_path ? model_path : "(none)");
+        return;
+    }
+    server_log(P36_LOG_KVCACHE, "p36-server: RAM KV pool identity %s (budget %.0f MiB)",
+               s->ramkv_ident, (double)s->ramkv.budget_bytes / (1024.0 * 1024.0));
+}
+
 static void server_kv_open_for_model(server *s, int idx) {
     if (!s->kv_root) return;
     buf db = {0};
@@ -1332,6 +1354,9 @@ static bool server_model_swap(server *s, int idx) {
         }
     }
     server_kv_open_for_model(s, s->model_current);
+    server_ramkv_set_identity(s, s->models[s->model_current].path,
+                              s->model_current == s->model_initial
+                                  ? s->engine_opt.directional_steering_file : NULL);
     server_log(P36_LOG_DEFAULT, "p36-server: models: %s resident after %.1f s",
                s->models[s->model_current].id, now_sec() - t0);
     return ok;
@@ -2063,6 +2088,7 @@ typedef struct {
     const char *vision_for[32];
     int n_vision_for;
     uint64_t kv_disk_space_mb;
+    uint64_t ram_kv_pool_mib;   /* --ram-kv-pool-mib: RAM budget of pinned prefix-KV snapshots */
     kv_cache_options kv_cache;
     bool kv_cache_reject_different_quant;
     bool disable_exact_tool_replay;
@@ -2148,6 +2174,7 @@ static void server_close_resources(server *s) {
     }
     server_image_cache_clear(&s->image_cache);
     kv_cache_close(&s->kv);
+    p36_ramkv_pool_free(&s->ramkv);
     tool_memory_free(&s->tool_mem);
     for (int i = 0; i < s->slot_count; i++) {
         slot_pending_clear(&s->slots[i]);
@@ -2316,6 +2343,11 @@ static void usage(FILE *fp) {
         "      full trace on stderr: raw request JSON, rendered prompt, cache decisions.\n"
         "  --batched-session N\n"
         "      Keep N resident sessions and batch decode-ready GPU requests.\n"
+        "  --ram-kv-pool-mib N\n"
+        "      RAM budget (MiB) for up to 2 immutable pinned system+tools prefix-KV snapshots\n"
+        "      shared across --batched-session slots: a slot whose prompt starts with a pinned\n"
+        "      prefix (model + quant + KV type + prefix token-ID hash match) reuses the snapshot\n"
+        "      instead of re-prefilling. Default: 0 (off). Bytes count against the memory plan.\n"
         "  --mixed-prefill-quantum N\n"
         "      Prefill tokens per scheduling turn while generation is active. Default: 128\n"
         "  --models DIR [DIR...], --models-dir DIR [DIR...]\n"

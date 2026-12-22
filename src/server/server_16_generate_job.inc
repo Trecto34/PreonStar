@@ -16,6 +16,156 @@ static int server_default_thinking_budget(int max_tokens) {
  * keeping the rest of the reasoning intact. */
 #define SERVER_THINK_LOOP_REPEAT_PENALTY 1.1f
 
+/* RAM KV pool (--ram-kv-pool-mib): immutable pinned prefix-KV snapshots
+ * shared across --batched-session slots.  A snapshot is captured after a slot
+ * prefills a system+tools boundary and is keyed on model fingerprint + quant
+ * bits + KV cache types + prefill chunk + prefix token-ID hash; lookup
+ * verifies the exact prefix token IDs, so a snapshot can never be loaded
+ * under a different model/KV configuration or for different prefix tokens.
+ * Every failure mode falls back to a normal prefill.  The pool bytes are
+ * accounted in the memguard plan (--ctx auto included).  Not used with
+ * --qpool: pool payloads belong to the coordinator protocol. */
+#define SERVER_RAMKV_MIN_PREFIX_TOKENS 512
+
+static bool server_ramkv_active(const server *s) {
+    return s && s->ramkv.budget_bytes > 0 && s->ramkv_ident[0] != '\0';
+}
+
+/* Load a pinned snapshot into the slot when its exact prefix token IDs start
+ * this request's prompt.  Returns the reused token count (0 = miss). */
+static int server_ramkv_try_load(server *s, server_slot *slot,
+                                 const request *req, p36_tokens *effective_prompt) {
+    if (effective_prompt) effective_prompt->len = 0;
+    if (!server_ramkv_active(s) || !slot || !req || !effective_prompt) return 0;
+    if (!req->prompt_text || req->prompt.len <= 0) return 0;
+    const int quant_bits = p36_engine_routed_quant_bits(s->engine);
+    if (!kv_quant_bits_valid(quant_bits)) return 0;
+    pthread_mutex_lock(&s->inference_mu);
+    pthread_mutex_lock(&s->kv_mu);
+    int loaded = 0;
+    p36_ramkv_match why = P36_RAMKV_NO_ENTRY;
+    const int idx = p36_ramkv_pool_find(&s->ramkv, s->ramkv_ident,
+                                        (uint32_t)quant_bits,
+                                        (uint32_t)s->engine_opt.cache_type_k,
+                                        (uint32_t)s->engine_opt.cache_type_v,
+                                        p36_engine_prefill_chunk(s->engine),
+                                        req->prompt.v, (uint32_t)req->prompt.len,
+                                        &why);
+    if (idx >= 0) {
+        p36_ramkv_entry *e = &s->ramkv.entry[idx];
+        char err[160] = {0};
+        FILE *fp = fmemopen(e->payload, (size_t)e->payload_bytes, "rb");
+        if (!fp) {
+            server_log(P36_LOG_KVCACHE, "p36-server: ram kv pool load failed: cannot open the pinned payload");
+        } else if (p36_session_load_payload(slot->session, fp, e->payload_bytes,
+                                            err, sizeof(err)) != 0) {
+            /* load_payload already rolled back a half-applied load; an early
+             * refusal left the live checkpoint untouched, so keep it (the
+             * normal sync below can still reuse its common prefix). */
+            server_log(P36_LOG_KVCACHE, "p36-server: ram kv pool load failed: %s",
+                       err[0] ? err : "payload rejected");
+        } else {
+            const p36_tokens *toks = p36_session_tokens(slot->session);
+            if (!toks || toks->len != (int)e->key.n_tokens || !e->tokens ||
+                memcmp(toks->v, e->tokens, (size_t)e->key.n_tokens * sizeof(int32_t)) != 0) {
+                /* The payload loaded but is not the pinned prefix: drop it. */
+                p36_session_invalidate(slot->session);
+                server_log(P36_LOG_KVCACHE,
+                           "p36-server: ram kv pool rejected: loaded token history mismatch");
+            } else {
+                /* The lookup keyed on exact token IDs, but the prompt continues
+                 * as text: re-tokenize only the suffix after the rendered
+                 * prefix bytes (BPE may merge across the boundary), the same
+                 * way the disk cache builds its effective prompt. */
+                size_t text_len = 0;
+                char *text = render_tokens_text(s->engine, toks, &text_len);
+                if (text && byte_prefix_match(req->prompt_text, strlen(req->prompt_text),
+                                              text, text_len)) {
+                    build_prompt_from_exact_prefix_and_text_suffix(
+                        s->engine, toks, req->prompt_text + text_len, effective_prompt);
+                    loaded = (int)e->key.n_tokens;
+                    slot->continued_last_store_tokens = loaded;
+                    server_log(P36_LOG_KVCACHE,
+                               "p36-server: ram kv pool hit tokens=%d payload=%.2f MiB hits=%llu",
+                               loaded, (double)e->payload_bytes / (1024.0 * 1024.0),
+                               (unsigned long long)e->hits);
+                } else {
+                    /* The exact token prefix still matches, so the normal sync
+                     * reuses it; only the text-suffix rebuild is skipped. */
+                    server_log(P36_LOG_KVCACHE,
+                               "p36-server: ram kv pool tokens=%d kept, rendered prefix is not a byte prefix of the prompt",
+                               (int)e->key.n_tokens);
+                }
+                free(text);
+            }
+        }
+        if (fp) fclose(fp);
+    } else if (g_log_level >= 2 && why != P36_RAMKV_NO_ENTRY) {
+        server_log(P36_LOG_KVCACHE, "p36-server: ram kv pool miss: %s",
+                   p36_ramkv_match_name(why));
+    }
+    pthread_mutex_unlock(&s->kv_mu);
+    pthread_mutex_unlock(&s->inference_mu);
+    return loaded;
+}
+
+/* Pin the live checkpoint as a pool snapshot.  The slot must sit exactly on
+ * the first `n` tokens of `prompt` (callers prefill to the boundary first,
+ * the same forward-only pattern as the disk cache store).  Snapshots are
+ * immutable: a full or over-budget pool refuses the capture and the request
+ * continues unchanged. */
+static void server_ramkv_capture(server *s, server_slot *slot,
+                                 const p36_tokens *prompt, int n) {
+    if (!server_ramkv_active(s) || !slot || !prompt || n <= 0 || prompt->len < n) return;
+    const int quant_bits = p36_engine_routed_quant_bits(s->engine);
+    if (!kv_quant_bits_valid(quant_bits)) return;
+    pthread_mutex_lock(&s->inference_mu);
+    pthread_mutex_lock(&s->kv_mu);
+    const p36_tokens *live = p36_session_tokens(slot->session);
+    if (!live || live->len != n ||
+        memcmp(live->v, prompt->v, (size_t)n * sizeof(int)) != 0) {
+        server_log(P36_LOG_KVCACHE,
+                   "p36-server: ram kv pool capture skipped tokens=%d: live checkpoint is at %d",
+                   n, live ? live->len : -1);
+    } else {
+        p36_ramkv_key key;
+        p36_ramkv_key_init(&key, s->ramkv_ident, (uint32_t)quant_bits,
+                           (uint32_t)s->engine_opt.cache_type_k,
+                           (uint32_t)s->engine_opt.cache_type_v,
+                           p36_engine_prefill_chunk(s->engine),
+                           prompt->v, (uint32_t)n);
+        char *buf = NULL;
+        size_t buf_len = 0;
+        char err[160] = {0};
+        FILE *fp = open_memstream(&buf, &buf_len);
+        int rc = fp ? p36_session_save_payload(slot->session, fp, err, sizeof(err)) : 1;
+        if (fp && fclose(fp) != 0) rc = 1;
+        if (rc != 0 || buf_len == 0) {
+            server_log(P36_LOG_KVCACHE, "p36-server: ram kv pool capture failed tokens=%d: %s",
+                       n, err[0] ? err : "empty payload");
+            free(buf);
+        } else {
+            /* pool_put takes ownership of buf only on success */
+            const p36_ramkv_store_result r =
+                p36_ramkv_pool_put(&s->ramkv, &key, prompt->v, (uint8_t *)buf, (uint64_t)buf_len);
+            if (r == P36_RAMKV_STORE_OK) {
+                server_log(P36_LOG_KVCACHE,
+                           "p36-server: ram kv pool stored tokens=%d payload=%.2f MiB used=%.2f/%.2f MiB",
+                           n, (double)buf_len / (1024.0 * 1024.0),
+                           (double)s->ramkv.used_bytes / (1024.0 * 1024.0),
+                           (double)s->ramkv.budget_bytes / (1024.0 * 1024.0));
+            } else {
+                server_log(P36_LOG_KVCACHE,
+                           "p36-server: ram kv pool capture rejected tokens=%d reason=%s",
+                           n, p36_ramkv_store_result_name(r));
+                free(buf);
+            }
+        }
+    }
+    pthread_mutex_unlock(&s->kv_mu);
+    pthread_mutex_unlock(&s->inference_mu);
+}
+
 static void generate_job(server *s, server_slot *slot, job *j) {
     char err[160];
     err[0] = '\0';
@@ -86,6 +236,18 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                          j->req.kind == REQ_CHAT) ? request_system_boundary(s, &j->req) : 0;
     j->req.sys_ckpt.enabled = kv_on && s->kv.opt.system_checkpoint && j->req.kind == REQ_CHAT;
     j->req.sys_ckpt.tokens = sys_len;
+    /* RAM KV pool: a pinned system+tools prefix snapshot shared across slots
+     * beats a disk load.  Keyed on exact token IDs, so it is safe on every
+     * architecture (unlike rendered-text prefix reuse). */
+    if (!multimodal && cached == 0 && !j->req.cache_prompt_off && !s->qpool &&
+        server_ramkv_active(s)) {
+        const int ram_cached = server_ramkv_try_load(s, slot, &j->req, &effective_prompt);
+        if (ram_cached > 0) {
+            cached = ram_cached;
+            cache_source = "ram-pool";
+            prompt_for_sync = &effective_prompt;
+        }
+    }
     if (!multimodal && cached == 0) {
         const double restore_t0 = now_sec();
         disk_cached = server_kv_try_load(s, slot, &j->req, &effective_prompt,
@@ -208,6 +370,33 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         p36_tokens_free(&prefix);
     }
 
+    /* RAM KV pool capture: pin the system+tools boundary snapshot for the
+     * other slots.  Independent of the disk cache; when no disk system
+     * checkpoint ran, prefill to the boundary for the pool alone (same
+     * forward-only pattern) and continue to the real prompt afterwards. */
+    int ram_built_len = 0;
+    if (cached == 0 && !multimodal && !j->req.cache_prompt_off && !s->qpool &&
+        server_ramkv_active(s) && j->req.kind == REQ_CHAT &&
+        prompt_for_sync == &j->req.prompt) {
+        const int ram_sys = request_system_boundary(s, &j->req);
+        if (ram_sys >= SERVER_RAMKV_MIN_PREFIX_TOKENS && ram_sys < prompt_for_sync->len) {
+            if (sys_built_len == ram_sys) {
+                /* The disk system checkpoint already prefilled to the boundary. */
+                server_ramkv_capture(s, slot, prompt_for_sync, ram_sys);
+                ram_built_len = ram_sys;
+            } else if (sys_built_len == 0) {
+                p36_tokens prefix = {0};
+                tokens_copy_prefix(&prefix, prompt_for_sync, ram_sys);
+                if (server_session_sync(s, slot, &prefix, err, sizeof(err)) == 0) {
+                    server_ramkv_capture(s, slot, prompt_for_sync, ram_sys);
+                    ram_built_len = ram_sys;
+                }
+                p36_tokens_free(&prefix);
+                /* A sync failure here is reported by the full sync below. */
+            }
+        }
+    }
+
     int cold_store_len = 0;
     if (!multimodal && cached == 0 &&
         kv_on &&
@@ -218,7 +407,8 @@ static void generate_job(server *s, server_slot *slot, job *j) {
         cold_store_len = kv_cache_store_len(&s->kv, prompt_for_sync->len);
         /* The live graph only moves forward: a cold prefix shorter than the
          * system checkpoint we just built would force a full re-prefill. */
-        if (sys_built_len && cold_store_len <= sys_built_len) cold_store_len = 0;
+        const int built_boundary = sys_built_len > 0 ? sys_built_len : ram_built_len;
+        if (built_boundary && cold_store_len <= built_boundary) cold_store_len = 0;
     }
 
     if (kv_on &&

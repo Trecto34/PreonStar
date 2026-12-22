@@ -1740,6 +1740,33 @@ static void test_telemetry_flags_parse(void) {
     TEST_ASSERT(!c.enable_slots);
 }
 
+static void test_ramkv_flag_parse(void) {
+    char *default_argv[] = {"p36-server"};
+    server_config c = parse_options(1, default_argv);
+    TEST_ASSERT(c.ram_kv_pool_mib == 0);
+
+    char *pool_argv[] = {"p36-server", "--ram-kv-pool-mib", "2048"};
+    c = parse_options(3, pool_argv);
+    TEST_ASSERT(c.ram_kv_pool_mib == 2048);
+
+    char *zero_argv[] = {"p36-server", "--ram-kv-pool-mib", "0"};
+    c = parse_options(3, zero_argv);
+    TEST_ASSERT(c.ram_kv_pool_mib == 0);
+
+    /* TOML loses to an explicit CLI flag. */
+    p36_config_data t = {0}, cli = {0};
+    t.has_ram_kv_pool_mib = true;
+    t.ram_kv_pool_mib = 512;
+    cli.has_ram_kv_pool_mib = true;
+    server_config cc = {0};
+    cc.ram_kv_pool_mib = 2048;
+    server_apply_toml_config(&cc, &t, &cli, &(bool){false}, &(bool){false});
+    TEST_ASSERT(cc.ram_kv_pool_mib == 2048);
+    server_config ct = {0};
+    server_apply_toml_config(&ct, &t, &(p36_config_data){0}, &(bool){false}, &(bool){false});
+    TEST_ASSERT(ct.ram_kv_pool_mib == 512);
+}
+
 static void test_llama_flag_spellings(void) {
     char *argv[] = {"p36-server", "-m", "x.gguf", "--ctx-size", "8192", "--mmproj", "mm.gguf",
                     "--chat-template-file", "t.jinja", "--n-predict", "-1", "-ngl", "99",

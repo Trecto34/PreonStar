@@ -146,4 +146,6 @@ __pycache__/
 /compat/llama-server
 /tests/test_llama_compat
 /tests/test_memguard
+/tests/test_ramkv
+/tests/test_config_toml
 /dist/

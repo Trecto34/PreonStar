@@ -902,6 +902,7 @@ static void p36_server_unit_tests_run(void) {
     test_telemetry_record_and_begin();
     test_telemetry_spec_stats();
     test_telemetry_flags_parse();
+    test_ramkv_flag_parse();
     test_server_streaming_options();
     test_tool_prompt_args_preserve_call_order();
     test_openai_tool_args_preserve_call_order();

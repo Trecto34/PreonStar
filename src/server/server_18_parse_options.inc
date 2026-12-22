@@ -268,6 +268,9 @@ static void server_apply_toml_config(server_config *c, const p36_config_data *t,
         !p36_config_env_mem_guard_mib(NULL)) {
         c->mem_guard_mib = t->mem_guard_mib;
     }
+    if (!cli->has_ram_kv_pool_mib && t->has_ram_kv_pool_mib) {
+        c->ram_kv_pool_mib = (uint64_t)t->ram_kv_pool_mib;
+    }
     if (!cli->has_exit_on_device_loss && t->has_exit_on_device_loss) {
         c->exit_on_device_loss = t->exit_on_device_loss;
     }
@@ -340,6 +343,7 @@ static server_config parse_options(int argc, char **argv) {
         .mixed_prefill_quantum = server_prefill_quantum_default(true),
         .enable_slots = true,
         .mem_guard_mib = -1,
+        .ram_kv_pool_mib = 0,
     };
     c.kv_cache = kv_cache_default_options();
 
@@ -720,6 +724,9 @@ static server_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--mem-guard-mib")) {
             c.mem_guard_mib = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
             cli_set.has_mem_guard_mib = true;
+        } else if (!strcmp(arg, "--ram-kv-pool-mib")) {
+            c.ram_kv_pool_mib = (uint64_t)parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
+            cli_set.has_ram_kv_pool_mib = true;
         } else if (!strcmp(arg, "--exit-on-device-loss")) {
             c.exit_on_device_loss = true;
             cli_set.has_exit_on_device_loss = true;
@@ -788,6 +795,10 @@ static server_config parse_options(int argc, char **argv) {
     }
     if (c.kv_cache.system_checkpoint && !c.kv_disk_dir && !show_help) {
         server_log(P36_LOG_DEFAULT, "p36-server: --kv-system-checkpoint requires --kv-disk-dir DIR");
+        exit(2);
+    }
+    if (c.ram_kv_pool_mib > 1048576u && !show_help) {
+        server_log(P36_LOG_DEFAULT, "p36-server: --ram-kv-pool-mib supports at most 1048576 MiB");
         exit(2);
     }
     if (show_help) {

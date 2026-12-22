@@ -54,6 +54,7 @@ static p36_mem_plan_input server_make_plan_input(const server_config *cfg,
         .slot_count = cfg->batched_sessions > 0 ? cfg->batched_sessions : 1,
         .mtp_draft_tokens = cfg->engine.mtp_draft_tokens,
         .guard_bytes = p36_mem_guard_resolve_bytes(cfg->mem_guard_mib),
+        .ram_kv_pool_bytes = cfg->ram_kv_pool_mib * 1048576ULL,
         /* Only invoke the engine's estimator on CPU; on Vulkan it opens a device to probe gfx1013. */
         .ctx_fn = (cfg->engine.backend == P36_BACKEND_CPU) ? server_plan_ctx_cb : NULL,
         .ctx_ud = cud,
@@ -277,6 +278,11 @@ int main(int argc, char **argv) {
             server_kv_set_identity(&s, cfg.engine.model_path);
         }
         if (lp_t0) p36_load_prof_log("server_kv_open", p36_load_prof_elapsed_ms(lp_t0), 0);
+    }
+    if (cfg.ram_kv_pool_mib > 0) {
+        p36_ramkv_pool_init(&s.ramkv, cfg.ram_kv_pool_mib * 1048576ULL);
+        server_ramkv_set_identity(&s, cfg.engine.model_path,
+                                  cfg.engine.directional_steering_file);
     }
     if (s.disable_exact_tool_replay) {
         server_log(P36_LOG_DEFAULT,

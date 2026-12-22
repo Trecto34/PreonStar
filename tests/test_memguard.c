@@ -441,10 +441,121 @@ static void test_bcq_and_gguf_plan(void) {
     rmdir(tmpdir);
 }
 
+static void test_ram_kv_pool_accounting(void) {
+    const uint64_t mib = 1024ULL * 1024ULL;
+    char tmpdir[] = "/tmp/p36-memguard-ramkv-XXXXXX";
+    CHECK(mkdtemp(tmpdir) != NULL, "ramkv: create temp dir");
+
+    /* Minimal synthetic BCQ dir (same shape as test_bcq_and_gguf_plan). */
+    char bcqdir[256], p_json[320], p_trunk[320], p_exp[320], p_head[320];
+    snprintf(bcqdir, sizeof(bcqdir), "%s/bcq", tmpdir);
+    CHECK(mkdir(bcqdir, 0755) == 0, "ramkv: mkdir bcq");
+    snprintf(p_json, sizeof(p_json), "%s/bcq.json", bcqdir);
+    snprintf(p_trunk, sizeof(p_trunk), "%s/trunk.safetensors", bcqdir);
+    snprintf(p_exp, sizeof(p_exp), "%s/experts_00.safetensors", bcqdir);
+    snprintf(p_head, sizeof(p_head), "%s/head.safetensors", bcqdir);
+    CHECK(write_zeros(p_trunk, 4 * mib), "ramkv: write trunk");
+    CHECK(write_zeros(p_exp, 8 * mib), "ramkv: write experts");
+    CHECK(write_zeros(p_head, 6 * mib), "ramkv: write head");
+    const char *bcq_json =
+        "{\n"
+        "  \"format_version\": 1,\n"
+        "  \"arch\": \"qwen4_moe\",\n"
+        "  \"n_layers\": 40,\n"
+        "  \"tensors\": {\n"
+        "    \"embed_tokens.weight\": {\"file\": \"head.safetensors\", \"codec\": \"bf16_u16\", \"host_only\": true, \"nbytes\": 4194304}\n"
+        "  }\n"
+        "}\n";
+    CHECK(write_text(p_json, bcq_json), "ramkv: write bcq.json");
+
+    p36_mem_info mem = {
+        .mem_total_bytes = 16ULL << 30,
+        .mem_available_bytes = 2ULL << 30,
+        .has_mem_total = true,
+        .has_mem_available = true,
+    };
+    p36_mem_plan_input in = {
+        .model_path = bcqdir,
+        .backend_name = "vulkan",
+        .cache_type_k = P36_MEM_KV_Q8_0,
+        .cache_type_v = P36_MEM_KV_Q4_0,
+        .ctx_size = 32768,
+        .prefill_chunk = 1024,
+        .slot_count = 1,
+        .mtp_draft_tokens = 1,
+        .guard_bytes = 256ULL * mib,
+    };
+    p36_mem_plan a, b;
+    char err[256] = {0};
+
+    /* Explicit ctx: the pool bytes are added to the estimate exactly. */
+    CHECK(p36_mem_build_plan(&in, &mem, &a, err, sizeof(err)), "ramkv: plan without pool");
+    CHECK(a.ram_kv_pool_bytes == 0, "ramkv: no pool bytes by default");
+    in.ram_kv_pool_bytes = 512ULL * mib;
+    CHECK(p36_mem_build_plan(&in, &mem, &b, err, sizeof(err)), "ramkv: plan with 512 MiB pool");
+    CHECK(b.ram_kv_pool_bytes == 512ULL * mib, "ramkv: plan carries the pool bytes");
+    CHECK(b.total_estimated_bytes - a.total_estimated_bytes == 512ULL * mib,
+          "ramkv: pool bytes added to the total estimate exactly");
+    CHECK(b.total_ctx_bytes == a.total_ctx_bytes, "ramkv: pool does not change per-slot ctx");
+
+    /* --ctx auto: the pool comes out of the ctx budget. */
+    in.ctx_auto = true;
+    in.ram_kv_pool_bytes = 0;
+    p36_mem_plan c, d, e;
+    CHECK(p36_mem_build_plan(&in, &mem, &c, err, sizeof(err)), "ramkv: ctx auto without pool");
+    CHECK(!c.ctx_auto_failed && c.resolved_ctx >= P36_MEM_CTX_AUTO_MIN, "ramkv: ctx auto fits without pool");
+    in.ram_kv_pool_bytes = 1ULL << 30;
+    CHECK(p36_mem_build_plan(&in, &mem, &d, err, sizeof(err)), "ramkv: ctx auto with 1 GiB pool");
+    CHECK(!d.ctx_auto_failed, "ramkv: ctx auto still fits with 1 GiB pool");
+    CHECK(d.max_safe_ctx <= c.max_safe_ctx, "ramkv: pool never raises max_safe_ctx");
+    uint32_t cap = P36_MEMGUARD_CONTEXT_MAX;
+    if (c.model.max_ctx_train >= P36_MEM_CTX_AUTO_MIN && c.model.max_ctx_train < cap)
+        cap = c.model.max_ctx_train;
+    if (c.max_safe_ctx < cap) {
+        CHECK(d.max_safe_ctx < c.max_safe_ctx, "ramkv: 1 GiB pool strictly lowers max_safe_ctx");
+    }
+    /* A pool larger than the whole budget makes --ctx auto fail cleanly. */
+    in.ram_kv_pool_bytes = 4ULL << 30;
+    CHECK(p36_mem_build_plan(&in, &mem, &e, err, sizeof(err)), "ramkv: ctx auto with huge pool");
+    CHECK(e.ctx_auto_failed && e.max_safe_ctx == 0 && e.resolved_ctx == 0,
+          "ramkv: huge pool fails ctx auto cleanly");
+
+    /* The plan printout shows the pool line only when configured. */
+    FILE *tfp = tmpfile();
+    CHECK(tfp != NULL, "ramkv: tmpfile");
+    if (tfp) {
+        in.ram_kv_pool_bytes = 512ULL * mib;
+        in.ctx_auto = false;
+        p36_mem_build_plan(&in, &mem, &b, err, sizeof(err));
+        p36_mem_print_plan(tfp, &in, &b);
+        fflush(tfp);
+        const long len = ftell(tfp);
+        CHECK(len > 0, "ramkv: print_plan output");
+        rewind(tfp);
+        char *buf = (char *)malloc((size_t)len + 1);
+        CHECK(buf != NULL, "ramkv: print buf");
+        if (buf) {
+            const size_t n = fread(buf, 1, (size_t)len, tfp);
+            buf[n] = '\0';
+            CHECK(strstr(buf, "ram kv pool") != NULL, "ramkv: print_plan shows the pool line");
+            free(buf);
+        }
+        fclose(tfp);
+    }
+
+    unlink(p_json);
+    unlink(p_trunk);
+    unlink(p_exp);
+    unlink(p_head);
+    rmdir(bcqdir);
+    rmdir(tmpdir);
+}
+
 int main(void) {
     test_meminfo_parsing();
     test_guard_threshold_and_routes();
     test_bcq_and_gguf_plan();
+    test_ram_kv_pool_accounting();
     if (g_fails) {
         fprintf(stderr, "test_memguard: %d/%d check(s) failed\n", g_fails, g_total);
         return 1;

@@ -286,6 +286,7 @@ typedef struct {
     uint64_t guard_bytes;
     uint64_t spike_cushion_bytes;
     uint64_t safety_headroom_bytes;
+    uint64_t ram_kv_pool_bytes;   /* --ram-kv-pool-mib: pinned prefix-KV snapshots */
     p36_mem_ctx_fn ctx_fn;
     void *ctx_ud;
 } p36_mem_plan_input;
@@ -307,6 +308,7 @@ typedef struct {
     int slot_count;
     uint64_t total_ctx_bytes;
     uint64_t total_estimated_bytes;
+    uint64_t ram_kv_pool_bytes;
     uint64_t guard_bytes;
     uint64_t spike_cushion_bytes;
     uint64_t safety_headroom_bytes;
@@ -1162,7 +1164,9 @@ static inline bool p36_mem_build_plan(const p36_mem_plan_input *in,
         out->safety_headroom_bytes = out->guard_bytes + out->spike_cushion_bytes;
     }
 
-    uint64_t non_ctx = out->model.gpu_weight_bytes + out->vision_budget_bytes + out->mtp_bytes;
+    out->ram_kv_pool_bytes = in->ram_kv_pool_bytes;
+    uint64_t non_ctx = out->model.gpu_weight_bytes + out->vision_budget_bytes +
+                       out->mtp_bytes + out->ram_kv_pool_bytes;
 
     if (out->has_mem && out->mem.has_mem_available) {
         uint64_t avail = out->mem.mem_available_bytes;
@@ -1399,6 +1403,10 @@ static inline void p36_mem_print_plan(FILE *fp, const p36_mem_plan_input *in, co
             (double)p->total_ctx_bytes / mib,
             p->slot_count, p->slot_count == 1 ? "" : "s",
             (double)(p->per_slot_ctx.total_bytes + p->mtp_ctx.total_bytes) / mib);
+    if (p->ram_kv_pool_bytes > 0) {
+        fprintf(fp, "  ram kv pool   : %.2f MiB pinned prefix-KV snapshots (--ram-kv-pool-mib, shared across slots)\n",
+                (double)p->ram_kv_pool_bytes / mib);
+    }
     fprintf(fp, "  total est.    : %.2f GiB (%.0f MiB)\n",
             (double)p->total_estimated_bytes / gib,
             (double)p->total_estimated_bytes / mib);

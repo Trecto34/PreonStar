@@ -11,6 +11,7 @@
  */
 #include "server_00_stop_signal_handler.inc"
 #include "p36_power_hint.h"
+#include "p36_ramkv.h"
 #include "server_01_request_free.inc"
 #include "server_02_parse_anthropic_image_source.inc"
 #include "server_03_render_qwen_chat_prompt_text.inc"

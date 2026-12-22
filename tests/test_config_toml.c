@@ -75,6 +75,7 @@ static void test_valid_inheritance_and_types(const char *tmpdir) {
         "kv_disk_space_mb = 4096\r\n"
         "kv_system_checkpoint = true\r\n"
         "mem_guard_mib = 512\r\n"
+        "ram_kv_pool_mib = 1024\r\n"
         "exit_on_device_loss = true\r\n"
         "cors = true\r\n"
         "cors_origin = \"http://localhost:3000,https://app.example.com\"\r\n"
@@ -121,6 +122,7 @@ static void test_valid_inheritance_and_types(const char *tmpdir) {
     CHECK(def.has_kv_disk_space_mb && def.kv_disk_space_mb == 4096u, "default kv_disk_space_mb");
     CHECK(def.has_kv_system_checkpoint && def.kv_system_checkpoint, "default kv_system_checkpoint");
     CHECK(def.has_mem_guard_mib && def.mem_guard_mib == 512, "default mem_guard_mib");
+    CHECK(def.has_ram_kv_pool_mib && def.ram_kv_pool_mib == 1024, "default ram_kv_pool_mib");
     CHECK(def.has_exit_on_device_loss && def.exit_on_device_loss, "default exit_on_device_loss");
     CHECK(def.has_cors && def.cors, "default cors");
     CHECK(def.has_cors_origin && !strcmp(def.cors_origin, "http://localhost:3000,https://app.example.com"), "default cors_origin");
@@ -148,6 +150,7 @@ static void test_valid_inheritance_and_types(const char *tmpdir) {
     CHECK(fast.has_mtp_margin && fast.mtp_margin == 4.0f, "profile overrides mtp_margin");
     CHECK(fast.has_alias && !strcmp(fast.alias, "qwen-fast"), "profile overrides alias");
     CHECK(fast.has_kv_disk_space_mb && fast.kv_disk_space_mb == 4096u, "inherited kv_disk_space_mb");
+    CHECK(fast.has_ram_kv_pool_mib && fast.ram_kv_pool_mib == 1024, "inherited ram_kv_pool_mib");
     char exp_vis[512];
     snprintf(exp_vis, sizeof(exp_vis), "%s/vis/fast-mm.gguf", tmpdir);
     CHECK(fast.has_vision && !strcmp(fast.vision, exp_vis), "mmproj overrides vision relative to toml dir");
