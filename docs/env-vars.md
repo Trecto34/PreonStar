@@ -23,9 +23,9 @@ variables in launchers).
 | [4. Distributed (`p36-stage` / `--pool-connect` / `--qpool`)](#4-distributed-p36-stage----pool-connect----qpool) | 34 |
 | [5. Test / Internal](#5-test--internal) | 12 |
 | [6. Apparently Dead / Unused / Shadowed](#6-apparently-dead--unused--shadowed) | 4 |
-| **Total unique `getenv()` names** | **303** |
+| **Total unique `getenv()` names** | **304** |
 
-*Counting note (reconciled Wave 7): 303 = every distinct env name read in `src/`, including 4 OS vars (`HOME`, `PATH`, `TMPDIR`, `XDG_CACHE_HOME`). The CI guard `scripts/check_env_vars.py` tracks the **299** non-OS names — 285 via direct literal calls plus 14 that only appear as ternary/identifier/snprintf-constructed arguments (12× `P36_VK_ACC_*` from the `p36_vk_acc_tab[]` keys in `src/vulkan/p36_vk_acc.h`, and `P36_SERVER_PREFILL_QUANTUM` / `P36_SERVER_MIXED_PREFILL_QUANTUM` from the ternary in `src/server/server_15_trace_event.inc`) — and fails if any of the 299 is missing here.*
+*Counting note (reconciled Wave 7+): 304 = every distinct env name read in `src/`, including 4 OS vars (`HOME`, `PATH`, `TMPDIR`, `XDG_CACHE_HOME`). The CI guard `scripts/check_env_vars.py` tracks the **300** non-OS names — 286 via direct literal calls plus 14 that only appear as ternary/identifier/snprintf-constructed arguments (12× `P36_VK_ACC_*` from the `p36_vk_acc_tab[]` keys in `src/vulkan/p36_vk_acc.h`, and `P36_SERVER_PREFILL_QUANTUM` / `P36_SERVER_MIXED_PREFILL_QUANTUM` from the ternary in `src/server/server_15_trace_event.inc`) — and fails if any of the 300 is missing here.*
 
 ---
 
@@ -317,6 +317,7 @@ variables in launchers).
 | `P36_LOOKUP_TIME` | off | Any non-NULL value logs prompt-lookup verify & rewind timing | `core_15_05_*:224`, `core_19_*:1539,1547` |
 | `P36_PAYLOAD_PROF` | off | Any non-NULL value logs disk KV payload save/load timing | `core_19_*:1693` |
 | `P36_LOAD_PROF` | off | `=1` (opt-in) prints model load phase timing breakdown | opt-in |
+| `P36_VISION_CACHE_MAX_MIB` | `192` | Reusable vision image-embedding cache budget in whole MiB (1..4096; invalid values fall back to 192). Counts the encoded image copy + fp32 embedding only | `server_10_*:344,392` |
 | `P36_VISION_TIME` | off | Any non-NULL value logs ViT encoding phase breakdown | `core_08_*:1119,1431`, `server_10_*:550` |
 | `P36_VK_MEMORY_REPORT` | off | Any non-NULL value prints Vulkan memory usage summary in `p36-bench` | `p36_bench.c:772` |
 | `P36_VK_STREAMING_EXPERT_PROFILE` | off | Output path to dump SSD streaming expert frequency profile | `vk_01_*:22` |
