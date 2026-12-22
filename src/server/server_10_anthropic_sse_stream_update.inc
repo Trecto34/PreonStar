@@ -475,6 +475,8 @@ struct server {
     int *ban_ids;
     int n_ban_ids;
     kv_disk_cache kv;
+    p36_ramkv_pool ramkv;      /* --ram-kv-pool-mib: pinned prefix-KV snapshots shared across slots */
+    char ramkv_ident[41];      /* model fingerprint keying every ramkv snapshot (empty = pool off) */
     tool_memory tool_mem;
     bool disable_exact_tool_replay;
     pthread_mutex_t tool_mu;

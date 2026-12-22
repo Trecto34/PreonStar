@@ -195,6 +195,34 @@ conversation with the same prefix restores it instead of recomputing it.
 - **Metrics.** Chat usage gains
   `timings.system_checkpoint: {hit, tokens, restore_ms, build_ms}` when enabled.
 
+### RAM KV pool (`--ram-kv-pool-mib`)
+
+With `--batched-session N`, every slot owns an isolated KV cache, so N
+concurrent agents that share the same system+tools prefix pay N times its KV
+RAM. `--ram-kv-pool-mib N` (default 0 = off) carves a small RAM pool that
+holds up to 2 **immutable pinned prefix-KV snapshots** shared across all
+slots: the first request that prefills a system+tools boundary (>= 512 tokens,
+chunk-aligned) pins a snapshot of it, and any later request on any slot whose
+prompt starts with those exact prefix tokens loads the snapshot instead of
+re-prefilling.
+
+- **Keying.** A snapshot is keyed on model content fingerprint + routed quant
+  bits + KV cache types (K/V) + prefill chunk + prefix token count + prefix
+  token-ID hash. Lookup additionally verifies the exact prefix token IDs, so a
+  snapshot can never load under a different model, quant, or KV configuration,
+  or for different prefix tokens; every mismatch is a clean miss that falls
+  back to a normal prefill. A `--models-dir` swap clears the pool.
+- **Immutable.** Snapshots are pinned: a full or over-budget pool refuses new
+  captures (logged as `pool-full` / `over-budget`) instead of evicting a
+  snapshot another slot may be loading. There is no copy-on-write sharing of
+  the recurrent/SealKV state beyond the pinned prefix; the suffix after the
+  prefix is prefilled per slot as usual.
+- **Accounting.** The pool budget is charged in the `--plan` estimate and in
+  the `--ctx auto` max-safe-ctx search like weights or vision sidecars, so the
+  memory guard stays honest. Not combined with `--qpool`.
+- **TOML.** `ram_kv_pool_mib = 2048` in `[default]` or a profile; the CLI flag
+  wins. No environment variable.
+
 ## Server Configuration File (`--config` / `--profile`)
 
 `p36-server` can load defaults and named profiles from a pure-C99 minimal TOML

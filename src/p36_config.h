@@ -60,6 +60,7 @@ typedef struct {
     bool has_kv_disk_space_mb;     uint64_t kv_disk_space_mb;
     bool has_kv_system_checkpoint; bool kv_system_checkpoint;
     bool has_mem_guard_mib;        int mem_guard_mib;
+    bool has_ram_kv_pool_mib;     int ram_kv_pool_mib;
     bool has_exit_on_device_loss;  bool exit_on_device_loss;
     bool has_cors;                 bool cors;
     bool has_cors_origin;          char *cors_origin;
@@ -99,6 +100,7 @@ typedef enum {
     P36_CK_KV_DISK_SPACE_MB,
     P36_CK_KV_SYSTEM_CHECKPOINT,
     P36_CK_MEM_GUARD_MIB,
+    P36_CK_RAM_KV_POOL_MIB,
     P36_CK_EXIT_ON_DEVICE_LOSS,
     P36_CK_CORS,
     P36_CK_CORS_ORIGIN,
@@ -537,6 +539,7 @@ static inline bool p36_cfg_lookup_key(const char *key, p36_cfg_key_id *id_out) {
         {"kv_disk_space_mb", P36_CK_KV_DISK_SPACE_MB},
         {"kv_system_checkpoint", P36_CK_KV_SYSTEM_CHECKPOINT},
         {"mem_guard_mib", P36_CK_MEM_GUARD_MIB},
+        {"ram_kv_pool_mib", P36_CK_RAM_KV_POOL_MIB},
         {"exit_on_device_loss", P36_CK_EXIT_ON_DEVICE_LOSS},
         {"cors", P36_CK_CORS},
         {"cors_origin", P36_CK_CORS_ORIGIN},
@@ -766,6 +769,11 @@ static inline bool p36_cfg_store_entry(const char *path, int line_no, const char
         d->has_mem_guard_mib = true;
         d->mem_guard_mib = (int)iv;
         return true;
+    case P36_CK_RAM_KV_POOL_MIB:
+        if (!p36_cfg_expect_int(path, line_no, key, val, 0, INT_MAX, &iv, err, errlen)) return false;
+        d->has_ram_kv_pool_mib = true;
+        d->ram_kv_pool_mib = (int)iv;
+        return true;
     case P36_CK_EXIT_ON_DEVICE_LOSS:
         if (!p36_cfg_expect_bool(path, line_no, key, val, &bv, err, errlen)) return false;
         d->has_exit_on_device_loss = true;
@@ -862,6 +870,7 @@ static inline void p36_cfg_apply_layer(p36_config_data *dst, const p36_config_da
         dst->kv_system_checkpoint = src->kv_system_checkpoint;
     }
     if (src->has_mem_guard_mib) { dst->has_mem_guard_mib = true; dst->mem_guard_mib = src->mem_guard_mib; }
+    if (src->has_ram_kv_pool_mib) { dst->has_ram_kv_pool_mib = true; dst->ram_kv_pool_mib = src->ram_kv_pool_mib; }
     if (src->has_exit_on_device_loss) {
         dst->has_exit_on_device_loss = true;
         dst->exit_on_device_loss = src->exit_on_device_loss;

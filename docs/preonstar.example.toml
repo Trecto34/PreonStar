@@ -23,6 +23,10 @@ kv_disk_dir = "~/.p36/server-kv"
 kv_disk_space_mb = 8192
 kv_system_checkpoint = true
 
+# RAM pool of pinned system+tools prefix-KV snapshots shared across
+# batched_session slots (0 = off). Counted in --plan and --ctx auto.
+# ram_kv_pool_mib = 2048
+
 # Host OOM guard and Vulkan device-loss exit (exit code 75 for systemd restart)
 mem_guard_mib = 256
 exit_on_device_loss = true

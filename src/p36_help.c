@@ -165,6 +165,7 @@ static void print_model_runtime(FILE *fp, const help_colors *c,
             "Hardware-aware planner: probe memory and GPU features, then pick the KV cache type, --prefill-chunk, --mtp-draft and --ctx from the memguard plan. Explicit flags win (CLI > env > TOML > --auto > defaults).");
         opt(fp, c, "-n, --tokens N", "Default max output tokens when clients omit a limit.");
         opt(fp, c, "--batched-session N", "Keep N resident sessions and batch decode-ready requests.");
+        opt(fp, c, "--ram-kv-pool-mib N", "RAM budget (MiB) for up to 2 pinned system+tools prefix-KV snapshots shared across --batched-session slots (keyed on model+quant+KV type+prefix token hash). Default: 0 (off).");
         opt(fp, c, "--mixed-prefill-quantum N", "Prefill tokens per scheduling turn during active generation (default: 128).");
     }
     opt(fp, c, "-t, --threads N", "CPU helper threads for host-side/reference work.");
