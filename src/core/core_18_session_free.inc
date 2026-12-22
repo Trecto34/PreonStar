@@ -429,6 +429,10 @@ bool p36_session_has_vision_state(const p36_session *s) {
     return s && s->vision_state;
 }
 
+int32_t p36_session_rope_delta(const p36_session *s) {
+    return (s && s->vision_state) ? s->rope_delta : 0;
+}
+
 bool p36_session_rewrite_requires_rebuild(int live_len, int canonical_len, int common) {
     if (live_len < 0 || canonical_len < 0 || common < 0) return true;
     if (common > live_len || common > canonical_len) return true;

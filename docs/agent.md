@@ -95,8 +95,21 @@ session. `/strip <sha>` keeps its transcript and title but removes the KV
 payload. Switching to a stripped session rebuilds the KV cache by prefilling
 the saved text. `/compact` compacts the current context immediately. Exiting
 during generation stops the worker before asking whether to save. Sessions
-containing images cannot be saved yet, and declining to exit after a save
-failure returns to the current chat.
+containing images still cannot be saved yet (the KV payload format does not
+serialize image-conditioned state, and image embeddings are not retained
+across a restart), and declining to exit after a save failure returns to the
+current chat.
+
+The checkpoint files themselves use envelope version 2, which stays
+back-compatible with version 1 text-only saves (old files still load, and
+rewrites preserve a file's original version). Version 2 adds an optional
+vision binding block after the fixed header: the SHA-256 hash of every image
+in the session, the multimodal (M-RoPE) position metadata (token spans, grid
+dimensions, rope delta) and the SHA-256 identity of the mmproj sidecar.
+Loading a vision-bound checkpoint verifies that binding first and fails fast
+with a clear error on any mismatch — wrong image, wrong positions, wrong
+projector, or no `--vision` sidecar loaded — instead of silently restoring an
+image-conditioned payload against different inputs.
 
 ## Agent execution control
 

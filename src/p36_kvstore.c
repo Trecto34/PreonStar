@@ -25,7 +25,9 @@
 #define KV_CACHE_MAGIC0 'K'
 #define KV_CACHE_MAGIC1 'V'
 #define KV_CACHE_MAGIC2 'C'
-#define KV_CACHE_VERSION 1u
+/* Envelope versions live in p36_kvstore.h so front ends can name them. */
+#define KV_CACHE_VERSION_LEGACY P36_KVSTORE_VERSION_LEGACY
+#define KV_CACHE_VERSION        P36_KVSTORE_VERSION
 /* Header byte 20 carries the graph-payload ABI.  It is separate from the outer
  * file version because the KVC envelope can remain stable while the serialized
  * p36_session internals become unsafe to restore across runtime changes. */
@@ -221,6 +223,152 @@ static uint64_t kv_le_get64(const uint8_t *p) {
     return v;
 }
 
+/* ---- vision binding block (P36_KVSTORE_EXT_VISION, envelope version >= 2) ---- */
+
+#define KV_VISION_MAGIC 0x3156564Bu /* 'K' | 'V' << 8 | 'V' << 16 | '1' << 24 */
+#define KV_VISION_FIXED_BYTES 48ull /* magic, version, mmproj, rope_delta, count */
+#define KV_VISION_IMAGE_BYTES 48ull /* fingerprint + 4 u32 position fields */
+
+uint64_t p36_kvstore_vision_block_bytes(const p36_kvstore_vision_meta *m) {
+    if (!m || m->image_count == 0 ||
+        m->image_count > P36_KVSTORE_VISION_MAX_IMAGES)
+        return 0;
+    return KV_VISION_FIXED_BYTES +
+           (uint64_t)m->image_count * KV_VISION_IMAGE_BYTES;
+}
+
+static void kv_vision_set_err(char *err, size_t errlen, const char *msg) {
+    if (err && errlen) snprintf(err, errlen, "%s", msg);
+}
+
+bool p36_kvstore_vision_write_block(FILE *fp, const p36_kvstore_vision_meta *m,
+                                    char *err, size_t errlen) {
+    if (!fp || !m) {
+        kv_vision_set_err(err, errlen, "invalid vision binding block write");
+        return false;
+    }
+    uint64_t total = p36_kvstore_vision_block_bytes(m);
+    if (!total) {
+        kv_vision_set_err(err, errlen, "invalid vision binding image count");
+        return false;
+    }
+    uint8_t fixed[KV_VISION_FIXED_BYTES] = {0};
+    p36_kvstore_le_put32(fixed + 0, KV_VISION_MAGIC);
+    p36_kvstore_le_put32(fixed + 4, P36_KVSTORE_VISION_BLOCK_VERSION);
+    memcpy(fixed + 8, m->mmproj_sha, 32);
+    p36_kvstore_le_put32(fixed + 40, (uint32_t)m->rope_delta);
+    p36_kvstore_le_put32(fixed + 44, m->image_count);
+    if (fwrite(fixed, 1, sizeof(fixed), fp) != sizeof(fixed)) {
+        kv_vision_set_err(err, errlen, "failed to write vision binding block");
+        return false;
+    }
+    for (uint32_t i = 0; i < m->image_count; i++) {
+        const p36_kvstore_vision_image *im = &m->image[i];
+        uint8_t rec[KV_VISION_IMAGE_BYTES] = {0};
+        memcpy(rec, im->fingerprint, 32);
+        p36_kvstore_le_put32(rec + 32, im->token_start);
+        p36_kvstore_le_put32(rec + 36, im->token_count);
+        p36_kvstore_le_put32(rec + 40, im->grid_width);
+        p36_kvstore_le_put32(rec + 44, im->grid_height);
+        if (fwrite(rec, 1, sizeof(rec), fp) != sizeof(rec)) {
+            kv_vision_set_err(err, errlen, "failed to write vision binding image record");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool p36_kvstore_vision_read_block(FILE *fp, p36_kvstore_vision_meta *m,
+                                   char *err, size_t errlen) {
+    if (!fp || !m) {
+        kv_vision_set_err(err, errlen, "invalid vision binding block read");
+        return false;
+    }
+    memset(m, 0, sizeof(*m));
+    uint8_t fixed[KV_VISION_FIXED_BYTES];
+    if (fread(fixed, 1, sizeof(fixed), fp) != sizeof(fixed)) {
+        kv_vision_set_err(err, errlen, "truncated vision binding block");
+        return false;
+    }
+    if (p36_kvstore_le_get32(fixed + 0) != KV_VISION_MAGIC) {
+        kv_vision_set_err(err, errlen, "bad vision binding block magic");
+        return false;
+    }
+    if (p36_kvstore_le_get32(fixed + 4) != P36_KVSTORE_VISION_BLOCK_VERSION) {
+        kv_vision_set_err(err, errlen, "unsupported vision binding block version");
+        return false;
+    }
+    memcpy(m->mmproj_sha, fixed + 8, 32);
+    m->rope_delta = (int32_t)p36_kvstore_le_get32(fixed + 40);
+    m->image_count = p36_kvstore_le_get32(fixed + 44);
+    if (m->image_count == 0 || m->image_count > P36_KVSTORE_VISION_MAX_IMAGES) {
+        kv_vision_set_err(err, errlen, "invalid vision binding image count");
+        return false;
+    }
+    for (uint32_t i = 0; i < m->image_count; i++) {
+        p36_kvstore_vision_image *im = &m->image[i];
+        uint8_t rec[KV_VISION_IMAGE_BYTES];
+        if (fread(rec, 1, sizeof(rec), fp) != sizeof(rec)) {
+            kv_vision_set_err(err, errlen, "truncated vision binding image record");
+            return false;
+        }
+        memcpy(im->fingerprint, rec, 32);
+        im->token_start = p36_kvstore_le_get32(rec + 32);
+        im->token_count = p36_kvstore_le_get32(rec + 36);
+        im->grid_width = p36_kvstore_le_get32(rec + 40);
+        im->grid_height = p36_kvstore_le_get32(rec + 44);
+    }
+    return true;
+}
+
+bool p36_kvstore_vision_verify(const p36_kvstore_vision_meta *saved,
+                               const p36_kvstore_vision_meta *live,
+                               char *err, size_t errlen) {
+    if (!saved || !live) {
+        kv_vision_set_err(err, errlen, "missing vision binding metadata");
+        return false;
+    }
+    if (memcmp(saved->mmproj_sha, live->mmproj_sha, 32) != 0) {
+        kv_vision_set_err(err, errlen,
+                          "KV checkpoint was written for a different vision projector (mmproj)");
+        return false;
+    }
+    if (saved->image_count != live->image_count) {
+        if (err && errlen)
+            snprintf(err, errlen,
+                     "KV checkpoint image count mismatch (checkpoint has %u, request has %u)",
+                     saved->image_count, live->image_count);
+        return false;
+    }
+    for (uint32_t i = 0; i < saved->image_count; i++) {
+        const p36_kvstore_vision_image *a = &saved->image[i];
+        const p36_kvstore_vision_image *b = &live->image[i];
+        if (memcmp(a->fingerprint, b->fingerprint, 32) != 0) {
+            if (err && errlen)
+                snprintf(err, errlen,
+                         "KV checkpoint image hash mismatch at image %u (different image bytes)",
+                         i);
+            return false;
+        }
+        if (a->token_start != b->token_start ||
+            a->token_count != b->token_count ||
+            a->grid_width != b->grid_width ||
+            a->grid_height != b->grid_height) {
+            if (err && errlen)
+                snprintf(err, errlen,
+                         "KV checkpoint multimodal position metadata mismatch at image %u",
+                         i);
+            return false;
+        }
+    }
+    if (saved->rope_delta != live->rope_delta) {
+        kv_vision_set_err(err, errlen,
+                          "KV checkpoint multimodal position offset (rope delta) mismatch");
+        return false;
+    }
+    return true;
+}
+
 typedef struct {
     uint32_t h[5];
     uint64_t bytes;
@@ -399,17 +547,18 @@ static void kv_cache_push(p36_kvstore *kc, p36_kvstore_entry e) {
     kc->entry[kc->len++] = e;
 }
 
-void p36_kvstore_fill_header(uint8_t h[P36_KVSTORE_FIXED_HEADER],
-                             uint8_t model_id, uint8_t quant_bits,
-                             uint8_t reason, uint8_t ext_flags,
-                             uint32_t tokens, uint32_t hits, uint32_t ctx_size,
-                             uint64_t created_at, uint64_t last_used,
-                             uint64_t payload_bytes) {
+void p36_kvstore_fill_header_version(uint8_t h[P36_KVSTORE_FIXED_HEADER],
+                                     uint8_t version,
+                                     uint8_t model_id, uint8_t quant_bits,
+                                     uint8_t reason, uint8_t ext_flags,
+                                     uint32_t tokens, uint32_t hits, uint32_t ctx_size,
+                                     uint64_t created_at, uint64_t last_used,
+                                     uint64_t payload_bytes) {
     memset(h, 0, P36_KVSTORE_FIXED_HEADER);
     h[0] = KV_CACHE_MAGIC0;
     h[1] = KV_CACHE_MAGIC1;
     h[2] = KV_CACHE_MAGIC2;
-    h[3] = KV_CACHE_VERSION;
+    h[3] = version;
     h[4] = quant_bits;
     h[5] = reason;
     h[6] = ext_flags;
@@ -423,13 +572,26 @@ void p36_kvstore_fill_header(uint8_t h[P36_KVSTORE_FIXED_HEADER],
     kv_le_put64(h + 40, payload_bytes);
 }
 
+void p36_kvstore_fill_header(uint8_t h[P36_KVSTORE_FIXED_HEADER],
+                             uint8_t model_id, uint8_t quant_bits,
+                             uint8_t reason, uint8_t ext_flags,
+                             uint32_t tokens, uint32_t hits, uint32_t ctx_size,
+                             uint64_t created_at, uint64_t last_used,
+                             uint64_t payload_bytes) {
+    p36_kvstore_fill_header_version(h, KV_CACHE_VERSION, model_id, quant_bits,
+                                    reason, ext_flags, tokens, hits, ctx_size,
+                                    created_at, last_used, payload_bytes);
+}
+
 bool p36_kvstore_read_header(FILE *fp, p36_kvstore_entry *e,
                              uint32_t *text_bytes) {
     uint8_t h[P36_KVSTORE_FIXED_HEADER];
     if (fread(h, 1, sizeof(h), fp) != sizeof(h)) return false;
     if (h[0] != KV_CACHE_MAGIC0 || h[1] != KV_CACHE_MAGIC1 ||
-        h[2] != KV_CACHE_MAGIC2 || h[3] != KV_CACHE_VERSION) return false;
+        h[2] != KV_CACHE_MAGIC2) return false;
+    if (h[3] != KV_CACHE_VERSION_LEGACY && h[3] != KV_CACHE_VERSION) return false;
     if (h[20] != KV_CACHE_PAYLOAD_ABI) return false;
+    e->version = h[3];
     e->quant_bits = h[4];
     e->reason = h[5] <= P36_KVSTORE_REASON_AGENT_SESSION ? h[5] :
                 P36_KVSTORE_REASON_UNKNOWN;
@@ -441,6 +603,16 @@ bool p36_kvstore_read_header(FILE *fp, p36_kvstore_entry *e,
     e->created_at = kv_le_get64(h + 24);
     e->last_used = kv_le_get64(h + 32);
     e->payload_bytes = kv_le_get64(h + 40);
+    /* The vision binding block exists only on version >= 2 files; a legacy
+     * file carrying the flag is malformed (no writer ever produced it). */
+    if (e->ext_flags & P36_KVSTORE_EXT_VISION) {
+        if (e->version < KV_CACHE_VERSION) return false;
+        char verr[128] = {0};
+        if (!p36_kvstore_vision_read_block(fp, &e->vision, verr, sizeof(verr)))
+            return false;
+        e->has_vision = true;
+        e->vision_bytes = p36_kvstore_vision_block_bytes(&e->vision);
+    }
     uint8_t tb[4];
     if (fread(tb, 1, sizeof(tb), fp) != sizeof(tb)) return false;
     *text_bytes = p36_kvstore_le_get32(tb);
@@ -461,7 +633,7 @@ bool p36_kvstore_read_entry_file(const char *path, const char sha[41],
     bool ok = p36_kvstore_read_header(fp, &e, &text_bytes);
     fclose(fp);
     if (!ok) return false;
-    const uint64_t fixed = P36_KVSTORE_FIXED_HEADER + 4ull;
+    const uint64_t fixed = P36_KVSTORE_FIXED_HEADER + e.vision_bytes + 4ull;
     if (UINT64_MAX - fixed < (uint64_t)text_bytes ||
         UINT64_MAX - fixed - (uint64_t)text_bytes < e.payload_bytes)
         return false;
@@ -500,9 +672,12 @@ bool p36_kvstore_touch_file(const char *path, uint32_t hits) {
     if (ok) {
         uint8_t h[P36_KVSTORE_FIXED_HEADER];
         uint64_t now = (uint64_t)time(NULL);
-        p36_kvstore_fill_header(h, e.model_id, e.quant_bits, e.reason, e.ext_flags,
-                                e.tokens, hits, e.ctx_size,
-                                e.created_at, now, e.payload_bytes);
+        /* Preserve the file's envelope version: a legacy v1 file must stay
+         * readable by older binaries after a touch. */
+        p36_kvstore_fill_header_version(h, e.version, e.model_id, e.quant_bits,
+                                        e.reason, e.ext_flags,
+                                        e.tokens, hits, e.ctx_size,
+                                        e.created_at, now, e.payload_bytes);
         ok = fseek(fp, 0, SEEK_SET) == 0 &&
              fwrite(h, 1, sizeof(h), fp) == sizeof(h);
     }
@@ -856,7 +1031,11 @@ static bool kv_cache_existing_compatible(p36_kvstore *kc, const char *path,
     if (access(path, F_OK) != 0) return false;
     p36_kvstore_entry e = {0};
     if (!p36_kvstore_read_entry_file(path, sha, &e)) return false;
-    bool compatible = e.model_id == (uint8_t)model_id &&
+    /* A vision-bound checkpoint is only reusable by a save that verifies the
+     * same image/mmproj/position binding; this text-only store path cannot
+     * verify it, so it never reuses (and replaces) such a file. */
+    bool compatible = !e.has_vision &&
+                      e.model_id == (uint8_t)model_id &&
                       (!kc->reject_different_quant ||
                        e.quant_bits == (uint8_t)quant_bits) &&
                       e.ctx_size <= (uint32_t)ctx_size &&
@@ -904,7 +1083,7 @@ static void kv_cache_rewrite_trailer(p36_kvstore *kc, const char *path,
     p36_kvstore_entry hdr = {0};
     uint32_t text_bytes = 0;
     bool ok = p36_kvstore_read_header(fp, &hdr, &text_bytes);
-    uint64_t end = P36_KVSTORE_FIXED_HEADER + 4ull +
+    uint64_t end = P36_KVSTORE_FIXED_HEADER + hdr.vision_bytes + 4ull +
                    (uint64_t)text_bytes + hdr.payload_bytes;
     if (ok && end <= (uint64_t)INT64_MAX &&
         fseeko(fp, (off_t)end, SEEK_SET) == 0 &&
@@ -915,10 +1094,11 @@ static void kv_cache_rewrite_trailer(p36_kvstore *kc, const char *path,
         if (ok && ignored > 0) {
             uint8_t h[P36_KVSTORE_FIXED_HEADER];
             uint64_t now = (uint64_t)time(NULL);
-            p36_kvstore_fill_header(h, hdr.model_id, hdr.quant_bits, hdr.reason,
-                                    (uint8_t)(hdr.ext_flags | hooks->ext_flag),
-                                    hdr.tokens, hdr.hits, hdr.ctx_size,
-                                    hdr.created_at, now, hdr.payload_bytes);
+            p36_kvstore_fill_header_version(h, hdr.version, hdr.model_id,
+                                            hdr.quant_bits, hdr.reason,
+                                            (uint8_t)(hdr.ext_flags | hooks->ext_flag),
+                                            hdr.tokens, hdr.hits, hdr.ctx_size,
+                                            hdr.created_at, now, hdr.payload_bytes);
             ok = fseeko(fp, 0, SEEK_SET) == 0 &&
                  fwrite(h, 1, sizeof(h), fp) == sizeof(h) &&
                  fflush(fp) == 0;
@@ -1254,7 +1434,14 @@ int p36_kvstore_try_load_text(p36_kvstore *kc,
     bool header_ok = p36_kvstore_read_header(fp, &hdr, &text_bytes);
     char *cached_text = NULL;
     if (header_ok) {
-        if (hdr.model_id != (uint8_t)model_id) {
+        if (hdr.has_vision) {
+            /* Bound to specific image hashes, multimodal positions and mmproj
+             * identity.  This text-prefix load path carries no live vision
+             * binding to verify against, so it fails fast instead of blindly
+             * restoring an image-conditioned payload. */
+            header_ok = false;
+            fail_reason = "checkpoint is bound to vision inputs (image hash, positions, mmproj)";
+        } else if (hdr.model_id != (uint8_t)model_id) {
             header_ok = false;
             fail_reason = "cached checkpoint was written for a different model";
         } else if ((uint64_t)text_bytes > prompt_bytes) {

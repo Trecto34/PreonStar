@@ -124,6 +124,53 @@ static void agent_kv_identity_sha(const p36_kvstore_entry *hdr,
     }
 }
 
+/* Identity of the mmproj vision sidecar this agent runs with: SHA-256 over
+ * the sidecar file (a BCQ sidecar directory is fingerprinted through its
+ * bcq.json manifest, the same convention as qs_stage_fingerprint).  This is
+ * the mmproj half of the KV checkpoint vision binding
+ * (P36_KVSTORE_EXT_VISION). */
+static bool agent_vision_sidecar_sha(agent_worker *w, uint8_t out[32]) {
+    const char *path = w->cfg->engine.vision_path;
+    if (!path || !path[0]) return false;
+    char manifest[PATH_MAX];
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+        int n = snprintf(manifest, sizeof(manifest), "%s/bcq.json", path);
+        if (n < 0 || (size_t)n >= sizeof(manifest)) return false;
+        path = manifest;
+    }
+    return p36_image_sha256_file(path, out) != 0;
+}
+
+/* Build the vision binding of the live session: the image hashes, the
+ * multimodal (M-RoPE) position metadata and the mmproj identity. */
+static bool agent_vision_meta_from_session(agent_worker *w,
+                                           p36_kvstore_vision_meta *meta,
+                                           char *err, size_t err_len) {
+    memset(meta, 0, sizeof(*meta));
+    size_t count = 0;
+    const p36_vision_span *spans = p36_session_vision_spans(w->session, &count);
+    if (!spans || count == 0 || count > P36_KVSTORE_VISION_MAX_IMAGES) {
+        snprintf(err, err_len, "session has no recordable vision spans");
+        return false;
+    }
+    if (!agent_vision_sidecar_sha(w, meta->mmproj_sha)) {
+        snprintf(err, err_len,
+                 "cannot identify the vision projector (mmproj) for the KV binding");
+        return false;
+    }
+    meta->rope_delta = p36_session_rope_delta(w->session);
+    meta->image_count = (uint32_t)count;
+    for (size_t i = 0; i < count; i++) {
+        memcpy(meta->image[i].fingerprint, spans[i].embedding.fingerprint, 32);
+        meta->image[i].token_start = spans[i].token_start;
+        meta->image[i].token_count = spans[i].embedding.token_count;
+        meta->image[i].grid_width = spans[i].embedding.grid_width;
+        meta->image[i].grid_height = spans[i].embedding.grid_height;
+    }
+    return true;
+}
+
 /* Load a KV file and optionally verify either its session identity or exact
  * rendered text.  sysprompt.kv uses exact text because the file name is fixed;
  * saved sessions use their filename SHA: modern agent sessions hash the title
@@ -145,6 +192,35 @@ static bool agent_kv_load_path(agent_worker *w, const char *path,
     uint32_t text_bytes = 0;
     bool ok = p36_kvstore_read_header(fp, &hdr, &text_bytes);
     if (!ok) snprintf(err, err_len, "invalid KV header");
+
+    /* Vision-bound checkpoint (P36_KVSTORE_EXT_VISION): verify the binding
+     * before any payload byte is trusted, so a checkpoint saved against
+     * different images or a different mmproj fails fast with a clear error
+     * instead of silently restoring garbage.  The mmproj identity is checked
+     * here; the image hashes and position metadata can only be checked
+     * against live images, which the agent does not retain across a switch.
+     * The payload layer cannot restore image-conditioned state yet
+     * (p36_session_load_payload drops the vision spans and rope_delta), so
+     * even a matching binding fails fast for now rather than decoding at
+     * wrong M-RoPE positions; that last branch is the activation point once
+     * payload-level vision restore lands. */
+    if (ok && hdr.has_vision) {
+        uint8_t live_mmproj[32];
+        if (!agent_vision_sidecar_sha(w, live_mmproj)) {
+            snprintf(err, err_len,
+                     "KV checkpoint is bound to a vision projector (mmproj), but no --vision sidecar is loaded");
+            ok = false;
+        } else if (memcmp(live_mmproj, hdr.vision.mmproj_sha, 32) != 0) {
+            snprintf(err, err_len,
+                     "KV checkpoint was written for a different vision projector (mmproj)");
+            ok = false;
+        } else {
+            snprintf(err, err_len,
+                     "KV checkpoint is bound to %u image(s) with multimodal position metadata; vision session restore is not supported yet",
+                     hdr.vision.image_count);
+            ok = false;
+        }
+    }
 
     char *text = NULL;
     if (ok) ok = agent_kv_read_text(fp, text_bytes, &text, err, err_len);
@@ -307,9 +383,28 @@ static bool agent_kv_save_path(agent_worker *w, const char *path,
     }
 
     uint8_t h[P36_KVSTORE_FIXED_HEADER];
+    /* Vision binding (feature-gap #16): an image-conditioned session records
+     * the image hashes, the multimodal position metadata and the mmproj
+     * identity so a later load can fail fast on a mismatch.  The payload
+     * layer still refuses to stage image-conditioned checkpoints
+     * (p36_session_stage_payload) and agent_worker_save_session_now refuses
+     * earlier, so this branch activates only once payload-level vision
+     * persistence lands. */
+    p36_kvstore_vision_meta vision = {0};
+    const bool vision_bound = p36_session_has_vision_state(w->session);
+    if (vision_bound &&
+        !agent_vision_meta_from_session(w, &vision, err, err_len)) {
+        fclose(fp);
+        unlink(tmp);
+        p36_session_payload_file_free(&staged);
+        free(tmp);
+        free(text);
+        return false;
+    }
     p36_kvstore_fill_header(h, (uint8_t)model_id, (uint8_t)quant_bits,
                             p36_kvstore_reason_code(reason),
-                            session_identity ? P36_KVSTORE_EXT_SESSION_TITLE : 0,
+                            (uint8_t)((session_identity ? P36_KVSTORE_EXT_SESSION_TITLE : 0) |
+                                      (vision_bound ? P36_KVSTORE_EXT_VISION : 0)),
                             (uint32_t)tokens->len, 0,
                             (uint32_t)p36_session_ctx(w->session),
                             created_at, now, payload_bytes);
@@ -318,6 +413,9 @@ static bool agent_kv_save_path(agent_worker *w, const char *path,
 
     errno = 0;
     bool ok = fwrite(h, 1, sizeof(h), fp) == sizeof(h) &&
+              (!vision_bound ||
+               p36_kvstore_vision_write_block(fp, &vision,
+                                              save_err, sizeof(save_err))) &&
               fwrite(tb, 1, sizeof(tb), fp) == sizeof(tb) &&
               fwrite(text, 1, text_len, fp) == text_len &&
               p36_session_write_staged_payload(&staged, fp,

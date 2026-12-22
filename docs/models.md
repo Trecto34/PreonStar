@@ -41,8 +41,16 @@ Vulkan. `p36-agent --vision FILE` exposes `view_image` for local files.
 `p36-server --vision FILE` accepts OpenAI image data URIs, Responses image
 blocks, and Anthropic base64 images (it rejects remote image URLs). The server
 caches at most 32 MiB of decoded image embeddings, and projector weights stay
-streamed from disk. Vision sessions currently cannot be saved as agent sessions
-or disk KV checkpoints.
+streamed from disk. Vision sessions still cannot be *saved* as agent sessions
+or disk KV checkpoints: the session payload format does not serialize
+image-conditioned state (the vision spans and the M-RoPE position offset), and
+the agent does not retain image embeddings across a restart or `/switch`.
+What the checkpoint format does have since envelope version 2 is a vision
+binding block (see docs/agent.md): a vision-bound checkpoint records the
+SHA-256 hash of every image, the multimodal position metadata and the mmproj
+identity, and loading one against a different image, position layout or
+projector fails fast with a clear error instead of silently restoring
+garbage.
 
 The 2 bit quants use a very asymmetrical quantization. Only the routed MoE
 experts are quantized, up/gate at `IQ2_XXS` and down at `Q2_K`. These experts

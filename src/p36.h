@@ -383,6 +383,10 @@ int p36_session_argmax_penalized_excluding(p36_session *s, int excluded_id,
                                            float repeat_penalty,
                                            const p36_logit_bias *bias);
 bool p36_session_has_vision_state(const p36_session *s);
+/* M-RoPE position offset the session's images introduced (0 for text-only
+ * sessions).  Part of the multimodal position metadata a vision-bound KV
+ * checkpoint must record and verify (p36_kvstore_vision_meta). */
+int32_t p36_session_rope_delta(const p36_session *s);
 /* Identity metadata only; embedding data is NULL. Valid until the next sync. */
 const p36_vision_span *p36_session_vision_spans(const p36_session *s, size_t *count);
 bool p36_session_rewrite_requires_rebuild(int live_len, int canonical_len, int common);

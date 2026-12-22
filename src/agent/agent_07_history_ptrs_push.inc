@@ -792,14 +792,19 @@ static bool agent_worker_strip_session(agent_worker *w, const char *prefix,
 
     uint8_t h[P36_KVSTORE_FIXED_HEADER];
     uint64_t now = (uint64_t)time(NULL);
-    p36_kvstore_fill_header(h, hdr.model_id, hdr.quant_bits, hdr.reason, hdr.ext_flags,
-                            stripped_token_count, hdr.hits, hdr.ctx_size,
-                            hdr.created_at, now, 0);
+    /* Preserve the envelope version and, for a vision-bound file, rewrite the
+     * binding block so the stripped file stays byte-faithful. */
+    p36_kvstore_fill_header_version(h, hdr.version, hdr.model_id, hdr.quant_bits,
+                                    hdr.reason, hdr.ext_flags,
+                                    stripped_token_count, hdr.hits, hdr.ctx_size,
+                                    hdr.created_at, now, 0);
     uint8_t tb[4];
     p36_kvstore_le_put32(tb, text_bytes);
 
     errno = 0;
     ok = fwrite(h, 1, sizeof(h), fp) == sizeof(h) &&
+         (!hdr.has_vision ||
+          p36_kvstore_vision_write_block(fp, &hdr.vision, err, err_len)) &&
          fwrite(tb, 1, sizeof(tb), fp) == sizeof(tb) &&
          fwrite(text, 1, text_bytes, fp) == text_bytes &&
          (!(hdr.ext_flags & P36_KVSTORE_EXT_SESSION_TITLE) ||
