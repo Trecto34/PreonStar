@@ -209,10 +209,30 @@ re-prefilled.
 ## Environment switches
 
 Runtime knobs that are not CLI flags. Set them in the shell that starts `p36`
-or `p36-server`. The engine reads them once at first use.
+or `p36-server`. The engine reads most of them once at startup or first use.
+Below are the main user-facing and tuning switches; for the complete audited
+list of all `getenv()` variables in `src/`, see [env-vars.md](env-vars.md).
 
 | Variable | Default | Effect |
 |---|---|---|
+| `P36_THREADS` | online CPUs (cap 32) | Host worker thread count when `--threads` is not passed. |
+| `P36_CHAT_TEMPLATE` | model metadata | Override chat template string or mode (`--chat-template` wins if set). |
+| `P36_POWER_HINT` | `auto` | BC-250 CPU power hint: `auto`, `off`, `listener`, or `sysfs` (`P36_POWER_HINT_PORT` default `47800`, `P36_POWER_HINT_IDLE_S` default `60`, `P36_POWER_HINT_NAME`). |
+| `P36_VK_PIPELINE_CACHE` | off | `=1` enables loading/saving the persistent Vulkan `VkPipelineCache` under `$XDG_CACHE_HOME/p36/pipeline_cache.bin` (or `~/.cache/p36/`). |
+| `P36_MTP_HOT_HEAD` | on | `=0` disables hot-row-only drafting on bucketed BCQ `lm_head` (falls back to full `lm_head` for MTP draft). |
+| `P36_MTP_SCRIPT_HEAD` | on | `=0` disables per-session script filtering on bucketed BCQ `lm_head` (keeps all hot rows active). |
+| `P36_FH_DISABLE` | off | `=1` disables the BCQ-native FlashHead MTP draft path (`bcq_fh_*`) and falls back to bucketed/full `lm_head`. |
+| `P36_FH_TOPP` | `32` | FlashHead candidate shortlist width (`1..64`) when FlashHead is active. |
+| `P36_PLE_KICK` | on | `=0` disables flushing queued Vulkan commands right before the Qwen4 CPU PLE gather. |
+| `P36_PLE_PREFETCH_MTP` | off | `=1` issues `madvise(..., MADV_WILLNEED)` hints on `ple_ngram.bin` rows for MTP draft/verify tokens. |
+| `P36_HC_COMBINE_NORM` | on | `=0` disables the fused `qwen4_hc_combine_norm` shader and runs separate combine + norm dispatches. |
+| `P36_Q4_SESSION_BATCH` | on | `=0` disables Qwen4 multi-session native batched decode. |
+| `P36_BCQ_ALLOW_MISSING_PLE` | off | `=1` allows opening a BCQ directory without a valid `ple_ngram.bin` (prints a warning; quality drops severely). |
+| `P36_VK_ATTN_SPAN` | `512` | Split-K attention span in keys (`64..4096`, power of 2). Non-bit-exact; also exposed via `--attn-span`. |
+| `P36_VK_ATTN_DECODE_FA_MIN` | `4096` | Minimum KV length before switching decode attention to `attn_decode_fa` (`=0` disables). |
+| `P36_VK_F32_FAST_WIDE` | off | `=1` uses 256-thread `matmul_f32_fast_w256` (non-bit-exact router reassociation; also `--f32-fast-wide`). |
+| `P36_VK_PREFILL_CHUNK` | model-dependent | Default Vulkan prefill chunk width (`1024` Inkling-2 & Qwen4 BCQ; `512` Qwen4 GGUF & SSD streaming). |
+| `P36_VK_PREFILL_CHUNK_UNSAFE` | off | `=1` bypasses the default 1024-token prefill-chunk clamp on GFX1013. On Inkling-2-Mini, `--prefill-chunk 2048` (hard clamp `4096`) is bit-exact and raises prefill +7.6% to +14% at the cost of +234 MiB scratch (`470 MiB` vs `235 MiB`). |
 | `P36_VK_MOE_PAIR_DECODE` | on | `=0` disables the fused expert pair at decode and restores the bit-exact q8 route (decode 74-76 -> 52-54 t/s on the BC-250). Use `=0` when you need token-for-token reproducibility against builds from before the pair route. |
 | `P36_INK_KV_Q8` / `P36_INK_KV_Q4` | `Q4_1` | `P36_INK_KV_Q8=1` (or `P36_INK_KV_Q4=0`) switches Inkling-2-Mini from default affine `Q4_1` KV (`10 KiB/tok`) to `Q8` (`17 KiB/tok`). |
 | `P36_INK_KV_F16` | off | `=1` switches Inkling-2-Mini KV cache to `F16` (`32 KiB/tok`, `160 MiB` SWA). It takes precedence over `Q8`/`Q4`. |
@@ -222,7 +242,6 @@ or `p36-server`. The engine reads them once at first use.
 | `P36_INK_Q8_NX` | on | `=0` disables the dense `q8_0` nx multi-row path during Inkling batched decode (debugging only). |
 | `P36_INK_BATCH_SPLIT` | off | `=1` runs the test oracle with one live row mirrored across the batch for bitwise row-independence checks. |
 | `P36_VK_SESSION_BATCH_LOG` | off | `=1` logs per-step session batch size and native vs ordered routing. |
-| `P36_VK_PREFILL_CHUNK_UNSAFE` | off | `=1` bypasses the default 1024-token prefill-chunk clamp. On Inkling-2-Mini, `--prefill-chunk 2048` (hard clamp `4096`) is bit-exact and raises prefill +7.6% to +14% at the cost of +234 MiB scratch (`470 MiB` vs `235 MiB`). |
 | `P36_INK_DOWN_SPLIT` | on | `=0` disables the upload-time split layout for Inkling-2-Mini `IQ4_NL` MoE down weights. |
 | `P36_INK_GU_STEPMAJOR` | on | `=0` disables the upload-time step-major layout for Inkling-2-Mini `Q4_K`/`IQ3_XXS` MoE gate-up weights. |
 | `P36_VK_DENSE_Q6K_MMQ` | on | `=0` disables the specialized wave32 `dense_q6k_mmq` prefill kernel and falls back to the generic k-quant MMQ shader. |

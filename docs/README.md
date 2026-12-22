@@ -8,6 +8,7 @@ to run it. This directory contains the other documents.
 | document | what it covers |
 |---|---|
 | [configuration.md](configuration.md) | all CLI, server, and agent flags. KV cache options. How to migrate from q36 |
+| [env-vars.md](env-vars.md) | complete `getenv()` reference: runtime, tuning, diagnostics, and distributed env vars |
 | [server.md](server.md) | the HTTP server, OpenAI and Anthropic endpoints, SSE, tool calls, and client setup |
 | [agent.md](agent.md) | the native coding agent, its tools, its budgets, and its session model |
 | [models.md](models.md) | supported model families, quants, vision support, and where the weights come from |
