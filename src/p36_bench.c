@@ -1,4 +1,5 @@
 #include "p36.h"
+#include "p36_expertprof.h"
 #include "p36_ssd.h"
 #include "p36_cli_args.h"
 #ifndef P36_NO_GPU
@@ -317,6 +318,10 @@ static bench_config parse_options(int argc, char **argv) {
             cache_type_v_set = true;
         } else if (!strcmp(arg, "--warm-weights")) {
             c.warm_weights = true;
+        } else if (!strcmp(arg, "--expert-profile")) {
+            /* Opt-in per-layer routed-expert histogram; JSON dump on exit.
+             * See docs/expert-profiling.md. */
+            p36_expertprof_set_dump_path(need_arg(&i, argc, argv, arg));
         } else if (!strcmp(arg, "--mtp")) {
             c.mtp_path = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--harmonic-sidecar")) {

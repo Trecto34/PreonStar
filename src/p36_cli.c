@@ -1,4 +1,5 @@
 #include "p36.h"
+#include "p36_expertprof.h"
 #include "p36_prompt_prefix.h"
 #include "linenoise.h"
 #include "p36_ssd.h"
@@ -131,6 +132,10 @@ static void usage(FILE *fp) {
         "      Apply steering after attention outputs. Default: 0\n"
         "  --warm-weights\n"
         "      Touch mapped tensor pages before generation. Slower startup, fewer first-use stalls.\n"
+        "  --expert-profile FILE\n"
+        "      Opt-in per-layer routed-expert histogram (MoE models): dump a documented JSON\n"
+        "      of router expert-id hits and top-k mass per layer to FILE on exit, for offline\n"
+        "      bcq-quant bit-allocation/pruning recipes. Default: off. See docs/expert-profiling.md.\n"
         "  --ssd-streaming\n"
         "      Keep routed expert tensors on SSD and stream them into a RAM cache.\n"
         "  --ssd-streaming-cold\n"
@@ -1649,6 +1654,10 @@ static cli_config parse_options(int argc, char **argv) {
             c.engine.chat_template = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "-m") || !strcmp(arg, "--model")) {
             c.engine.model_path = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--expert-profile")) {
+            /* Opt-in per-layer routed-expert histogram; JSON dump on exit.
+             * See docs/expert-profiling.md. */
+            p36_expertprof_set_dump_path(need_arg(&i, argc, argv, arg));
         } else if (!strcmp(arg, "--mtp")) {
             c.engine.mtp_path = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--vision")) {
