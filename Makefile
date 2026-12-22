@@ -2064,10 +2064,14 @@ fuzz-smoke:
 	$(CC) $(ASAN_CFLAGS) -DFUZZ_STANDALONE -o $(FUZZ_SMOKE_DIR)/fuzz_http_header tests/fuzz/fuzz_http_header.c
 	$(CC) $(ASAN_CFLAGS) -DFUZZ_STANDALONE -o $(FUZZ_SMOKE_DIR)/fuzz_http_chunked tests/fuzz/fuzz_http_chunked.c
 	$(CC) $(ASAN_CFLAGS) -DFUZZ_STANDALONE -o $(FUZZ_SMOKE_DIR)/fuzz_gguf_ident tests/fuzz/fuzz_gguf_ident.c
+	$(CC) $(ASAN_CFLAGS) -DFUZZ_STANDALONE -o $(FUZZ_SMOKE_DIR)/fuzz_bcq_manifest tests/fuzz/fuzz_bcq_manifest.c
+	$(CC) $(ASAN_CFLAGS) -DFUZZ_STANDALONE -o $(FUZZ_SMOKE_DIR)/fuzz_tool_call_xml tests/fuzz/fuzz_tool_call_xml.c
 	./$(FUZZ_SMOKE_DIR)/fuzz_json_mode
 	./$(FUZZ_SMOKE_DIR)/fuzz_http_header
 	./$(FUZZ_SMOKE_DIR)/fuzz_http_chunked
 	./$(FUZZ_SMOKE_DIR)/fuzz_gguf_ident
+	./$(FUZZ_SMOKE_DIR)/fuzz_bcq_manifest
+	./$(FUZZ_SMOKE_DIR)/fuzz_tool_call_xml
 	@rm -rf $(FUZZ_SMOKE_DIR)
 	@echo "fuzz-smoke: ok"
 
