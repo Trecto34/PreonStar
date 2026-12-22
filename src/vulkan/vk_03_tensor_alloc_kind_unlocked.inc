@@ -1,3 +1,5 @@
+static VkMemoryPropertyFlags p36_vk_last_alloc_mem_flags = 0;
+
 static p36_gpu_tensor *p36_vk_tensor_alloc_kind_unlocked(uint64_t bytes, bool device_pref,
                                                          bool clear) {
     p36_gpu_tensor *tensor = calloc(1, sizeof(*tensor));
@@ -68,6 +70,7 @@ static p36_gpu_tensor *p36_vk_tensor_alloc_kind_unlocked(uint64_t bytes, bool de
         return NULL;
     }
     if (clear) memset(tensor->data, 0, (size_t)tensor->alloc_bytes);
+    p36_vk_last_alloc_mem_flags = p36_vk.mem_props.memoryTypes[mt].propertyFlags;
 
     p36_gpu_live_bytes += bytes;
     if (p36_gpu_live_bytes > p36_gpu_peak_bytes) p36_gpu_peak_bytes = p36_gpu_live_bytes;

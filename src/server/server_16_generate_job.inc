@@ -1415,11 +1415,13 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     log_request_done(ctx_span, final_finish, err, &parsed_calls,
                      prompt_tokens - prompt_reused, j->req.prefill_s,
                      completion, thinking_tokens, j->req.decode_s, now_sec() - t0);
-    /* Deliver TCP FIN immediately so the client receives [DONE] and can start
-     * running tool calls while checkpoint canonicalization finishes on the slot.
-     * Clear the client-disconnect cancel hook first so the client closing its
-     * socket does not abort canonicalization. */
-    shutdown(j->fd, SHUT_WR);
+    /* Deliver TCP FIN immediately for non-keep-alive (e.g. SSE streaming) so
+     * the client receives [DONE] and can start running tool calls while
+     * checkpoint canonicalization finishes on the slot.  Never half-close a
+     * persistent HTTP/1.1 keep-alive connection.  Clear the client-disconnect
+     * cancel hook first so the client closing its socket does not abort
+     * canonicalization. */
+    if (!http_fd_keepalive(j->fd)) shutdown(j->fd, SHUT_WR);
     p36_session_set_cancel(slot->session, NULL, NULL);
     if (j->req.kind == REQ_CHAT && parsed_calls.len) {
         canonicalize_tool_checkpoint(s, slot, j, ctx_span, trace_id,

@@ -2700,7 +2700,10 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
                 return false;
             }
         }
-        if (lp_on) lp.vk_bytes += total_gpu_bytes;
+        if (lp_on) {
+            lp.vk_bytes += total_gpu_bytes;
+            p36_gpu_bcq_upload_prof_dump("bcq_vk_upload");
+        }
         free(epath);
         free(sign_tab);
 
@@ -2805,7 +2808,10 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
                     mtp_path_buf, (double)mtp_gpu_bytes / 1048576.0, e->mtp_draft_tokens, e->mtp_margin);
             free(mtp_path_buf);
             mtp_path_buf = NULL;
-            if (lp_on) lp.mtp_ns += p36_load_prof_now_ns() - lp_sub;
+            if (lp_on) {
+                lp.mtp_ns += p36_load_prof_now_ns() - lp_sub;
+                p36_gpu_bcq_upload_prof_dump("bcq_mtp_load");
+            }
         }
     } else {
         if (lp_on) lp_sub = p36_load_prof_now_ns();

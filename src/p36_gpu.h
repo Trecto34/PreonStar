@@ -1807,6 +1807,7 @@ int p36_gpu_bcq_arena_stats(uint64_t *alloc_bytes, uint64_t *used_bytes, uint32_
 int p36_gpu_bcq_dense_hash(int32_t id, uint64_t *hash, uint64_t *bytes);
 int p36_gpu_bcq_moe_hash(uint32_t layer, uint64_t *hash, uint64_t *bytes);
 int p36_gpu_bcq_arena_plan(const uint64_t *sizes, uint32_t count);
+void p36_gpu_bcq_upload_prof_dump(const char *phase);
 /* BCQ global codebooks, u32 each: [0..15] nf4 (lo16), [32..47] pv2, [64..95] pv25, [128..191] pv3 (f16vec2). */
 #define P36_BCQ_CB_WORDS 192u
 int p36_gpu_bcq_set_codebooks(const uint32_t cb_gu[P36_BCQ_CB_WORDS], const uint32_t cb_dn[P36_BCQ_CB_WORDS]);

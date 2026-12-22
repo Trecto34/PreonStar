@@ -398,16 +398,93 @@ static void p36_vk_bcq_cleanup_unlocked(void) {
     p36_vk_bcq.kernels_inited = false;
 }
 
+static struct {
+    uint64_t alloc_bind_ns;
+    uint64_t alloc_blocks;
+    uint64_t alloc_bytes;
+    uint64_t cpu_copy_ns;
+    uint64_t copy_bytes;
+    uint64_t single_copies;
+    uint64_t single_bytes;
+    uint64_t parallel_copies;
+    uint64_t parallel_bytes;
+    uint64_t flush_ns;
+    uint64_t gpu_copy_wait_ns;
+    uint64_t submit_count;
+    VkMemoryPropertyFlags dst_mem_flags;
+    VkMemoryPropertyFlags staging_mem_flags;
+} p36_vk_bcq_uprof;
+
+static void p36_vk_fmt_mem_flags(VkMemoryPropertyFlags f, char *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    buf[0] = '\0';
+    if (f == 0) { snprintf(buf, cap, "none"); return; }
+    size_t n = 0;
+#define ADD_FLAG(bit, name) do { \
+    if ((f & (bit)) && n + 1 < cap) { \
+        n += (size_t)snprintf(buf + n, cap - n, "%s%s", n ? "|" : "", name); \
+    } \
+} while (0)
+    ADD_FLAG(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "DEVICE_LOCAL");
+    ADD_FLAG(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, "HOST_VISIBLE");
+    ADD_FLAG(VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, "HOST_COHERENT");
+    ADD_FLAG(VK_MEMORY_PROPERTY_HOST_CACHED_BIT, "HOST_CACHED");
+    ADD_FLAG(VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT, "LAZY");
+#undef ADD_FLAG
+}
+
+void p36_gpu_bcq_upload_prof_dump(const char *phase) {
+    if (!p36_load_prof_enabled()) return;
+    char dst_f[160], stg_f[160];
+    p36_vk_fmt_mem_flags(p36_vk_bcq_uprof.dst_mem_flags, dst_f, sizeof(dst_f));
+    p36_vk_fmt_mem_flags(p36_vk_bcq_uprof.staging_mem_flags, stg_f, sizeof(stg_f));
+    double alloc_ms = p36_load_prof_ns_to_ms(p36_vk_bcq_uprof.alloc_bind_ns);
+    double copy_ms  = p36_load_prof_ns_to_ms(p36_vk_bcq_uprof.cpu_copy_ns);
+    double flush_ms = p36_load_prof_ns_to_ms(p36_vk_bcq_uprof.flush_ns);
+    double wait_ms  = p36_load_prof_ns_to_ms(p36_vk_bcq_uprof.gpu_copy_wait_ns);
+    double mib      = (double)p36_vk_bcq_uprof.copy_bytes / 1048576.0;
+    double copy_mibs = copy_ms > 0.0 ? mib / (copy_ms * 1.0e-3) : 0.0;
+    double s_mib    = (double)p36_vk_bcq_uprof.single_bytes / 1048576.0;
+    double p_mib    = (double)p36_vk_bcq_uprof.parallel_bytes / 1048576.0;
+    double bps      = p36_vk_bcq_uprof.submit_count
+                        ? (double)p36_vk_bcq_uprof.copy_bytes / (double)p36_vk_bcq_uprof.submit_count / 1048576.0
+                        : 0.0;
+    fprintf(stderr,
+            "p36: load_prof %s_detail: alloc_bind_ms=%.2f (%llu blks, %.2f MiB) "
+            "cpu_copy_ms=%.2f (%.2f MiB, %.1f MiB/s; single=%llu/%.2fMiB par=%llu/%.2fMiB) "
+            "flush_ms=%.2f gpu_copy_wait_ms=%.2f submit_count=%llu bytes_per_submit=%.2fMiB "
+            "staging_flags=%s dst_flags=%s\n",
+            phase ? phase : "bcq",
+            alloc_ms, (unsigned long long)p36_vk_bcq_uprof.alloc_blocks,
+            (double)p36_vk_bcq_uprof.alloc_bytes / 1048576.0,
+            copy_ms, mib, copy_mibs,
+            (unsigned long long)p36_vk_bcq_uprof.single_copies, s_mib,
+            (unsigned long long)p36_vk_bcq_uprof.parallel_copies, p_mib,
+            flush_ms, wait_ms,
+            (unsigned long long)p36_vk_bcq_uprof.submit_count, bps,
+            stg_f, dst_f);
+    memset(&p36_vk_bcq_uprof, 0, sizeof(p36_vk_bcq_uprof));
+}
+
 static p36_gpu_tensor *p36_vk_bcq_arena_alloc_unlocked(uint64_t bytes) {
     const uint64_t need = p36_round_up_u64(bytes ? bytes : 4u, 256u);
     p36_vk_bcq_arena_block *blk = NULL;
+    const bool lp = p36_load_prof_enabled();
+    uint64_t t_alloc = 0;
     while (p36_vk_bcq.arena_cur &&
            p36_vk_bcq.arena_cur->base->alloc_bytes - p36_vk_bcq.arena_cur->used < need) {
         p36_vk_bcq.arena_cur = NULL;
     }
     if (!p36_vk_bcq.arena_cur && p36_vk_bcq.plan_next < p36_vk_bcq.plan_count) {
         uint64_t bsz = p36_vk_bcq.plan_sizes[p36_vk_bcq.plan_next++];
+        if (lp) t_alloc = p36_load_prof_now_ns();
         p36_gpu_tensor *base = p36_vk_tensor_alloc_kind_unlocked(bsz, true, false);
+        if (lp && base) {
+            p36_vk_bcq_uprof.alloc_bind_ns += p36_load_prof_now_ns() - t_alloc;
+            p36_vk_bcq_uprof.alloc_blocks++;
+            p36_vk_bcq_uprof.alloc_bytes += base->alloc_bytes;
+            p36_vk_bcq_uprof.dst_mem_flags |= p36_vk_last_alloc_mem_flags;
+        }
         p36_vk_bcq_arena_block *nb = base ? calloc(1, sizeof(*nb)) : NULL;
         if (nb) {
             base->weight_only = true;
@@ -437,10 +514,17 @@ static p36_gpu_tensor *p36_vk_bcq_arena_alloc_unlocked(uint64_t bytes) {
     }
     if (!blk) {
         uint64_t bsz = need > (256ull << 20) ? need : (256ull << 20);
+        if (lp) t_alloc = p36_load_prof_now_ns();
         p36_gpu_tensor *base = p36_vk_tensor_alloc_kind_unlocked(bsz, true, false);
         if (!base && bsz > need) base = p36_vk_tensor_alloc_kind_unlocked(need, true, false);
         if (!base) base = p36_vk_tensor_alloc_kind_unlocked(need, false, false);
         if (!base) return NULL;
+        if (lp) {
+            p36_vk_bcq_uprof.alloc_bind_ns += p36_load_prof_now_ns() - t_alloc;
+            p36_vk_bcq_uprof.alloc_blocks++;
+            p36_vk_bcq_uprof.alloc_bytes += base->alloc_bytes;
+            p36_vk_bcq_uprof.dst_mem_flags |= p36_vk_last_alloc_mem_flags;
+        }
         blk = calloc(1, sizeof(*blk));
         if (!blk) {
             p36_vk_tensor_free_unlocked(base);
@@ -461,11 +545,25 @@ static void p36_vk_bcq_copy_into_tensor_unlocked(p36_gpu_tensor *t, uint64_t dst
     uint64_t root_off = 0;
     p36_gpu_tensor *root = p36_gpu_tensor_root(t, &root_off);
     unsigned char *dst = root->data + root_off + dst_off;
+    const bool lp = p36_load_prof_enabled();
+    uint64_t t0 = lp ? p36_load_prof_now_ns() : 0;
     if (bytes >= (4u << 20)) {
         p36_vk_weight_copy_ctx c = { dst, (const unsigned char *)src, bytes };
         p36_gpu_parallel_for_rows((bytes + ((1u << 20) - 1u)) >> 20, 4, p36_vk_weight_copy_rows, &c);
+        if (lp) {
+            p36_vk_bcq_uprof.parallel_copies++;
+            p36_vk_bcq_uprof.parallel_bytes += bytes;
+        }
     } else if (bytes) {
         memcpy(dst, src, (size_t)bytes);
+        if (lp) {
+            p36_vk_bcq_uprof.single_copies++;
+            p36_vk_bcq_uprof.single_bytes += bytes;
+        }
+    }
+    if (lp && bytes) {
+        p36_vk_bcq_uprof.cpu_copy_ns += p36_load_prof_now_ns() - t0;
+        p36_vk_bcq_uprof.copy_bytes += bytes;
     }
 }
 
