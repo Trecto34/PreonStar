@@ -331,6 +331,7 @@ static void test_readout_print(void) {
     CHECK(buf && strstr(buf, "mtp-draft"), "readout has mtp-draft");
     CHECK(buf && strstr(buf, "131072 tokens"), "readout shows resolved ctx");
     CHECK(buf && strstr(buf, "MemAvailable="), "readout shows MemAvailable");
+    CHECK(buf && strstr(buf, "headroom=512 MiB)"), "readout ctx line is not truncated");
     CHECK(buf && strstr(buf, "(auto:"), "readout tags auto choices");
     free(buf);
 
