@@ -17,6 +17,14 @@ VISION_REMOTE="mmproj-F16.gguf"
 VISION_FILE="Qwen3.6-35B-A3B-mmproj-F16.gguf"
 DENSE_VISION_FILE="Qwen3.8-27B-mmproj-F16.gguf"
 
+QWEN4_BCQ_REPO="Trecto/Qwen4-35B-A3B-BCQ"
+QWEN4_BCQ_UNBOUND_REPO="Trecto/Qwen4-35B-A3B-Unbound-BCQ"
+QWEN4_BCQ_SWIFT_REPO="Trecto/Swift-Qwen4-35B-A3B-BCQ"
+QWEN4_BCQ_THINKINGCAP_REPO="Trecto/ThinkingCap-Qwen4-35B-A3B-BCQ"
+QWEN4_BCQ_FABLE_REPO="Trecto/Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ"
+INKLING2_BCQ_REPO="Trecto/Inkling-2-Mini-BCQ"
+INKLING2_MINIPLUS_R2_REPO="Trecto/Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF"
+
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 OUT_DIR=${P36_GGUF_DIR:-"$ROOT/gguf"}
 case "$OUT_DIR" in
@@ -27,20 +35,38 @@ TOKEN=${HF_TOKEN:-}
 
 usage() {
     cat <<EOF
-QuarkStar GGUF downloader
+PreonStar / QuarkStar model downloader
 
 Usage:
-  ./scripts/download_model.sh q2-imatrix [--token TOKEN]
-  ./scripts/download_model.sh q2-q4-imatrix [--token TOKEN]
-  ./scripts/download_model.sh kat-coder [--token TOKEN]
-  ./scripts/download_model.sh 27b [--token TOKEN]
-  ./scripts/download_model.sh swift [--token TOKEN]
-  ./scripts/download_model.sh swift-iq3 [--token TOKEN]
-  ./scripts/download_model.sh qwen36-vision [--token TOKEN]
-  ./scripts/download_model.sh qwen38-vision [--token TOKEN]
-  ./scripts/download_model.sh mtp [--token TOKEN]
+  ./scripts/download_model.sh <target> [--token TOKEN] [--dry-run]
 
-Targets:
+Flagship BCQ & Inkling-2 Targets (directory download via hf / huggingface-cli):
+  qwen4-bcq
+       Qwen4-35B-A3B-BCQ (v3.0) from $QWEN4_BCQ_REPO,
+       about 11.80 GiB GPU weights + 10.13 GiB mmap'd ple_ngram.bin + optional MTP/vision.
+
+  qwen4-bcq-unbound
+       Qwen4-35B-A3B-Unbound-BCQ (v3.0) from $QWEN4_BCQ_UNBOUND_REPO.
+
+  qwen4-bcq-swift
+       Swift-Qwen4-35B-A3B-BCQ (v3.0) from $QWEN4_BCQ_SWIFT_REPO.
+
+  qwen4-bcq-thinkingcap
+       ThinkingCap-Qwen4-35B-A3B-BCQ (v3.0) from $QWEN4_BCQ_THINKINGCAP_REPO.
+
+  qwen4-bcq-fable
+       Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ (v3.0) from
+       $QWEN4_BCQ_FABLE_REPO.
+
+  inkling2-bcq
+       Inkling-2-Mini-BCQ (with Adaptive-Harmonic Orbit-2 sidecar) from
+       $INKLING2_BCQ_REPO, about 11.63 GiB GPU-resident.
+
+  inkling2-miniplus-r2
+       Inkling-2-Mini MiniPlus-R2 GGUF from $INKLING2_MINIPLUS_R2_REPO,
+       about 12.39 GiB weights (~128K safe ctx with default Q4_1 KV).
+
+Legacy GGUF Targets (single-file curl download):
   q2-imatrix
        q2-imatrix quant from $REPO, about 10 GB on disk.
        Routed MoE experts use IQ2_XXS for gate/up and Q2_K for down.
@@ -83,21 +109,28 @@ Options:
   --token TOKEN  Hugging Face token. Otherwise HF_TOKEN or the local HF
                  token cache is used if present. The main repository is
                  public, so a token is usually not required.
+  --dry-run      Print the download action and destination without running
+                 network transfers or creating files.
   -h, --help     Show this help.
 
 Environment:
-  P36_GGUF_DIR   Directory used for downloaded GGUF files.
+  P36_GGUF_DIR   Directory used for downloaded models.
                  Default: ./gguf
 
-After a main-model download the script updates the legacy link:
+After a legacy GGUF main-model download the script updates the legacy link:
   ./p36moe.gguf -> <download directory>/<selected model>
 
-Files with a published size and SHA-256 are checked before use, including
-existing downloads. A mismatch stops the script and keeps the file for
-inspection; move it aside before retrying. Targets without a published hash
-print a warning and are not verified. Requires sha256sum or shasum.
+Single-file downloads with a published size and SHA-256 are checked before use,
+including existing downloads. A mismatch stops the script and keeps the file
+for inspection; move it aside before retrying. Targets without a published
+hash print a warning and are not verified. Requires sha256sum or shasum.
+Flagship directory downloads use 'hf' (or 'huggingface-cli') from huggingface_hub.
 
-With the default output directory, q2-imatrix matches the compiled model path:
+Examples:
+  ./scripts/download_model.sh qwen4-bcq
+  ./p36 -m $OUT_DIR/Qwen4-35B-A3B-BCQ --mtp-draft 5 --mtp-margin 1.0
+
+  ./scripts/download_model.sh q2-imatrix
   ./p36 -p "Hello"
   ./p36-server --ctx 32768
 
@@ -118,10 +151,61 @@ fi
 MODEL=$1
 shift
 LINK_MODEL=1
+HF_DIR_MODE=0
+DRY_RUN=0
 MODEL_REPO=$REPO
 MODEL_REMOTE=
+MODEL_REV=
+MODEL_DIR=
 
 case "$MODEL" in
+    qwen4-bcq)
+        HF_DIR_MODE=1
+        LINK_MODEL=0
+        MODEL_REPO=$QWEN4_BCQ_REPO
+        MODEL_REV="v3.0"
+        MODEL_DIR="Qwen4-35B-A3B-BCQ"
+        ;;
+    qwen4-bcq-unbound)
+        HF_DIR_MODE=1
+        LINK_MODEL=0
+        MODEL_REPO=$QWEN4_BCQ_UNBOUND_REPO
+        MODEL_REV="v3.0"
+        MODEL_DIR="Qwen4-35B-A3B-Unbound-BCQ"
+        ;;
+    qwen4-bcq-swift)
+        HF_DIR_MODE=1
+        LINK_MODEL=0
+        MODEL_REPO=$QWEN4_BCQ_SWIFT_REPO
+        MODEL_REV="v3.0"
+        MODEL_DIR="Swift-Qwen4-35B-A3B-BCQ"
+        ;;
+    qwen4-bcq-thinkingcap)
+        HF_DIR_MODE=1
+        LINK_MODEL=0
+        MODEL_REPO=$QWEN4_BCQ_THINKINGCAP_REPO
+        MODEL_REV="v3.0"
+        MODEL_DIR="ThinkingCap-Qwen4-35B-A3B-BCQ"
+        ;;
+    qwen4-bcq-fable)
+        HF_DIR_MODE=1
+        LINK_MODEL=0
+        MODEL_REPO=$QWEN4_BCQ_FABLE_REPO
+        MODEL_REV="v3.0"
+        MODEL_DIR="Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ"
+        ;;
+    inkling2-bcq)
+        HF_DIR_MODE=1
+        LINK_MODEL=0
+        MODEL_REPO=$INKLING2_BCQ_REPO
+        MODEL_DIR="Inkling-2-Mini-BCQ"
+        ;;
+    inkling2-miniplus-r2)
+        HF_DIR_MODE=1
+        LINK_MODEL=0
+        MODEL_REPO=$INKLING2_MINIPLUS_R2_REPO
+        MODEL_DIR="Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF"
+        ;;
     q2-imatrix) MODEL_FILE=$Q2_FILE ;;
     q2-q4-imatrix) MODEL_FILE=$Q2_Q4_FILE ;;
     kat-coder) MODEL_REPO=$KAT_REPO; MODEL_FILE=$KAT_FILE ;;
@@ -174,6 +258,9 @@ while [ $# -gt 0 ]; do
                 exit 1
             fi
             ;;
+        --dry-run)
+            DRY_RUN=1
+            ;;
         *)
             echo "Unknown option: $1" >&2
             exit 1
@@ -182,12 +269,96 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-if [ -z "$MODEL_REMOTE" ]; then
+if [ -z "$MODEL_REMOTE" ] && [ "$HF_DIR_MODE" -eq 0 ]; then
     MODEL_REMOTE=$MODEL_FILE
 fi
 
 if [ -z "$TOKEN" ] && [ -s "$HOME/.cache/huggingface/token" ]; then
     TOKEN=$(cat "$HOME/.cache/huggingface/token")
+fi
+
+if [ "$HF_DIR_MODE" -eq 1 ]; then
+    dest="$OUT_DIR/$MODEL_DIR"
+    HF_CLI=
+    if command -v hf >/dev/null 2>&1; then
+        HF_CLI="hf"
+    elif command -v huggingface-cli >/dev/null 2>&1; then
+        HF_CLI="huggingface-cli"
+    fi
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        preview_cli=${HF_CLI:-hf}
+        printf '[dry-run] Would run: %s download %s' "$preview_cli" "$MODEL_REPO"
+        if [ -n "$MODEL_REV" ]; then
+            printf ' --revision %s' "$MODEL_REV"
+        fi
+        printf ' --local-dir %s' "$dest"
+        if [ -n "$TOKEN" ]; then
+            printf ' --token ***'
+        fi
+        printf '\n'
+        echo "[dry-run] Destination: $dest"
+        if [ -z "$HF_CLI" ]; then
+            echo "[dry-run] Note: neither 'hf' nor 'huggingface-cli' is currently installed (pip install -U huggingface_hub)."
+        fi
+        exit 0
+    fi
+
+    if [ -z "$HF_CLI" ]; then
+        echo "Directory download for '$MODEL' ($MODEL_REPO) requires 'hf' or 'huggingface-cli'." >&2
+        echo "Install the Hugging Face CLI with:" >&2
+        echo "  pip install -U huggingface_hub" >&2
+        echo "Or download manually:" >&2
+        if [ -n "$MODEL_REV" ]; then
+            echo "  hf download $MODEL_REPO --revision $MODEL_REV --local-dir \"$dest\"" >&2
+        else
+            echo "  hf download $MODEL_REPO --local-dir \"$dest\"" >&2
+        fi
+        exit 1
+    fi
+
+    mkdir -p "$dest"
+    echo "Downloading $MODEL_REPO${MODEL_REV:+ (revision $MODEL_REV)} into $dest"
+    set -- download "$MODEL_REPO" --local-dir "$dest"
+    if [ -n "$MODEL_REV" ]; then
+        set -- "$@" --revision "$MODEL_REV"
+    fi
+    if [ -n "$TOKEN" ]; then
+        set -- "$@" --token "$TOKEN"
+    fi
+    "$HF_CLI" "$@"
+
+    case "$MODEL" in
+        qwen4-bcq*)
+            echo
+            echo "Note: Qwen4 BCQ packs use the 10.13 GiB q4 PLE n-gram table (ple_ngram.bin,"
+            echo "mmap'd from disk) alongside the model directory, plus optional MTP and vision"
+            echo "files (e.g. mmproj-Qwen4-35B-A3B-Q8_0.gguf) when present."
+            echo "Run with:"
+            echo "  ./p36 -m $dest --mtp-draft 5 --mtp-margin 1.0"
+            ;;
+        inkling2-bcq)
+            echo
+            echo "Run with:"
+            echo "  ./p36 -m $dest"
+            ;;
+        inkling2-miniplus-r2)
+            echo
+            echo "Run with the downloaded GGUF inside $dest, for example:"
+            echo "  ./p36 -m $dest/<file>.gguf"
+            ;;
+    esac
+    echo
+    echo "Done."
+    exit 0
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[dry-run] Would download: https://huggingface.co/$MODEL_REPO/resolve/main/$MODEL_REMOTE -> $OUT_DIR/$MODEL_FILE"
+    if [ "$LINK_MODEL" -eq 1 ]; then
+        echo "[dry-run] Would link: ./p36moe.gguf -> $OUT_DIR/$MODEL_FILE"
+    fi
+    exit 0
 fi
 
 if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then

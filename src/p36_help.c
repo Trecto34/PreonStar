@@ -235,6 +235,7 @@ static void print_cli_specific(FILE *fp, const help_colors *c, bool full) {
     opt(fp, c, "p36", "Start the interactive prompt.");
     opt(fp, c, "p36 -p TEXT", "Run one prompt and exit.");
     opt(fp, c, "p36 --prompt-file FILE", "Run a long prompt from a file and exit.");
+    opt(fp, c, "p36 doctor", "Run read-only environment, Vulkan, shader, and model checks.");
     opt(fp, c, "--prefix-file FILE", "Preload complete user/assistant conversation pairs.");
     fputc('\n', fp);
     if (full) {
@@ -244,6 +245,7 @@ static void print_cli_specific(FILE *fp, const help_colors *c, bool full) {
 
 static void print_cli_diagnostics(FILE *fp, const help_colors *c) {
     title(fp, c, "Diagnostics And Data Collection");
+    opt(fp, c, "--doctor", "Run read-only environment, Vulkan, shader, and model checks.");
     opt(fp, c, "--inspect", "Load the model and print a summary only.");
     opt(fp, c, "--dump-tokens", "Tokenize the prompt exactly as written, then exit.");
     opt(fp, c, "--dump-logits FILE", "Write full next-token logits as JSON.");
