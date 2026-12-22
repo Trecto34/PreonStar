@@ -1,6 +1,31 @@
 #include "p36_memguard.h"
 
 static int g_mem_guard_cli_mib = -1;
+static volatile sig_atomic_t g_exit_on_device_loss = 0;
+static volatile sig_atomic_t g_device_lost_exit = 0;
+
+#ifndef P36_NO_GPU
+int p36_gpu_device_lost(void);
+static bool server_gpu_device_lost(void) { return p36_gpu_device_lost() != 0; }
+#else
+static bool server_gpu_device_lost(void) { return false; }
+#endif
+
+static void server_check_device_loss_exit(void) {
+    if (!g_exit_on_device_loss || !server_gpu_device_lost()) return;
+    if (__atomic_exchange_n(&g_device_lost_exit, 1, __ATOMIC_ACQ_REL) == 0) {
+        server_log(P36_LOG_DEFAULT,
+                   "p36-server: fatal: Vulkan device lost (--exit-on-device-loss); "
+                   "exiting with status 75 for supervisor restart");
+        g_stop_requested = 1;
+        int fd = (int)g_stop_pipe_wr;
+        if (fd >= 0) {
+            char b = 1;
+            ssize_t r = write(fd, &b, 1);
+            (void)r;
+        }
+    }
+}
 
 static ssize_t recv_with_deadline(int fd, void *dst, size_t cap, long long deadline) {
     for (;;) {
@@ -791,7 +816,12 @@ static void *client_main(void *arg) {
      * catalog swap lock so a probe never waits behind a model swap. */
     if (!strcmp(hr.method, "GET") &&
         (!strcmp(hr.path, "/health") || !strcmp(hr.path, "/v1/health"))) {
-        http_response(fd, 200, "application/json", "{\"status\":\"ok\"}\n");
+        if (server_gpu_device_lost()) {
+            http_response(fd, 503, "application/json",
+                          "{\"status\":\"error\",\"error\":\"vulkan device lost\"}\n");
+        } else {
+            http_response(fd, 200, "application/json", "{\"status\":\"ok\"}\n");
+        }
         http_request_free(&hr);
         goto done;
     }
@@ -965,6 +995,7 @@ static void *client_main(void *arg) {
     request_free(&j.req);
 done:
     if (model_locked) pthread_rwlock_unlock(&s->swap_lock);
+    server_check_device_loss_exit();
     cors_clear_fd_origin(fd);
     close(fd);
     client_done(s);
@@ -1059,6 +1090,7 @@ typedef struct {
     bool plan_only;
     bool ctx_auto;
     int mem_guard_mib;
+    bool exit_on_device_loss;
     const char *qpool_mtp_load;   /* --qpool-mtp-load TABLE|default|fixed (NULL = fixed) */
 } server_config;
 
@@ -1391,6 +1423,9 @@ static void usage(FILE *fp) {
         "  --mem-guard-mib N\n"
         "      Refuse inference POST requests with HTTP 503 when MemAvailable < N MiB (0 disables).\n"
         "      Overrides P36_MEM_GUARD_MIB. Default: 256\n"
+        "  --exit-on-device-loss\n"
+        "      Exit with status 75 (EX_TEMPFAIL) once Vulkan reports VK_ERROR_DEVICE_LOST\n"
+        "      so supervisors such as systemd (Restart=on-failure) can restart the server.\n"
         "  -h, --help\n"
         "      Show this help.\n");
 }

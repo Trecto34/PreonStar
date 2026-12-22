@@ -17,7 +17,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential glslang-tools libvulkan-dev
+            build-essential glslang-tools spirv-tools libvulkan-dev
 
       # The distro glslang (15.1.0 on ubuntu-24.04) rejects `#extension GL_EXT_integer_dot_product`
       # at --target-env vulkan1.1, so 20 of the shaders (dense_iq3_*, dense_iq4_xs_*, dense_extra_*) do not
@@ -35,6 +35,12 @@ jobs:
 
       - name: Build every binary
         run: make -j"$(nproc)"
+
+      - name: Validate compiled SPIR-V shaders
+        run: |
+          for f in vulkan/*.spv; do
+            spirv-val --target-env vulkan1.3 "$f" || exit 1
+          done
 
       - name: Model-free, GPU-free test gate
         run: make check

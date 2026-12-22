@@ -1,0 +1,55 @@
+[Unit]
+Description=PreonStar (p36-server) Vulkan LLM inference server
+Documentation=https://github.com/Trecto34/PreonStar
+After=network-online.target cyan-skillfish-governor-smu.service
+Wants=network-online.target cyan-skillfish-governor-smu.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=preonstar
+Group=preonstar
+SupplementaryGroups=render video
+WorkingDirectory=/var/lib/preonstar
+StateDirectory=preonstar
+
+# Defaults; override in /etc/preonstar.env (do not put secrets in the unit file).
+Environment=P36_MODEL=/var/lib/preonstar/models/model.gguf
+Environment=P36_HOST=127.0.0.1
+Environment=P36_PORT=8000
+Environment=P36_CTX=32768
+Environment=P36_KV_DIR=/var/lib/preonstar/kv
+Environment=P36_KV_SPACE_MB=8192
+Environment=P36_EXTRA_ARGS=
+EnvironmentFile=-/etc/preonstar.env
+
+ExecStart=/usr/local/bin/p36-server \
+  --vulkan \
+  -m ${P36_MODEL} \
+  --host ${P36_HOST} \
+  --port ${P36_PORT} \
+  --ctx ${P36_CTX} \
+  --kv-disk-dir ${P36_KV_DIR} \
+  --kv-disk-space-mb ${P36_KV_SPACE_MB} \
+  --mem-guard-mib 256 \
+  --exit-on-device-loss \
+  $P36_EXTRA_ARGS
+
+# Restart on crash or Vulkan device loss (p36-server exits with 75 on device loss).
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Hardening (keeps /dev/dri accessible for Vulkan via SupplementaryGroups).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target

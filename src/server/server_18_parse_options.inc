@@ -570,6 +570,8 @@ static server_config parse_options(int argc, char **argv) {
             c.plan_only = true;
         } else if (!strcmp(arg, "--mem-guard-mib")) {
             c.mem_guard_mib = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--exit-on-device-loss")) {
+            c.exit_on_device_loss = true;
         } else if (!strcmp(arg, "--cuda")) {
             server_log(P36_LOG_DEFAULT, "p36-server: %s is not supported; use --vulkan or --cpu", arg);
             exit(2);
