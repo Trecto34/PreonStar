@@ -4,6 +4,7 @@ Standalone libFuzzer / ASan+UBSan harnesses for PreonStar's untrusted-input C99 
 
 - `fuzz_json_mode.c` — `p36_json_init` / `p36_json_feed` / `p36_json_try` / `p36_json_complete` (`src/p36_json_mode.h`)
 - `fuzz_http_header.c` — HTTP request-line & header framing (`header_end`, `header_expects_continue`, `header_is_chunked`, `header_api_key`, `content_length`, request-line parse) matching `src/server/server_16_generate_job.inc` and `src/server/server_17_read_http_request.inc`
+- `fuzz_http_chunked.c` — `Transfer-Encoding: chunked` framing, smuggling rejections (`TE+CL`, stacked codings, overflow, oversized extensions, trailing bytes), and trailer bounds matching `src/server/server_17_read_http_request.inc`
 - `fuzz_gguf_ident.c` — GGUF metadata header reader/skipper (`gguf_read_ident` / `gguf_skip_value_depth`) via `fmemopen`
 
 ## Standalone Smoke Mode (no libFuzzer required)
@@ -28,6 +29,7 @@ Build and fuzz with libFuzzer + ASan + UBSan:
 ```sh
 clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -Wextra -std=c99 tests/fuzz/fuzz_json_mode.c -o /tmp/fuzz_json_mode
 clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -Wextra -std=c99 tests/fuzz/fuzz_http_header.c -o /tmp/fuzz_http_header
+clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -Wextra -std=c99 tests/fuzz/fuzz_http_chunked.c -o /tmp/fuzz_http_chunked
 clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -Wextra -std=c99 tests/fuzz/fuzz_gguf_ident.c -o /tmp/fuzz_gguf_ident
 
 mkdir -p /tmp/corpus_json
