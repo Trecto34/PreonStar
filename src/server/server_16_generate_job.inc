@@ -356,6 +356,7 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     if (max_tokens > room) max_tokens = room;
     trace_event(s, trace_id, "prefill done; decode_max=%d ctx_room=%d", max_tokens, room);
     const double decode_t0 = now_sec();
+    double first_tok_t = 0.0;
     double rewind_s = 0.0;
     double last_decode_log_t = decode_t0;
     double debug_last_tok_t = decode_t0;
@@ -934,6 +935,10 @@ static void generate_job(server *s, server_slot *slot, job *j) {
                 for (size_t k = 0; k < piece_len; k++) reply_code_byte(&reply_code, piece[k]);
             }
             completion++;
+            if (completion == 1) {
+                first_tok_t = now_sec();
+                telemetry_observe_ttft(s, first_tok_t - t0);
+            }
             kept++;
             p36_tokens_push(&generated_tokens, token);
 
@@ -1254,7 +1259,13 @@ static void generate_job(server *s, server_slot *slot, job *j) {
     free(leak);
     j->req.reasoning_tokens = thinking_tokens;
     j->req.prefill_s = decode_t0 - t0;
-    j->req.decode_s = server_decode_elapsed_excluding_rewind(decode_t0, now_sec(), rewind_s);
+    const double decode_end = now_sec();
+    j->req.decode_s = server_decode_elapsed_excluding_rewind(decode_t0, decode_end, rewind_s);
+    if (completion > 1 && first_tok_t > 0.0) {
+        const double itl_elapsed =
+            server_decode_elapsed_excluding_rewind(first_tok_t, decode_end, rewind_s);
+        telemetry_observe_itl(s, itl_elapsed / (double)(completion - 1));
+    }
     j->req.timing_prompt_tokens = prompt_tokens;
     j->req.timing_completion_tokens = completion;
     telemetry_record_request(s, slot, &j->req, prompt_tokens, completion);

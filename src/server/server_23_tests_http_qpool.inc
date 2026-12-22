@@ -665,6 +665,259 @@ static char *telemetry_socket_response(int sv[2], bool ok) {
     return out;
 }
 
+static void test_sysfs_mock_probe(void *ctx, telemetry_sysfs_info *out) {
+    telemetry_sysfs_info *src = (telemetry_sysfs_info *)ctx;
+    *out = *src;
+}
+
+static void test_telemetry_p36_metrics_suite(void) {
+    /* 1. Sysfs parser unit checks + graceful degradation when missing */
+    double mhz = 0.0;
+    TEST_ASSERT(telemetry_parse_pp_dpm_sclk("0: 1000Mhz \n1: 54Mhz *\n2: 2000Mhz \n", &mhz));
+    TEST_ASSERT(mhz > 53.9 && mhz < 54.1);
+    TEST_ASSERT(telemetry_parse_pp_dpm_sclk("2: 2000Mhz *\n", &mhz));
+    TEST_ASSERT(mhz > 1999.9 && mhz < 2000.1);
+    TEST_ASSERT(!telemetry_parse_pp_dpm_sclk("0: 1000Mhz\n1: 2000Mhz\n", &mhz));
+    TEST_ASSERT(!telemetry_parse_pp_dpm_sclk("", &mhz));
+
+    int64_t val = 0;
+    TEST_ASSERT(telemetry_parse_sysfs_i64("51000\n", &val) && val == 51000);
+    TEST_ASSERT(telemetry_parse_sysfs_i64("500000000\n", &val) && val == 500000000);
+    TEST_ASSERT(!telemetry_parse_sysfs_i64("abc\n", &val));
+    TEST_ASSERT(!telemetry_parse_sysfs_i64("", &val));
+
+    int perf = -1;
+    TEST_ASSERT(telemetry_parse_cpu_governor("performance\n", &perf) && perf == 1);
+    TEST_ASSERT(telemetry_parse_cpu_governor("schedutil\n", &perf) && perf == 0);
+    TEST_ASSERT(!telemetry_parse_cpu_governor("   \n", &perf));
+
+    /* 2. 1s TTL sysfs cache: does not re-read within 1s, refreshes at >= 1s */
+    telemetry_sysfs_cache cache;
+    memset(&cache, 0, sizeof(cache));
+    pthread_mutex_init(&cache.mu, NULL);
+    telemetry_sysfs_info mock_src = {
+        .has_gpu_clock_mhz = true,
+        .gpu_clock_mhz = 500.0,
+        .has_gpu_temp_celsius = true,
+        .gpu_temp_celsius = 51.0,
+        .has_cpu_governor_perf = true,
+        .cpu_governor_performance = 0,
+    };
+    telemetry_sysfs_info got = {0};
+    telemetry_sysfs_get(&cache, 100.0, test_sysfs_mock_probe, &mock_src, &got);
+    TEST_ASSERT(cache.refresh_count == 1);
+    TEST_ASSERT(got.has_gpu_clock_mhz && got.gpu_clock_mhz == 500.0);
+
+    mock_src.gpu_clock_mhz = 2000.0;
+    mock_src.cpu_governor_performance = 1;
+    telemetry_sysfs_get(&cache, 100.5, test_sysfs_mock_probe, &mock_src, &got);
+    TEST_ASSERT(cache.refresh_count == 1);
+    TEST_ASSERT(got.gpu_clock_mhz == 500.0);
+    TEST_ASSERT(got.cpu_governor_performance == 0);
+
+    telemetry_sysfs_get(&cache, 100.999, test_sysfs_mock_probe, &mock_src, &got);
+    TEST_ASSERT(cache.refresh_count == 1);
+    TEST_ASSERT(got.gpu_clock_mhz == 500.0);
+
+    telemetry_sysfs_get(&cache, 101.0, test_sysfs_mock_probe, &mock_src, &got);
+    TEST_ASSERT(cache.refresh_count == 2);
+    TEST_ASSERT(got.gpu_clock_mhz == 2000.0);
+    TEST_ASSERT(got.cpu_governor_performance == 1);
+    pthread_mutex_destroy(&cache.mu);
+
+    /* 3. Silent omission when /proc/meminfo or sysfs unavailable, plus emission when present */
+    telemetry_snapshot empty_p36 = {
+        .include_p36 = true,
+    };
+    buf b = {0};
+    telemetry_append_metrics(&b, &empty_p36);
+    TEST_ASSERT(strstr(b.ptr, "llamacpp:prompt_tokens_total 0") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:host_mem_total_bytes") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:host_mem_available_bytes") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:host_swap_free_bytes") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:gpu_clock_mhz") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:gpu_temp_celsius") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:cpu_governor_performance") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:kv_disk_hits_total 0") != NULL);
+    buf_free(&b);
+
+    telemetry_snapshot full_p36 = {
+        .include_p36 = true,
+        .mem_info = {
+            .has_mem_total = true, .mem_total_bytes = 34359738368ULL,
+            .has_mem_available = true, .mem_available_bytes = 17179869184ULL,
+            .has_swap_free = true, .swap_free_bytes = 4294967296ULL,
+        },
+        .sysfs = got,
+    };
+    telemetry_append_metrics(&b, &full_p36);
+    TEST_ASSERT(strstr(b.ptr, "p36:host_mem_total_bytes 34359738368\n") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:host_mem_available_bytes 17179869184\n") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:host_swap_free_bytes 4294967296\n") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:gpu_clock_mhz 2000\n") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:gpu_temp_celsius 51\n") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:cpu_governor_performance 1\n") != NULL);
+    buf_free(&b);
+
+    /* 4. KV disk counters (hit/miss/store/eviction) via real kv_cache_open eviction */
+    uint64_t h0 = 0, m0 = 0, st0 = 0, ev0 = 0;
+    uint64_t h1 = 0, m1 = 0, st1 = 0, ev1 = 0;
+    kv_disk_stats_get(&h0, &m0, &st0, &ev0);
+    {
+        char dir[] = "/tmp/p36-kvmetrics-XXXXXX";
+        if (!mkdtemp(dir)) { TEST_ASSERT(false); return; }
+        const char *sha1 = "1111111111111111111111111111111111111111";
+        const char *sha2 = "2222222222222222222222222222222222222222";
+        char p1[256], p2[256];
+        snprintf(p1, sizeof(p1), "%s/%s.kv", dir, sha1);
+        snprintf(p2, sizeof(p2), "%s/%s.kv", dir, sha2);
+        const char *files[2] = {p1, p2};
+        uint8_t *big = xmalloc(600u * 1024u);
+        memset(big, 0, 600u * 1024u);
+        for (int i = 0; i < 2; i++) {
+            uint8_t hdr[KV_CACHE_FIXED_HEADER];
+            kv_fill_header(hdr, 4, KV_REASON_COLD, 0, (uint32_t)(100 + i),
+                           0, 4096, 1000 + (uint64_t)i, 1000 + (uint64_t)i,
+                           600u * 1024u);
+            uint8_t tb[4];
+            le_put32(tb, 0);
+            FILE *fp = fopen(files[i], "wb");
+            TEST_ASSERT(fp != NULL);
+            if (fp) {
+                fwrite(hdr, 1, sizeof(hdr), fp);
+                fwrite(tb, 1, sizeof(tb), fp);
+                fwrite(big, 1, 600u * 1024u, fp);
+                fclose(fp);
+            }
+        }
+        free(big);
+        kv_disk_cache kc;
+        TEST_ASSERT(kv_cache_open(&kc, dir, 1, false, kv_cache_default_options()));
+        kv_disk_stats_get(&h1, &m1, &st1, &ev1);
+        TEST_ASSERT(ev1 - ev0 == 1);
+        kv_cache_close(&kc);
+        unlink(p1);
+        unlink(p2);
+        rmdir(dir);
+    }
+    kv_disk_stats_note_hit();
+    kv_disk_stats_note_miss();
+    kv_disk_stats_note_store();
+    kv_disk_stats_get(&h1, &m1, &st1, &ev1);
+    TEST_ASSERT(h1 - h0 == 1);
+    TEST_ASSERT(m1 - m0 == 1);
+    TEST_ASSERT(st1 - st0 == 1);
+    TEST_ASSERT(ev1 - ev0 == 1);
+
+    /* 5. Live /metrics route with host mem, KV counters, TTFT & ITL histograms */
+    server s;
+    memset(&s, 0, sizeof(s));
+    pthread_mutex_init(&s.mu, NULL);
+    pthread_mutex_init(&s.inference_mu, NULL);
+    s.slot_count = 1;
+    s.slots = xmalloc(sizeof(*s.slots));
+    memset(s.slots, 0, sizeof(*s.slots));
+    s.telemetry = telemetry_create(1);
+    s.telemetry_enabled = true;
+    s.engine = (p36_engine *)0x1;
+
+    telemetry_observe_ttft(&s, 0.02);
+    telemetry_observe_ttft(&s, 0.25);
+    telemetry_observe_ttft(&s, 1.5);
+    telemetry_observe_ttft(&s, 120.0);
+
+    telemetry_observe_itl(&s, 0.003);
+    telemetry_observe_itl(&s, 0.015);
+    telemetry_observe_itl(&s, 2.0);
+
+    int sv[2];
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    char *out = telemetry_socket_response(sv, send_metrics(&s, sv[0]));
+    TEST_ASSERT(out != NULL);
+
+    /* Existing llamacpp: metrics intact */
+    TEST_ASSERT(strstr(out, "llamacpp:prompt_tokens_total 0\n") != NULL);
+    TEST_ASSERT(strstr(out, "llamacpp:n_busy_slots_per_decode 0\n") != NULL);
+
+    /* Host memory gauges when /proc/meminfo is readable */
+    p36_mem_info mi;
+    if (p36_mem_read_proc(&mi)) {
+        if (mi.has_mem_total)
+            TEST_ASSERT(strstr(out, "p36:host_mem_total_bytes ") != NULL);
+        if (mi.has_mem_available)
+            TEST_ASSERT(strstr(out, "p36:host_mem_available_bytes ") != NULL);
+        if (mi.has_swap_free)
+            TEST_ASSERT(strstr(out, "p36:host_swap_free_bytes ") != NULL);
+    }
+
+    /* KV counters rendered */
+    char kv_line[96];
+    snprintf(kv_line, sizeof(kv_line), "p36:kv_disk_hits_total %llu\n", (unsigned long long)h1);
+    TEST_ASSERT(strstr(out, kv_line) != NULL);
+    snprintf(kv_line, sizeof(kv_line), "p36:kv_disk_misses_total %llu\n", (unsigned long long)m1);
+    TEST_ASSERT(strstr(out, kv_line) != NULL);
+    snprintf(kv_line, sizeof(kv_line), "p36:kv_disk_stores_total %llu\n", (unsigned long long)st1);
+    TEST_ASSERT(strstr(out, kv_line) != NULL);
+    snprintf(kv_line, sizeof(kv_line), "p36:kv_disk_evictions_total %llu\n", (unsigned long long)ev1);
+    TEST_ASSERT(strstr(out, kv_line) != NULL);
+
+    /* TTFT histogram buckets, cumulative monotonicity, +Inf, _sum, _count */
+    TEST_ASSERT(strstr(out, "# TYPE p36:ttft_seconds histogram\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:ttft_seconds_bucket{le=\"0.05\"} 1\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:ttft_seconds_bucket{le=\"0.1\"} 1\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:ttft_seconds_bucket{le=\"0.25\"} 2\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:ttft_seconds_bucket{le=\"2.5\"} 3\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:ttft_seconds_bucket{le=\"60\"} 3\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:ttft_seconds_bucket{le=\"+Inf\"} 4\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:ttft_seconds_sum 121.77\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:ttft_seconds_count 4\n") != NULL);
+
+    /* ITL histogram buckets, cumulative monotonicity, +Inf, _sum, _count */
+    TEST_ASSERT(strstr(out, "# TYPE p36:itl_seconds histogram\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:itl_seconds_bucket{le=\"0.004\"} 1\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:itl_seconds_bucket{le=\"0.02\"} 2\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:itl_seconds_bucket{le=\"1\"} 2\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:itl_seconds_bucket{le=\"+Inf\"} 3\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:itl_seconds_sum 2.018\n") != NULL);
+    TEST_ASSERT(strstr(out, "p36:itl_seconds_count 3\n") != NULL);
+
+    /* Verify cumulative monotonicity across all TTFT and ITL buckets */
+    {
+        const char *prefixes[2] = {
+            "p36:ttft_seconds_bucket{le=\"",
+            "p36:itl_seconds_bucket{le=\"",
+        };
+        for (int hi = 0; hi < 2; hi++) {
+            const char *cur = out;
+            uint64_t prev_b = 0;
+            int n_seen = 0;
+            bool saw_inf = false;
+            while ((cur = strstr(cur, prefixes[hi])) != NULL) {
+                const char *q1 = cur + strlen(prefixes[hi]);
+                const char *q2 = strchr(q1, '"');
+                TEST_ASSERT(q2 != NULL);
+                if (!q2) break;
+                if ((size_t)(q2 - q1) == 4 && memcmp(q1, "+Inf", 4) == 0) saw_inf = true;
+                const char *sp = strstr(q2, "} ");
+                TEST_ASSERT(sp != NULL);
+                if (!sp) break;
+                uint64_t bv = strtoull(sp + 2, NULL, 10);
+                TEST_ASSERT(bv >= prev_b);
+                prev_b = bv;
+                n_seen++;
+                cur = sp + 2;
+            }
+            TEST_ASSERT(saw_inf && n_seen == (hi == 0 ? 11 : 10));
+        }
+    }
+
+    free(out);
+    telemetry_free(s.telemetry);
+    free(s.slots);
+    pthread_mutex_destroy(&s.inference_mu);
+    pthread_mutex_destroy(&s.mu);
+}
+
 static void test_telemetry_routes(void) {
     server s;
     memset(&s, 0, sizeof(s));
@@ -734,6 +987,8 @@ static void test_telemetry_routes(void) {
     free(s.slots);
     pthread_mutex_destroy(&s.inference_mu);
     pthread_mutex_destroy(&s.mu);
+
+    test_telemetry_p36_metrics_suite();
 }
 
 static void test_telemetry_record_and_begin(void) {
