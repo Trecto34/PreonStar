@@ -1,3 +1,43 @@
+/* Disk KV cache telemetry counters (atomic, lock-free). */
+static uint64_t g_kv_disk_hits_total;
+static uint64_t g_kv_disk_misses_total;
+static uint64_t g_kv_disk_stores_total;
+static uint64_t g_kv_disk_evictions_total;
+
+static void kv_disk_stats_note_hit(void) {
+    __atomic_fetch_add(&g_kv_disk_hits_total, 1, __ATOMIC_RELAXED);
+}
+
+static void kv_disk_stats_note_miss(void) {
+    __atomic_fetch_add(&g_kv_disk_misses_total, 1, __ATOMIC_RELAXED);
+}
+
+static void kv_disk_stats_note_store(void) {
+    __atomic_fetch_add(&g_kv_disk_stores_total, 1, __ATOMIC_RELAXED);
+}
+
+static void kv_disk_stats_note_evictions(uint64_t n) {
+    if (n) __atomic_fetch_add(&g_kv_disk_evictions_total, n, __ATOMIC_RELAXED);
+}
+
+static void kv_disk_stats_get(uint64_t *hits, uint64_t *misses,
+                              uint64_t *stores, uint64_t *evictions) {
+    if (hits) *hits = __atomic_load_n(&g_kv_disk_hits_total, __ATOMIC_RELAXED);
+    if (misses) *misses = __atomic_load_n(&g_kv_disk_misses_total, __ATOMIC_RELAXED);
+    if (stores) *stores = __atomic_load_n(&g_kv_disk_stores_total, __ATOMIC_RELAXED);
+    if (evictions) *evictions = __atomic_load_n(&g_kv_disk_evictions_total, __ATOMIC_RELAXED);
+}
+
+static void kv_cache_evict_counted(kv_disk_cache *kc, const p36_tokens *live) {
+    if (!kc || !kc->enabled || kc->budget_bytes == 0) return;
+    kv_cache_refresh(kc);
+    const int before = kc->len;
+    kv_cache_evict(kc, live);
+    if (before > kc->len) {
+        kv_disk_stats_note_evictions((uint64_t)(before - kc->len));
+    }
+}
+
 /* A store writes <sha>.kv.tmp.<pid> and renames it into place.  A crash in
  * between leaves a payload-sized orphan that refresh never counts against the
  * budget.  Remove those whose writer pid is gone (a live pid may be another
@@ -41,7 +81,7 @@ static bool kv_cache_open(kv_disk_cache *kc, const char *dir, uint64_t budget_mb
     kc->budget_bytes = budget_mb * 1024ull * 1024ull;
     kc->reject_different_quant = reject_different_quant;
     kc->opt = opt;
-    kv_cache_evict(kc, NULL);
+    kv_cache_evict_counted(kc, NULL);
     server_log(P36_LOG_KVCACHE,
                "p36-server: KV disk cache %s (budget=%llu MiB, cross-quant=%s, min=%d, cold_max=%d, continued=%d, trim=%d, align=%d)",
                kc->dir,
@@ -389,7 +429,8 @@ static bool kv_cache_store_live_prefix(server *s, server_slot *slot,
                    reason,
                    (double)(KV_CACHE_FIXED_HEADER + 4ull + text_len + payload_bytes + tool_map_bytes) / (1024.0 * 1024.0),
                    save_ms);
-        kv_cache_evict(kc, live_tokens);
+        kv_disk_stats_note_store();
+        kv_cache_evict_counted(kc, live_tokens);
     }
     free(tmp);
     free(text);
@@ -554,7 +595,10 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
     kv_disk_cache *kc = &s->kv;
     if (!kc->enabled || !prompt_text) return 0;
     const int quant_bits = p36_engine_routed_quant_bits(s->engine);
-    if (!kv_quant_bits_valid(quant_bits)) return 0;
+    if (!kv_quant_bits_valid(quant_bits)) {
+        kv_disk_stats_note_miss();
+        return 0;
+    }
     const size_t prompt_bytes = strlen(prompt_text);
     int idx = kv_cache_find_text_prefix(kc, prompt_text, quant_bits,
                                         p36_session_ctx(slot->session));
@@ -577,7 +621,10 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
             stripped_mode = true;
         }
     }
-    if (idx < 0) return 0;
+    if (idx < 0) {
+        kv_disk_stats_note_miss();
+        return 0;
+    }
 
     kv_entry e = kc->entry[idx];
     char *path = xstrdup(e.path);
@@ -585,6 +632,7 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
     FILE *fp = fopen(path, "rb");
     if (!fp) {
         free(path);
+        kv_disk_stats_note_miss();
         return 0;
     }
     uint32_t text_bytes = 0;
@@ -662,10 +710,13 @@ static int kv_cache_try_load_text(server *s, server_slot *slot,
         if (loaded_path_out) *loaded_path_out = xstrdup(path);
         slot->continued_last_store_tokens = loaded;
         kv_cache_touch_file(path, hdr.hits + 1);
+        kv_disk_stats_note_hit();
         server_log(P36_LOG_KVCACHE,
                    "p36-server: kv cache hit text tokens=%d text=%u%s quant=%u load=%.1f ms file=%s",
                    loaded, text_bytes, stripped_mode ? " stripped=1" : "",
                    hdr.quant_bits, load_ms, path);
+    } else {
+        kv_disk_stats_note_miss();
     }
     buf_free(&stripped_text);
     free(cached_text);
