@@ -19,7 +19,11 @@
 
 #define P36_MEM_GUARD_DEFAULT_MIB      256u
 #define P36_MEM_GUARD_MIB_MAX          (1024u * 1024u)
-#define P36_MEM_PLAN_HEADROOM_BYTES    (512ULL << 20)
+#define P36_MEM_PLAN_SPIKE_CUSHION_MIB 256u
+#define P36_MEM_PLAN_SPIKE_CUSHION_BYTES ((uint64_t)P36_MEM_PLAN_SPIKE_CUSHION_MIB << 20)
+#define P36_MEM_PLAN_HEADROOM_BYTES    P36_MEM_PLAN_SPIKE_CUSHION_BYTES
+#define P36_MEM_PLAN_VISION_ACT_BYTES  (64ULL << 20)
+#define P36_MEM_CTX_AUTO_MIN           2048u
 #define P36_MEMGUARD_CONTEXT_MAX       1048576u
 
 typedef struct {
@@ -222,6 +226,12 @@ typedef enum {
     P36_MEM_VERDICT_LIKELY_OOM
 } p36_mem_verdict;
 
+typedef enum {
+    P36_MEM_VISION_AUTO = 0,
+    P36_MEM_VISION_STAGED = 1,
+    P36_MEM_VISION_RESIDENT = 2
+} p36_mem_vision_mode;
+
 typedef struct {
     p36_mem_model_kind kind;
     p36_mem_arch_kind arch;
@@ -231,6 +241,7 @@ typedef struct {
     uint64_t host_embed_bytes;
     uint64_t mtp_shard_bytes;
     uint32_t shard_count;
+    uint32_t max_ctx_train;
     bool has_ple_declared;
     bool has_ple_file;
     bool has_mtp_shard;
@@ -245,6 +256,16 @@ typedef struct {
     uint32_t prefill_cap;
 } p36_mem_ctx_est;
 
+typedef struct {
+    uint64_t kv_raw_bytes;
+    uint64_t qsa_kpool_bytes;
+    uint64_t scratch_bytes;
+    uint64_t total_bytes;
+    p36_mem_kv_type type_k;
+    p36_mem_kv_type type_v;
+    bool active;
+} p36_mem_mtp_est;
+
 typedef p36_mem_ctx_est (*p36_mem_ctx_fn)(int ctx_size, void *ud);
 
 typedef struct {
@@ -254,6 +275,8 @@ typedef struct {
     const char *backend_name;
     bool is_cpu;
     bool ssd_streaming;
+    bool ctx_auto;
+    p36_mem_vision_mode vision_mode;
     p36_mem_kv_type cache_type_k;
     p36_mem_kv_type cache_type_v;
     int ctx_size;
@@ -261,6 +284,7 @@ typedef struct {
     int slot_count;
     int mtp_draft_tokens;
     uint64_t guard_bytes;
+    uint64_t spike_cushion_bytes;
     uint64_t safety_headroom_bytes;
     p36_mem_ctx_fn ctx_fn;
     void *ctx_ud;
@@ -271,18 +295,26 @@ typedef struct {
     p36_mem_info mem;
     bool has_mem;
     uint64_t vision_bytes;
+    uint64_t vision_act_bytes;
+    uint64_t vision_budget_bytes;
+    p36_mem_vision_mode vision_mode;
     bool vision_found;
     uint64_t mtp_bytes;
     bool mtp_found;
     bool mtp_active;
     p36_mem_ctx_est per_slot_ctx;
+    p36_mem_mtp_est mtp_ctx;
     int slot_count;
     uint64_t total_ctx_bytes;
     uint64_t total_estimated_bytes;
     uint64_t guard_bytes;
+    uint64_t spike_cushion_bytes;
     uint64_t safety_headroom_bytes;
     p36_mem_verdict verdict;
     uint32_t max_safe_ctx;
+    uint32_t resolved_ctx;
+    bool ctx_auto;
+    bool ctx_auto_failed;
 } p36_mem_plan;
 
 static inline p36_mem_arch_kind p36_mem_classify_arch(const char *arch) {
@@ -585,6 +617,36 @@ static inline bool p36_mg_parse_bcq_json(const char *path,
                         break;
                     }
                 }
+            } else if (strcmp(k, "max_position_embeddings") == 0) {
+                uint64_t mpe = 0;
+                ok = p36_mg_ju64(&c, &mpe);
+                if (ok && mpe > 0) {
+                    stats->max_ctx_train = (uint32_t)(mpe > P36_MEMGUARD_CONTEXT_MAX ? P36_MEMGUARD_CONTEXT_MAX : mpe);
+                }
+            } else if (strcmp(k, "text_config") == 0) {
+                if (p36_mg_jnull(&c)) {
+                    ok = true;
+                } else {
+                    ok = p36_mg_jeat(&c, '{');
+                    if (ok && !p36_mg_jeat(&c, '}')) {
+                        for (;;) {
+                            if (!p36_mg_jstr_fixed(&c, f, sizeof(f)) || !p36_mg_jeat(&c, ':')) { ok = false; break; }
+                            if (strcmp(f, "max_position_embeddings") == 0) {
+                                uint64_t mpe = 0;
+                                ok = p36_mg_ju64(&c, &mpe);
+                                if (ok && mpe > 0) {
+                                    stats->max_ctx_train = (uint32_t)(mpe > P36_MEMGUARD_CONTEXT_MAX ? P36_MEMGUARD_CONTEXT_MAX : mpe);
+                                }
+                            } else {
+                                ok = p36_mg_jskip(&c, 0);
+                            }
+                            if (!ok) break;
+                            if (p36_mg_jeat(&c, ',')) continue;
+                            ok = p36_mg_jeat(&c, '}');
+                            break;
+                        }
+                    }
+                }
             } else {
                 ok = p36_mg_jskip(&c, 0);
             }
@@ -638,31 +700,41 @@ static inline void p36_mg_peek_gguf_arch(const char *path, p36_mem_model_stats *
         fclose(f);
         return;
     }
-    uint64_t limit = nk < 64 ? nk : 64;
+    uint64_t limit = nk < 128 ? nk : 128;
     char key[128];
     for (uint64_t i = 0; i < limit; i++) {
         uint64_t kl = 0;
         uint32_t t = 0;
-        if (!p36_mg_gguf_rd(f, &kl, 8) || !p36_mg_gguf_rd(f, key, kl < sizeof(key) ? (size_t)kl : 0)) {
-            if (kl >= sizeof(key)) {
-                if (fseeko(f, (off_t)kl, SEEK_CUR) != 0) break;
-                key[0] = '\0';
-            } else {
-                break;
-            }
+        if (!p36_mg_gguf_rd(f, &kl, 8)) break;
+        if (kl >= sizeof(key)) {
+            if (kl > (uint64_t)INT64_MAX || fseeko(f, (off_t)kl, SEEK_CUR) != 0) break;
+            key[0] = '\0';
         } else {
+            if (!p36_mg_gguf_rd(f, key, (size_t)kl)) break;
             key[kl] = '\0';
         }
         if (!p36_mg_gguf_rd(f, &t, 4)) break;
         if (strcmp(key, "general.architecture") == 0 && t == 8) {
             uint64_t n = 0;
-            if (p36_mg_gguf_rd(f, &n, 8) && n < sizeof(stats->arch_name)) {
-                if (p36_mg_gguf_rd(f, stats->arch_name, (size_t)n)) {
-                    stats->arch_name[n] = '\0';
-                    stats->arch = p36_mem_classify_arch(stats->arch_name);
-                }
+            if (!p36_mg_gguf_rd(f, &n, 8)) break;
+            if (n < sizeof(stats->arch_name)) {
+                if (!p36_mg_gguf_rd(f, stats->arch_name, (size_t)n)) break;
+                stats->arch_name[n] = '\0';
+                stats->arch = p36_mem_classify_arch(stats->arch_name);
+            } else {
+                if (n > (uint64_t)INT64_MAX || fseeko(f, (off_t)n, SEEK_CUR) != 0) break;
             }
-            break;
+            if (stats->arch_name[0] && stats->max_ctx_train > 0) break;
+            continue;
+        }
+        if (p36_mem_ends_with(key, ".context_length") && (t == 4 || t == 10)) {
+            uint64_t v = 0;
+            if (!p36_mg_gguf_rd(f, &v, t == 4 ? 4 : 8)) break;
+            if (v > 0) {
+                stats->max_ctx_train = (uint32_t)(v > P36_MEMGUARD_CONTEXT_MAX ? P36_MEMGUARD_CONTEXT_MAX : v);
+            }
+            if (stats->arch_name[0] && stats->max_ctx_train > 0) break;
+            continue;
         }
         if (!p36_mg_gguf_skip(f, t, 0)) break;
     }
@@ -900,11 +972,12 @@ static inline p36_mem_ctx_est p36_mem_estimate_ctx_arch(p36_mem_arch_kind arch,
     const uint64_t n_ssm_dt_rank = dense27 ? 48ULL : 32ULL;
     const uint64_t n_ssm_conv_dim = 16ULL * 128ULL * 2ULL + n_ssm_inner;
 
+    const bool sealkv = (ctk == P36_MEM_KV_SEALKV4 || ctk == P36_MEM_KV_SEALKV2) &&
+                        (ctv == P36_MEM_KV_SEALKV4 || ctv == P36_MEM_KV_SEALKV2);
     uint64_t k_row = p36_mg_kv_row_bytes(ctk, (uint32_t)(n_hkv * n_hd));
     uint64_t v_row = p36_mg_kv_row_bytes(ctv, (uint32_t)(n_hkv * n_vd));
     m.raw_bytes = full_layers * (uint64_t)ctx_size * (k_row + v_row);
-    if ((ctk == P36_MEM_KV_SEALKV4 || ctk == P36_MEM_KV_SEALKV2) &&
-        (ctv == P36_MEM_KV_SEALKV4 || ctv == P36_MEM_KV_SEALKV2)) {
+    if (sealkv) {
         m.raw_bytes = full_layers * (p36_mg_sealkv_bytes(ctk, cap, (uint32_t)ctx_size) +
                                      p36_mg_sealkv_bytes(ctv, cap, (uint32_t)ctx_size));
     }
@@ -923,10 +996,94 @@ static inline p36_mem_ctx_est p36_mem_estimate_ctx_arch(p36_mem_arch_kind arch,
     }
     sb += (uint64_t)cap * (n_ff_shared * 2ULL + (dense27 ? 0ULL : n_expert + n_expert_used * 2ULL + n_embd + 1ULL)) * sizeof(float);
     sb += n_vocab * sizeof(float);
-    sb += (uint64_t)cap * n_head * (((uint64_t)ctx_size + 8191ULL) / 8192ULL) * (n_hd + 2ULL) * sizeof(float);
+    if (!dense27 && (ctx_size > 2048 || sealkv)) {
+        /* Fused attention skips the scores matrix; QSA keeps kpool (132 B/block) + qsa_scores. */
+        uint64_t max_blk = ((uint64_t)ctx_size + 3ULL) >> 2;
+        uint64_t sc_rows = cap < 64ULL ? (uint64_t)cap : 64ULL;
+        sb += full_layers * max_blk * (128ULL + sizeof(float)) +
+              sc_rows * max_blk * sizeof(float);
+    } else {
+        /* Decode split-K partial buffer (bounded by small decode batch, not prefill_cap). */
+        sb += n_head * (((uint64_t)ctx_size + 8191ULL) / 8192ULL) * (n_hd + 2ULL) * sizeof(float);
+    }
     m.scratch_bytes = sb;
     m.total_bytes = m.raw_bytes + m.compressed_bytes + m.scratch_bytes;
     return m;
+}
+
+static inline const char *p36_mem_ink_kv_name(void) {
+    const char *f16 = getenv("P36_INK_KV_F16");
+    const char *q8  = getenv("P36_INK_KV_Q8");
+    const char *q4  = getenv("P36_INK_KV_Q4");
+    if (f16 && f16[0] && f16[0] != '0') return "F16";
+    if ((q8 && q8[0] && q8[0] != '0') || (q4 && q4[0] == '0')) return "Q8";
+    return "Q4_1";
+}
+
+static inline uint64_t p36_mem_kv_bytes_per_tok(p36_mem_arch_kind arch,
+                                                bool is_cpu,
+                                                p36_mem_kv_type ctk,
+                                                p36_mem_kv_type ctv) {
+    if (is_cpu) {
+        uint64_t n_layer = (arch == P36_MEM_ARCH_QWEN27B) ? 64ULL : 40ULL;
+        uint64_t n_hkv = (arch == P36_MEM_ARCH_QWEN27B) ? 4ULL : 2ULL;
+        return n_layer * n_hkv * 256ULL * sizeof(float);
+    }
+    if (arch == P36_MEM_ARCH_INKLING2) {
+        return 8ULL * 2ULL * p36_mg_ink_kv_row_bytes();
+    }
+    const bool dense27 = (arch == P36_MEM_ARCH_QWEN27B);
+    const uint64_t full_layers = dense27 ? 16ULL : 10ULL;
+    const uint64_t n_hkv = dense27 ? 4ULL : 2ULL;
+    if ((ctk == P36_MEM_KV_SEALKV4 || ctk == P36_MEM_KV_SEALKV2) &&
+        (ctv == P36_MEM_KV_SEALKV4 || ctv == P36_MEM_KV_SEALKV2)) {
+        uint64_t bk = (ctk == P36_MEM_KV_SEALKV4) ? 4ULL : 2ULL;
+        uint64_t bv = (ctv == P36_MEM_KV_SEALKV4) ? 4ULL : 2ULL;
+        uint64_t wk = 16ULL * (16ULL * bk + 4ULL) + 68ULL;
+        uint64_t wv = 16ULL * (16ULL * bv + 4ULL) + 68ULL;
+        return full_layers * (((wk + wv) * 4ULL) / 16ULL);
+    }
+    uint64_t k_row = p36_mg_kv_row_bytes(ctk, (uint32_t)(n_hkv * 256ULL));
+    uint64_t v_row = p36_mg_kv_row_bytes(ctv, (uint32_t)(n_hkv * 256ULL));
+    return full_layers * (k_row + v_row);
+}
+
+static inline p36_mem_mtp_est p36_mem_estimate_mtp_ctx(const p36_mem_plan_input *in,
+                                                       const p36_mem_plan *plan,
+                                                       int ctx_size) {
+    p36_mem_mtp_est m;
+    memset(&m, 0, sizeof(m));
+    if (!in || !plan || in->is_cpu || ctx_size <= 0 || !plan->mtp_active) return m;
+    bool supported = plan->mtp_found || (in->mtp_path && in->mtp_path[0]) ||
+                     (in->mtp_draft_tokens > 1 &&
+                      plan->model.kind != P36_MEM_MODEL_BCQ_DIR &&
+                      plan->model.arch != P36_MEM_ARCH_INKLING2);
+    if (!supported) return m;
+
+    const bool sealkv = (in->cache_type_k == P36_MEM_KV_SEALKV4 || in->cache_type_k == P36_MEM_KV_SEALKV2) &&
+                        (in->cache_type_v == P36_MEM_KV_SEALKV4 || in->cache_type_v == P36_MEM_KV_SEALKV2);
+    m.type_k = sealkv ? P36_MEM_KV_Q8_0 : in->cache_type_k;
+    m.type_v = sealkv ? P36_MEM_KV_Q4_0 : in->cache_type_v;
+    const uint64_t n_hkv = (plan->model.arch == P36_MEM_ARCH_QWEN27B) ? 4ULL : 2ULL;
+    const uint64_t k_row = p36_mg_kv_row_bytes(m.type_k, (uint32_t)(n_hkv * 256ULL));
+    const uint64_t v_row = p36_mg_kv_row_bytes(m.type_v, (uint32_t)(n_hkv * 256ULL));
+    m.active = true;
+    m.kv_raw_bytes = (uint64_t)ctx_size * (k_row + v_row);
+    if (plan->model.arch == P36_MEM_ARCH_QWEN35_MOE && (ctx_size > 2048 || sealkv)) {
+        uint64_t max_blk = ((uint64_t)ctx_size + 3ULL) >> 2;
+        m.qsa_kpool_bytes = max_blk * (128ULL + sizeof(float));
+    }
+    m.scratch_bytes = (plan->model.arch == P36_MEM_ARCH_QWEN35_MOE) ? (24ULL << 20) : (16ULL << 20);
+    m.total_bytes = m.kv_raw_bytes + m.qsa_kpool_bytes + m.scratch_bytes;
+    return m;
+}
+
+static inline p36_mem_vision_mode p36_mem_resolve_vision_mode(p36_mem_vision_mode req) {
+    if (req != P36_MEM_VISION_AUTO) return req;
+    const char *env = getenv("P36_VISION_RESIDENT");
+    if (env && strcmp(env, "0") == 0) return P36_MEM_VISION_STAGED;
+    if (env && strcmp(env, "1") == 0) return P36_MEM_VISION_RESIDENT;
+    return P36_MEM_VISION_AUTO;
 }
 
 static inline p36_mem_ctx_est p36_mg_eval_ctx(const p36_mem_plan_input *in,
@@ -937,6 +1094,14 @@ static inline p36_mem_ctx_est p36_mg_eval_ctx(const p36_mem_plan_input *in,
     }
     return p36_mem_estimate_ctx_arch(arch, in->is_cpu, ctx_size, in->prefill_chunk,
                                      in->cache_type_k, in->cache_type_v);
+}
+
+static inline uint64_t p36_mg_eval_slot_total(const p36_mem_plan_input *in,
+                                              const p36_mem_plan *plan,
+                                              int ctx_size) {
+    p36_mem_ctx_est c = p36_mg_eval_ctx(in, plan->model.arch, ctx_size);
+    p36_mem_mtp_est m = p36_mem_estimate_mtp_ctx(in, plan, ctx_size);
+    return c.total_bytes + m.total_bytes;
 }
 
 static inline bool p36_mem_build_plan(const p36_mem_plan_input *in,
@@ -962,6 +1127,13 @@ static inline bool p36_mem_build_plan(const p36_mem_plan_input *in,
             out->vision_found = true;
             out->vision_bytes = (uint64_t)vst.st_size;
         }
+        out->vision_act_bytes = P36_MEM_PLAN_VISION_ACT_BYTES;
+        out->vision_mode = p36_mem_resolve_vision_mode(in->vision_mode);
+        if (!in->is_cpu && out->vision_mode == P36_MEM_VISION_RESIDENT) {
+            out->vision_budget_bytes = out->vision_bytes + out->vision_act_bytes;
+        } else {
+            out->vision_budget_bytes = out->vision_act_bytes;
+        }
     }
 
     out->mtp_active = (in->mtp_path && in->mtp_path[0]) || in->mtp_draft_tokens > 1;
@@ -978,19 +1150,77 @@ static inline bool p36_mem_build_plan(const p36_mem_plan_input *in,
 
     out->slot_count = in->slot_count > 0 ? in->slot_count : 1;
     out->guard_bytes = in->guard_bytes;
-    out->safety_headroom_bytes = in->safety_headroom_bytes > 0
-        ? in->safety_headroom_bytes
-        : (in->guard_bytes + P36_MEM_PLAN_HEADROOM_BYTES);
+    if (in->safety_headroom_bytes > 0) {
+        out->safety_headroom_bytes = in->safety_headroom_bytes;
+        out->spike_cushion_bytes = in->safety_headroom_bytes > in->guard_bytes
+            ? (in->safety_headroom_bytes - in->guard_bytes)
+            : 0ULL;
+    } else {
+        out->spike_cushion_bytes = in->spike_cushion_bytes > 0
+            ? in->spike_cushion_bytes
+            : P36_MEM_PLAN_SPIKE_CUSHION_BYTES;
+        out->safety_headroom_bytes = out->guard_bytes + out->spike_cushion_bytes;
+    }
 
-    out->per_slot_ctx = p36_mg_eval_ctx(in, out->model.arch, in->ctx_size);
-    out->total_ctx_bytes = out->per_slot_ctx.total_bytes * (uint64_t)out->slot_count;
+    uint64_t non_ctx = out->model.gpu_weight_bytes + out->vision_budget_bytes + out->mtp_bytes;
 
-    uint64_t non_ctx = out->model.gpu_weight_bytes + out->vision_bytes + out->mtp_bytes;
+    if (out->has_mem && out->mem.has_mem_available) {
+        uint64_t avail = out->mem.mem_available_bytes;
+        uint32_t hi = P36_MEMGUARD_CONTEXT_MAX;
+        if (out->model.max_ctx_train >= P36_MEM_CTX_AUTO_MIN && out->model.max_ctx_train < hi) {
+            hi = out->model.max_ctx_train;
+        }
+        if (avail <= out->safety_headroom_bytes + non_ctx) {
+            out->max_safe_ctx = 0;
+        } else {
+            uint64_t ctx_budget = avail - out->safety_headroom_bytes - non_ctx;
+            uint64_t slot_budget = ctx_budget / (uint64_t)out->slot_count;
+            if (p36_mg_eval_slot_total(in, out, (int)P36_MEM_CTX_AUTO_MIN) > slot_budget) {
+                out->max_safe_ctx = 0;
+            } else {
+                uint32_t lo = P36_MEM_CTX_AUTO_MIN, best = P36_MEM_CTX_AUTO_MIN;
+                while (lo <= hi) {
+                    uint32_t mid = lo + (hi - lo) / 2u;
+                    if (p36_mg_eval_slot_total(in, out, (int)mid) <= slot_budget) {
+                        best = mid;
+                        lo = mid + 1u;
+                    } else {
+                        if (mid == 0) break;
+                        hi = mid - 1u;
+                    }
+                }
+                uint32_t align = 1024u;
+                if (!in->is_cpu && in->prefill_chunk >= 256u && in->prefill_chunk <= 1024u) {
+                    align = in->prefill_chunk;
+                }
+                best = (best / align) * align;
+                if (best < P36_MEM_CTX_AUTO_MIN) best = 0u;
+                out->max_safe_ctx = best;
+            }
+        }
+    }
+
+    int eval_ctx = in->ctx_size;
+    out->ctx_auto = in->ctx_auto;
+    if (in->ctx_auto) {
+        if (!out->has_mem || !out->mem.has_mem_available || out->max_safe_ctx < P36_MEM_CTX_AUTO_MIN) {
+            out->ctx_auto_failed = true;
+            out->resolved_ctx = 0;
+            eval_ctx = (int)P36_MEM_CTX_AUTO_MIN;
+        } else {
+            out->ctx_auto_failed = false;
+            out->resolved_ctx = out->max_safe_ctx;
+            eval_ctx = (int)out->resolved_ctx;
+        }
+    }
+
+    out->per_slot_ctx = p36_mg_eval_ctx(in, out->model.arch, eval_ctx);
+    out->mtp_ctx = p36_mem_estimate_mtp_ctx(in, out, eval_ctx);
+    out->total_ctx_bytes = (out->per_slot_ctx.total_bytes + out->mtp_ctx.total_bytes) * (uint64_t)out->slot_count;
     out->total_estimated_bytes = non_ctx + out->total_ctx_bytes;
 
     if (!out->has_mem || !out->mem.has_mem_available) {
         out->verdict = P36_MEM_VERDICT_UNKNOWN;
-        out->max_safe_ctx = 0;
         return true;
     }
 
@@ -1003,32 +1233,46 @@ static inline bool p36_mem_build_plan(const p36_mem_plan_input *in,
     } else {
         out->verdict = P36_MEM_VERDICT_OK;
     }
-
-    if (avail <= out->safety_headroom_bytes + non_ctx) {
-        out->max_safe_ctx = 0;
-    } else {
-        uint64_t ctx_budget = avail - out->safety_headroom_bytes - non_ctx;
-        uint64_t slot_budget = ctx_budget / (uint64_t)out->slot_count;
-        if (p36_mg_eval_ctx(in, out->model.arch, 1).total_bytes > slot_budget) {
-            out->max_safe_ctx = 0;
-        } else {
-            uint32_t lo = 1, hi = P36_MEMGUARD_CONTEXT_MAX, best = 1;
-            while (lo <= hi) {
-                uint32_t mid = lo + (hi - lo) / 2u;
-                p36_mem_ctx_est est = p36_mg_eval_ctx(in, out->model.arch, (int)mid);
-                if (est.total_bytes <= slot_budget) {
-                    best = mid;
-                    lo = mid + 1u;
-                } else {
-                    if (mid == 0) break;
-                    hi = mid - 1u;
-                }
-            }
-            if (best >= 1024u) best = (best / 1024u) * 1024u;
-            out->max_safe_ctx = best;
-        }
-    }
     return true;
+}
+
+static inline bool p36_mem_explicit_ctx_warning(const p36_mem_plan_input *in,
+                                                const p36_mem_plan *plan,
+                                                char *msg, size_t msglen) {
+    if (!in || !plan || in->ctx_auto || !plan->has_mem || in->ssd_streaming) return false;
+    const double mib = 1024.0 * 1024.0;
+    bool over_safe = (uint32_t)in->ctx_size > plan->max_safe_ctx;
+    if (plan->verdict == P36_MEM_VERDICT_LIKELY_OOM) {
+        if (msg && msglen > 0) {
+            snprintf(msg, msglen,
+                     "WARNING: explicit --ctx %d is likely to OOM "
+                     "(est=%.0f MiB, MemAvailable=%.0f MiB, guard=%.0f MiB, max safe --ctx=%u); "
+                     "honoring explicit --ctx %d",
+                     in->ctx_size,
+                     (double)plan->total_estimated_bytes / mib,
+                     (double)plan->mem.mem_available_bytes / mib,
+                     (double)plan->guard_bytes / mib,
+                     plan->max_safe_ctx,
+                     in->ctx_size);
+        }
+        return true;
+    }
+    if (over_safe || plan->verdict == P36_MEM_VERDICT_TIGHT) {
+        if (msg && msglen > 0) {
+            snprintf(msg, msglen,
+                     "WARNING: explicit --ctx %d exceeds max safe --ctx %u "
+                     "(est=%.0f MiB, MemAvailable=%.0f MiB, headroom=%.0f MiB); "
+                     "honoring explicit --ctx %d",
+                     in->ctx_size,
+                     plan->max_safe_ctx,
+                     (double)plan->total_estimated_bytes / mib,
+                     (double)plan->mem.mem_available_bytes / mib,
+                     (double)plan->safety_headroom_bytes / mib,
+                     in->ctx_size);
+        }
+        return true;
+    }
+    return false;
 }
 
 static inline const char *p36_mem_verdict_name(p36_mem_verdict v) {
@@ -1077,11 +1321,31 @@ static inline void p36_mem_print_plan(FILE *fp, const p36_mem_plan_input *in, co
                 (double)p->model.host_embed_bytes / mib);
     }
     fprintf(fp, "  backend       : %s\n", in->backend_name ? in->backend_name : (in->is_cpu ? "cpu" : "vulkan"));
-    fprintf(fp, "  kv cache      : -ctk %s -ctv %s\n",
-            p36_mem_kv_type_name(in->cache_type_k),
-            p36_mem_kv_type_name(in->cache_type_v));
-    fprintf(fp, "  context       : --ctx %d (prefill_chunk=%u, --batched-session slots=%d)\n",
-            in->ctx_size, p->per_slot_ctx.prefill_cap, p->slot_count);
+    {
+        uint64_t bpt = p36_mem_kv_bytes_per_tok(p->model.arch, in->is_cpu, in->cache_type_k, in->cache_type_v);
+        if (!in->is_cpu && p->model.arch == P36_MEM_ARCH_INKLING2) {
+            fprintf(fp, "  kv cache      : Inkling %s (%.2f KiB/tok, %llu B/tok across 8 full layers)\n",
+                    p36_mem_ink_kv_name(), (double)bpt / 1024.0, (unsigned long long)bpt);
+        } else {
+            fprintf(fp, "  kv cache      : -ctk %s -ctv %s (%.2f KiB/tok, %llu B/tok trunk)\n",
+                    p36_mem_kv_type_name(in->cache_type_k),
+                    p36_mem_kv_type_name(in->cache_type_v),
+                    (double)bpt / 1024.0,
+                    (unsigned long long)bpt);
+        }
+    }
+    if (p->ctx_auto) {
+        if (p->ctx_auto_failed) {
+            fprintf(fp, "  context       : resolved --ctx auto -> CANNOT FIT (min=%u tokens, prefill_chunk=%u, --batched-session slots=%d)\n",
+                    (unsigned)P36_MEM_CTX_AUTO_MIN, p->per_slot_ctx.prefill_cap, p->slot_count);
+        } else {
+            fprintf(fp, "  context       : resolved --ctx auto -> %u tokens (prefill_chunk=%u, --batched-session slots=%d)\n",
+                    p->resolved_ctx, p->per_slot_ctx.prefill_cap, p->slot_count);
+        }
+    } else {
+        fprintf(fp, "  context       : --ctx %d (prefill_chunk=%u, --batched-session slots=%d)\n",
+                in->ctx_size, p->per_slot_ctx.prefill_cap, p->slot_count);
+    }
 
     if (in->mtp_path && in->mtp_path[0]) {
         fprintf(fp, "  mtp           : --mtp %s --mtp-draft %d (%s%.2f MiB)\n",
@@ -1101,26 +1365,40 @@ static inline void p36_mem_print_plan(FILE *fp, const p36_mem_plan_input *in, co
     }
 
     if (in->vision_path && in->vision_path[0]) {
+        const char *vmode_str = p->vision_mode == P36_MEM_VISION_RESIDENT ? "resident"
+                              : p->vision_mode == P36_MEM_VISION_STAGED ? "staged"
+                              : "auto";
         if (p->vision_found) {
-            fprintf(fp, "  vision        : %s (%.2f MiB sidecar)\n",
-                    in->vision_path, (double)p->vision_bytes / mib);
+            fprintf(fp, "  vision        : %s (%.2f MiB sidecar, mode=%s, budgeted=%.2f MiB)\n",
+                    in->vision_path, (double)p->vision_bytes / mib, vmode_str,
+                    (double)p->vision_budget_bytes / mib);
         } else {
-            fprintf(fp, "  vision        : %s (not found)\n", in->vision_path);
+            fprintf(fp, "  vision        : %s (not found; mode=%s, budgeted=%.2f MiB transient act)\n",
+                    in->vision_path, vmode_str, (double)p->vision_budget_bytes / mib);
         }
     } else {
         fprintf(fp, "  vision        : none\n");
     }
 
-    fprintf(fp, "  kv + recurr.  : %.2f MiB/slot (KV %.2f MiB + recurrent %.2f MiB)\n",
+    fprintf(fp, "  kv + recurr.  : %.2f MiB/slot (trunk KV %.2f MiB + recurrent %.2f MiB)\n",
             (double)(p->per_slot_ctx.raw_bytes + p->per_slot_ctx.compressed_bytes) / mib,
             (double)p->per_slot_ctx.raw_bytes / mib,
             (double)p->per_slot_ctx.compressed_bytes / mib);
+    if (p->mtp_ctx.active) {
+        fprintf(fp, "  mtp draft kv  : %.2f MiB/slot (KV %.2f MiB [%s/%s] + QSA %.2f MiB + draft scratch %.2f MiB)\n",
+                (double)p->mtp_ctx.total_bytes / mib,
+                (double)p->mtp_ctx.kv_raw_bytes / mib,
+                p36_mem_kv_type_name(p->mtp_ctx.type_k),
+                p36_mem_kv_type_name(p->mtp_ctx.type_v),
+                (double)p->mtp_ctx.qsa_kpool_bytes / mib,
+                (double)p->mtp_ctx.scratch_bytes / mib);
+    }
     fprintf(fp, "  scratch       : %.2f MiB/slot\n",
             (double)p->per_slot_ctx.scratch_bytes / mib);
     fprintf(fp, "  total context : %.2f MiB (%d slot%s x %.2f MiB)\n",
             (double)p->total_ctx_bytes / mib,
             p->slot_count, p->slot_count == 1 ? "" : "s",
-            (double)p->per_slot_ctx.total_bytes / mib);
+            (double)(p->per_slot_ctx.total_bytes + p->mtp_ctx.total_bytes) / mib);
     fprintf(fp, "  total est.    : %.2f GiB (%.0f MiB)\n",
             (double)p->total_estimated_bytes / gib,
             (double)p->total_estimated_bytes / mib);
@@ -1141,6 +1419,9 @@ static inline void p36_mem_print_plan(FILE *fp, const p36_mem_plan_input *in, co
     } else {
         fprintf(fp, "  mem guard     : disabled (0 MiB)\n");
     }
+    fprintf(fp, "  spike cushion : %.0f MiB (compositor/desktop headroom above guard; total headroom = %.0f MiB)\n",
+            (double)p->spike_cushion_bytes / mib,
+            (double)p->safety_headroom_bytes / mib);
 
     if (p->has_mem) {
         int64_t diff_mib = ((int64_t)(p->mem.mem_available_bytes / (1024ULL * 1024ULL))) -
@@ -1148,25 +1429,30 @@ static inline void p36_mem_print_plan(FILE *fp, const p36_mem_plan_input *in, co
         if (p->verdict == P36_MEM_VERDICT_OK) {
             fprintf(fp, "  verdict       : OK (%+" PRId64 " MiB remaining vs MemAvailable)\n", diff_mib);
         } else if (p->verdict == P36_MEM_VERDICT_TIGHT) {
-            fprintf(fp, "  verdict       : TIGHT (%+" PRId64 " MiB remaining; below %.0f MiB recommended headroom)\n",
+            fprintf(fp, "  verdict       : TIGHT (%+" PRId64 " MiB remaining; below %.0f MiB total headroom)\n",
                     diff_mib, (double)p->safety_headroom_bytes / mib);
         } else {
             fprintf(fp, "  verdict       : LIKELY OOM (%+" PRId64 " MiB vs MemAvailable, guard=%.0f MiB)\n",
                     diff_mib, (double)p->guard_bytes / mib);
         }
 
-        fprintf(fp, "  max safe --ctx: %u tokens (with %.0f MiB safety headroom)\n",
-                p->max_safe_ctx, (double)p->safety_headroom_bytes / mib);
+        fprintf(fp, "  max safe --ctx: %u tokens (with %.0f MiB headroom = %.0f MiB guard + %.0f MiB spike cushion)\n",
+                p->max_safe_ctx,
+                (double)p->safety_headroom_bytes / mib,
+                (double)p->guard_bytes / mib,
+                (double)p->spike_cushion_bytes / mib);
 
+        uint32_t cmp_ctx = p->ctx_auto ? (p->ctx_auto_failed ? P36_MEM_CTX_AUTO_MIN : p->resolved_ctx) : (uint32_t)in->ctx_size;
         if (p->verdict == P36_MEM_VERDICT_TIGHT || p->verdict == P36_MEM_VERDICT_LIKELY_OOM) {
             if (in->ssd_streaming) {
                 fprintf(fp, "  suggestion    : --ssd-streaming active; reduce --ssd-streaming-cache-experts or --ctx if needed\n");
-            } else if (p->max_safe_ctx > 0 && p->max_safe_ctx < (uint32_t)in->ctx_size) {
-                fprintf(fp, "  suggestion    : lower --ctx to <= %u, or try -ctk q4_0 -ctv q4_0 / -ctk sealkv4 -ctv sealkv2%s\n",
+            } else if (p->max_safe_ctx > 0 && p->max_safe_ctx < cmp_ctx) {
+                fprintf(fp, "  suggestion    : lower --ctx to <= %u (or use --ctx auto), or try -ctk q4_0 -ctv q4_0 / -ctk sealkv4 -ctv sealkv2%s\n",
                         p->max_safe_ctx,
                         p->slot_count > 1 ? ", or fewer --batched-session slots" : "");
             } else if (p->max_safe_ctx == 0) {
-                fprintf(fp, "  suggestion    : model + fixed buffers exceed MemAvailable headroom; use --ssd-streaming or a smaller quant\n");
+                fprintf(fp, "  suggestion    : model + fixed buffers exceed MemAvailable headroom (min %u ctx); use --ssd-streaming, disable --mtp-draft, or use a smaller quant\n",
+                        (unsigned)P36_MEM_CTX_AUTO_MIN);
             }
         }
     } else {
