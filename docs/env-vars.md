@@ -1,7 +1,7 @@
 # Environment Variables Reference
 
-Complete reference for all `getenv()` lookups audited across `src/` (299
-unique variable names: 183 literal `getenv("...")` names plus 116 names resolved
+Complete reference for all `getenv()` lookups audited across `src/` (302
+unique variable names: 185 literal `getenv("...")` names plus 117 names resolved
 through helper wrappers such as `p36_vk_env_on`, `p36_vk_env_default_on`,
 `p36_parse_env_u32`, `p36_vk_env_gib`, `q4p_env_ms`, and `P36_VK_ACC_*`).
 `scripts/` was also checked and contains no `getenv()` calls (only shell
@@ -17,13 +17,13 @@ variables in launchers).
 
 | Category | Count |
 |---|---:|
-| [1. User-facing / Runtime Config](#1-user-facing--runtime-config) | 33 |
+| [1. User-facing / Runtime Config](#1-user-facing--runtime-config) | 35 |
 | [2. Performance & Kernel Tuning](#2-performance--kernel-tuning) | 159 |
-| [3. Diagnostics / Profiling / Fault Injection](#3-diagnostics--profiling--fault-injection) | 57 |
+| [3. Diagnostics / Profiling / Fault Injection](#3-diagnostics--profiling--fault-injection) | 58 |
 | [4. Distributed (`p36-stage` / `--pool-connect` / `--qpool`)](#4-distributed-p36-stage----pool-connect----qpool) | 34 |
 | [5. Test / Internal](#5-test--internal) | 12 |
 | [6. Apparently Dead / Unused / Shadowed](#6-apparently-dead--unused--shadowed) | 4 |
-| **Total unique `getenv()` names** | **299** |
+| **Total unique `getenv()` names** | **302** |
 
 ---
 
@@ -64,6 +64,8 @@ variables in launchers).
 | `P36_VK_ACE` | on (if compute queue) | `=0` forces graphics queue instead of async compute engine (ACE) queue on BC-250 | `vk_05_*:745` |
 | `P36_BCQ_ALLOW_MISSING_PLE` | off | `=1` allows loading a BCQ directory with missing/undersized `ple_ngram.bin` (warns; severe quality loss) | `p36_bcq_ple_check.h:33` |
 | `P36_VISION_RESIDENT` | `auto` | Vision weight placement: `auto`, `0` (force GPU-streamed staged), `1` (force GPU-resident with fallback) | `core_08_*:304` |
+| `P36_MEM_GUARD_MIB` | `256` | Host `MemAvailable` floor in MiB below which `p36-server` rejects inference `POST` routes with HTTP `503` (`0` disables; `--mem-guard-mib` overrides) | `p36_memguard.h:158`, `p36_config.h:1203` |
+| `P36_WEB_ALLOW_PRIVATE` | off | `=1` disables `p36-agent` `visit_page` SSRF blocking of private, loopback, and link-local/metadata addresses (local dev only) | `p36_web.c:1812` |
 
 ### Inkling-2-Mini KV cache & Adaptive-Harmonic sidecar
 
@@ -312,6 +314,7 @@ variables in launchers).
 | `P36_MTP_TIMING` | off | Any non-NULL value prints per-cycle MTP draft/snapshot/verify timing | `core_19_*:959,1147`, `p36_stage_qwen4.inc:466` |
 | `P36_LOOKUP_TIME` | off | Any non-NULL value logs prompt-lookup verify & rewind timing | `core_15_05_*:224`, `core_19_*:1539,1547` |
 | `P36_PAYLOAD_PROF` | off | Any non-NULL value logs disk KV payload save/load timing | `core_19_*:1693` |
+| `P36_LOAD_PROF` | off | `=1` (opt-in) prints model load phase timing breakdown | opt-in |
 | `P36_VISION_TIME` | off | Any non-NULL value logs ViT encoding phase breakdown | `core_08_*:1119,1431`, `server_10_*:550` |
 | `P36_VK_MEMORY_REPORT` | off | Any non-NULL value prints Vulkan memory usage summary in `p36-bench` | `p36_bench.c:772` |
 | `P36_VK_STREAMING_EXPERT_PROFILE` | off | Output path to dump SSD streaming expert frequency profile | `vk_01_*:22` |

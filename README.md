@@ -157,12 +157,13 @@ sha256sum -c SHA256SUMS && ./p36 --version
 
 The binaries load their shaders from `vulkan/` next to them, so the folder can live anywhere.
 
-To build from source on Debian/Ubuntu, install the toolchain, build, and download a model:
+To build from source on Debian/Ubuntu, install the toolchain, build, check the host, and download a model:
 
 ```sh
 sudo apt-get update && sudo apt-get install -y build-essential glslang-tools libvulkan-dev
 git clone https://github.com/Trecto34/PreonStar.git && cd PreonStar
-make -j"$(nproc)" && ./scripts/download_model.sh q2-imatrix
+make -j"$(nproc)" && ./p36 --doctor
+./scripts/download_model.sh qwen4-bcq    # or inkling2-bcq, or q2-imatrix (10 GB GGUF)
 ```
 
 `make` builds for Vulkan with runtime capability detection.
@@ -181,7 +182,10 @@ Run it:
 ```sh
 ./p36 -p "Explain Redis streams in one paragraph."
 
-./p36-server --ctx 32768 --kv-disk-dir ~/.p36/server-kv --kv-disk-space-mb 8192
+# Check memory fit before loading onto GPU:
+./p36-server --config docs/preonstar.example.toml --profile qwen4-fast --plan
+
+./p36-server --config docs/preonstar.example.toml --profile qwen4-fast
 
 ./p36-agent
 ```
@@ -215,7 +219,10 @@ These flags cover most use. The rest are in
 | Flag | Use |
 |---|---|
 | `-m, --model PATH` | Model file (`.gguf`) or BCQ model directory. Defaults to the q2 imatrix download |
-| `--ctx N` | Context window in tokens |
+| `--ctx N\|auto` | Context window in tokens, or `auto` to pick the max safe context from `MemAvailable` |
+| `--config FILE` / `--profile NAME` | Load server defaults and `[profile.NAME]` from a TOML file (see [preonstar.example.toml](docs/preonstar.example.toml)) |
+| `--plan` | Print dry-run memory and config plan (weights, KV, scratch, verdict, max safe `--ctx`) and exit without GPU init |
+| `--doctor` (`p36`) | Zero-model preflight check of host CPU, RAM, disk, `glslangValidator`, Vulkan, BC-250 governor, shaders, and models |
 | `--vision FILE` | Multimodal projector GGUF (e.g. `mmproj-Qwen4-35B-A3B-Q8_0.gguf`) |
 | `--image-max-tokens N` | Server image token cap, 1..16384 (one token = 32x32 px, default 4096). Larger images are downscaled. A request can lower it with `image_max_tokens` |
 | `--mtp-draft N` | Qwen4 MTP speculative draft depth (recommended: `5` with `--mtp-margin 1.0`) |
@@ -543,7 +550,7 @@ shaped this way and what each module owns.
 ## Documentation
 
 - [docs/README.md](docs/README.md): index of everything below.
-- [Configuration](docs/configuration.md): all flags, the KV cache, migrating from q36.
+- [Configuration](docs/configuration.md) and [preonstar.example.toml](docs/preonstar.example.toml): all flags, TOML profiles, the KV cache, migrating from q36.
 - [SealKV](docs/sealkv.md): compressed KV cache (2-4 bits) for long Qwen4 context.
 - [Server](docs/server.md) and [Agent](docs/agent.md): the two long-running programs.
 - [Backends](docs/backends.md): Vulkan and CPU requirements.

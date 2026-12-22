@@ -133,6 +133,20 @@ Non-interactive runs end with a session summary: steps, tools, reasoning and
 action tokens, recoveries, repeated calls blocked, compactions, cached prompt
 share, and prefill/decode tok/s.
 
+### Web tool (`visit_page`) SSRF guard
+
+`visit_page` accepts only `http://` and `https://` URLs (without control/whitespace
+characters) and blocks `localhost`/`*.localhost`/`*.local` hostnames as well as
+private, loopback, link-local/metadata (`169.254.0.0/16`), and multicast IPv4/IPv6
+ranges both literally and via pre-navigation DNS resolution. During headless
+Chrome navigation, CDP `Fetch.enable` (`Fetch.requestPaused`) validates
+`Document` navigations across the initial load and every 3xx redirect hop,
+failing blocked targets with `BlockedByClient`, and `location.href` is checked
+again before extraction. Set `P36_WEB_ALLOW_PRIVATE=1` for local development to
+bypass private/loopback blocking. Residual limitation: because Chrome performs
+its own DNS lookup independently of the pre-navigation `getaddrinfo` check,
+TOCTOU DNS rebinding is not completely eliminated without a local proxy.
+
 ### Remote agent
 
 ```sh

@@ -30,6 +30,14 @@ answers. `--mtp MTP.gguf --mtp-draft 2` enables the optional MTP speculative
 path for greedy decoding. It uses `--mtp-margin` as a confidence gate. It is
 currently an experimental slight-speedup path.
 
+For a zero-model environment preflight check (host CPU AVX2/FMA, `/proc/meminfo`,
+disk headroom, `glslangValidator` version, Vulkan device/features, BC-250 SMU
+governor, compiled `.spv` shaders, and local models in `./gguf/`), run:
+
+```sh
+./p36 --doctor
+```
+
 ## Thinking Modes
 
 Qwen3.6-35B-A3B and Qwen3.8-27B have distinct non-thinking and thinking modes.
@@ -187,6 +195,53 @@ conversation with the same prefix restores it instead of recomputing it.
 - **Metrics.** Chat usage gains
   `timings.system_checkpoint: {hit, tokens, restore_ms, build_ms}` when enabled.
 
+## Server Configuration File (`--config` / `--profile`)
+
+`p36-server` can load defaults and named profiles from a pure-C99 minimal TOML
+subset file via `--config FILE` and `--profile NAME` (see
+[preonstar.example.toml](preonstar.example.toml) for a BC-250 template):
+
+```sh
+./p36-server --config docs/preonstar.example.toml --profile qwen4-fast
+```
+
+- **Supported subset**: `#` comments, flat `[default]` and `[profile.<name>]`
+  tables, and scalar `key = value` entries (strings, integers, floats,
+  booleans). Nested tables, dotted keys, arrays, inline tables, multiline
+  strings, duplicate keys/sections, and unknown keys are rejected with
+  `file:line` diagnostics (max 64 KiB file, 1024 B line, 32 sections).
+- **Precedence**: `CLI flags > env vars > [profile.<name>] > [default] > built-in defaults`.
+  Specifically, `P36_MEM_GUARD_MIB`, `P36_THREADS`, `P36_VK_PREFILL_CHUNK` /
+  `P36_CPU_PREFILL_CHUNK`, and `P36_CHAT_TEMPLATE` override TOML values unless
+  the corresponding CLI flag is explicitly passed.
+- **Path resolution**: Relative paths in path keys (`model`, `vision`/`mmproj`,
+  `mtp`, `chat_template` unless keyword `off`/`none`/`false`/`0`/`default`,
+  `kv_disk_dir`, `api_key_file`, `models_dir`, `vision_dir`, `trace`) resolve
+  relative to the TOML file's directory, and `~/` expands `$HOME`.
+
+## Server Memory Planning, OOM Guard, and Resilience
+
+- **`--ctx auto`**: Estimates weight, vision, MTP, KV, recurrent, and scratch
+  memory against `/proc/meminfo` `MemAvailable` minus `guard + 256 MiB` spike
+  cushion, then selects the largest safe `--ctx` aligned to `prefill_chunk`
+  (or 1024; minimum `2048` tokens). Fails at startup if the minimum cannot fit.
+  Explicit `--ctx N` values are always honored, with a startup warning if the
+  estimate is `TIGHT` or `LIKELY OOM`.
+- **`--plan`**: Prints the full memory and config dry-run (GPU weights,
+  host-mmap PLE/embed weights, KV bytes/token, MTP/vision overhead, scratch,
+  `MemAvailable`, verdict `OK`/`TIGHT`/`LIKELY OOM`, and `max safe --ctx`) and
+  exits without initializing Vulkan or loading weights.
+- **`--mem-guard-mib N`** (default `256`, `0` disables; overrides
+  `P36_MEM_GUARD_MIB`): Refuses new inference `POST` requests
+  (`/v1/chat/completions`, `/v1/responses`, `/v1/completions`, `/v1/messages`)
+  with HTTP `503` when `/proc/meminfo` `MemAvailable` drops below `N` MiB.
+- **`--exit-on-device-loss`**: Exits with status `75` (`EX_TEMPFAIL`) once
+  Vulkan latches `VK_ERROR_DEVICE_LOST` so service supervisors (such as
+  `systemd` with `Restart=on-failure`) can restart the server cleanly.
+- **`--cors-origin ORIGIN[,ORIGIN]`**: Repeatable; implies `--cors` and
+  restricts `Access-Control-Allow-Origin` to matching `scheme://host[:port]`
+  origins (with `Vary: Origin`).
+
 ## Migrating from q36
 
 The project, its binaries, and its on-disk state were renamed from `q36` to
@@ -248,4 +303,7 @@ list of all `getenv()` variables in `src/`, see [env-vars.md](env-vars.md).
 | `P36_VK_DENSE_Q6K_DECODE` | on | `=0` disables the specialized `dense_q6k_decode` kernel and falls back to the multi-quant decode shader. |
 | `P36_VK_BF16_T8` | on | `=0` disables the 8-token-per-workgroup `matmul_bf16_t8` prefill kernel. |
 | `P36_SHADER_DIR` | repo root | Alternate root directory for compiled SPIR-V shaders (expects `$P36_SHADER_DIR/vulkan/<name>.spv`). Useful for A/B shader prototyping without rebuilding binaries. |
+| `P36_MEM_GUARD_MIB` | `256` | Host `MemAvailable` floor in MiB below which `p36-server` rejects inference `POST` requests with HTTP `503` (`0` disables; `--mem-guard-mib` wins). |
+| `P36_WEB_ALLOW_PRIVATE` | off | `=1` disables `p36-agent` `visit_page` SSRF blocking of private, loopback, and link-local addresses (local development only). |
+| `P36_LOAD_PROF` | off | `=1` (opt-in) prints model load phase timing breakdown. |
 | `P36_VK_PROF_KERNEL` | off | `=1` prints per-op and per-shader Vulkan GPU timestamp totals at exit. It adds timestamp barriers during decode, so do not use it for end-to-end decode throughput numbers. |

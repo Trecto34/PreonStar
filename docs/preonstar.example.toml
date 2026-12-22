@@ -1,0 +1,64 @@
+# PreonStar (p36-server) configuration example for an AMD BC-250 (16 GiB UMA)
+#
+# Usage:
+#   ./p36-server --config docs/preonstar.example.toml --profile qwen4-fast --plan
+#   ./p36-server --config docs/preonstar.example.toml --profile qwen4-fast
+#
+# Precedence: CLI flags > env vars > [profile.<name>] > [default] > built-in defaults.
+# Relative paths in path keys are resolved relative to this TOML file's directory.
+# Note: only flat [default] and [profile.<name>] tables with scalar values are supported.
+
+[default]
+host = "127.0.0.1"
+port = 8000
+ctx = "auto"
+
+# Disk KV checkpoint cache (survives session switches and server restarts)
+kv_disk_dir = "~/.p36/server-kv"
+kv_disk_space_mb = 8192
+kv_system_checkpoint = true
+
+# Host OOM guard and Vulkan device-loss exit (exit code 75 for systemd restart)
+mem_guard_mib = 256
+exit_on_device_loss = true
+
+# Telemetry & startup prewarming
+metrics = true
+slots = true
+warm_weights = true
+
+# Optional HTTP access & diagnostics (uncomment as needed):
+# cors_origin = "http://localhost:3000,http://127.0.0.1:5173"
+# api_key_file = "/etc/preonstar.key"
+# trace = "~/.p36/server-trace.log"
+
+[profile.qwen4-fast]
+# Download with: ./scripts/download_model.sh qwen4-bcq
+model = "../gguf/Qwen4-35B-A3B-BCQ"
+ctx = 65536
+cache_type_k = "q8_0"
+cache_type_v = "q4_0"
+prefill_chunk = 1024
+mtp_draft = 5
+mtp_margin = 1.0
+# Optional multimodal projector:
+# vision = "../gguf/mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+
+[profile.qwen4-longctx]
+# Uses SealKV compressed attention cache (K4/V2) for ~160K+ context on 16 GiB BC-250
+model = "../gguf/Qwen4-35B-A3B-BCQ"
+ctx = "auto"
+cache_type_k = "sealkv4"
+cache_type_v = "sealkv2"
+prefill_chunk = 1024
+mtp_draft = 1
+
+[profile.inkling2]
+# Download with: ./scripts/download_model.sh inkling2-bcq
+# Inkling-2-Mini defaults to affine Q4_1 KV on Vulkan (~10 KiB/tok across 8 full layers)
+model = "../gguf/Inkling-2-Mini-BCQ"
+ctx = "auto"
+prefill_chunk = 1024
+mtp_draft = 1
+# For multi-user concurrent decode (2-4 slots), set batched_session = 4 and cap ctx (e.g. 32768):
+# batched_session = 4
