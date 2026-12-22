@@ -1,6 +1,8 @@
 /* ---- --qpool option checks -------------------------------------------------------------------------------------------
  * server_qpool_check holds every refusal, so the unit tests can run it without the exit(2) of parse_options. */
 
+#include "p36_config.h"
+
 #define SERVER_QPOOL_MAX_SESSIONS 8   /* QS_MAX_SLOTS of the stage protocol */
 
 /* "HOST:PORT[,HOST:PORT]" -> number of workers (1 or 2), or 0 when the text is not that. */
@@ -179,6 +181,146 @@ static void server_add_api_key(const char *k) {
     g_api_keys[g_n_api_keys++] = xstrdup(k);
 }
 
+static void server_load_api_key_file(const char *path) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        server_log(P36_LOG_DEFAULT, "p36-server: cannot read %s: %s", path, strerror(errno));
+        exit(2);
+    }
+    char line[512];
+    while (fgets(line, sizeof(line), fp)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (line[0]) server_add_api_key(line);
+    }
+    fclose(fp);
+    if (g_n_api_keys == 0) {
+        server_log(P36_LOG_DEFAULT, "p36-server: %s holds no API key", path);
+        exit(2);
+    }
+}
+
+static void server_add_cors_origins_csv(const char *csv, const char *opt_name) {
+    char *origins = xstrdup(csv);
+    int added = 0;
+    for (char *o = strtok(origins, ","); o; o = strtok(NULL, ",")) {
+        if (!server_add_cors_origin(o)) {
+            server_log(P36_LOG_DEFAULT,
+                       "p36-server: invalid or too many %s values: %s", opt_name, o);
+            free(origins);
+            exit(2);
+        }
+        added++;
+    }
+    free(origins);
+    if (added == 0) {
+        server_log(P36_LOG_DEFAULT,
+                   "p36-server: %s requires at least one origin", opt_name);
+        exit(2);
+    }
+}
+
+static void server_apply_toml_config(server_config *c, const p36_config_data *t,
+                                     const p36_config_data *cli,
+                                     bool *cache_type_k_set, bool *cache_type_v_set) {
+    const bool is_cpu = c->engine.backend == P36_BACKEND_CPU;
+    if (!cli->has_model && t->has_model) c->engine.model_path = xstrdup(t->model);
+    if (!cli->has_host && t->has_host) c->host = xstrdup(t->host);
+    if (!cli->has_port && t->has_port) c->port = t->port;
+    if (!cli->has_ctx && t->has_ctx) {
+        c->ctx_auto = t->ctx_auto;
+        if (!t->ctx_auto) c->ctx_size = t->ctx_size;
+    }
+    if (!*cache_type_k_set && t->has_cache_type_k) {
+        if (!p36_parse_kv_cache_type(t->cache_type_k, &c->engine.cache_type_k)) {
+            server_log(P36_LOG_DEFAULT, "p36-server: invalid cache_type_k in config: %s", t->cache_type_k);
+            exit(2);
+        }
+        *cache_type_k_set = true;
+    }
+    if (!*cache_type_v_set && t->has_cache_type_v) {
+        if (!p36_parse_kv_cache_type(t->cache_type_v, &c->engine.cache_type_v)) {
+            server_log(P36_LOG_DEFAULT, "p36-server: invalid cache_type_v in config: %s", t->cache_type_v);
+            exit(2);
+        }
+        *cache_type_v_set = true;
+    }
+    if (!cli->has_prefill_chunk && t->has_prefill_chunk &&
+        !p36_config_env_prefill_chunk(is_cpu, NULL)) {
+        c->engine.prefill_chunk = t->prefill_chunk;
+    }
+    if (!cli->has_batched_session && t->has_batched_session) {
+        c->batched_sessions = t->batched_session;
+    }
+    if (!cli->has_mtp_draft && t->has_mtp_draft) c->engine.mtp_draft_tokens = t->mtp_draft;
+    if (!cli->has_mtp_margin && t->has_mtp_margin) c->engine.mtp_margin = t->mtp_margin;
+    if (!cli->has_vision && t->has_vision) c->engine.vision_path = xstrdup(t->vision);
+    if (!cli->has_mtp && t->has_mtp) c->engine.mtp_path = xstrdup(t->mtp);
+    if (!cli->has_chat_template && t->has_chat_template &&
+        !p36_config_env_chat_template(NULL)) {
+        c->engine.chat_template = xstrdup(t->chat_template);
+    }
+    if (!cli->has_kv_disk_dir && t->has_kv_disk_dir) c->kv_disk_dir = xstrdup(t->kv_disk_dir);
+    if (!cli->has_kv_disk_space_mb && t->has_kv_disk_space_mb) c->kv_disk_space_mb = t->kv_disk_space_mb;
+    if (!cli->has_kv_system_checkpoint && t->has_kv_system_checkpoint) {
+        c->kv_cache.system_checkpoint = t->kv_system_checkpoint;
+    }
+    if (!cli->has_mem_guard_mib && t->has_mem_guard_mib &&
+        !p36_config_env_mem_guard_mib(NULL)) {
+        c->mem_guard_mib = t->mem_guard_mib;
+    }
+    if (!cli->has_exit_on_device_loss && t->has_exit_on_device_loss) {
+        c->exit_on_device_loss = t->exit_on_device_loss;
+    }
+    if (!cli->has_cors && t->has_cors) c->enable_cors = t->cors;
+    if (!cli->has_cors_origin && t->has_cors_origin) {
+        c->enable_cors = true;
+        server_add_cors_origins_csv(t->cors_origin, "cors_origin");
+    }
+    if (!cli->has_api_key_file && t->has_api_key_file) {
+        server_load_api_key_file(t->api_key_file);
+    }
+    if (!cli->has_metrics && t->has_metrics) c->enable_metrics = t->metrics;
+    if (!cli->has_slots && t->has_slots) c->enable_slots = t->slots;
+    if (!cli->has_warm_weights && t->has_warm_weights) c->engine.warm_weights = t->warm_weights;
+    if (!cli->has_ssd_streaming && t->has_ssd_streaming) c->engine.ssd_streaming = t->ssd_streaming;
+    if (!cli->has_threads && t->has_threads && !p36_config_env_threads(NULL)) {
+        c->engine.n_threads = t->threads;
+    }
+    if (!c->default_temperature_set && t->has_temp) {
+        c->default_temperature = t->temp;
+        c->default_temperature_set = true;
+    }
+    if (!c->default_top_k_set && t->has_top_k) {
+        c->default_top_k = t->top_k;
+        c->default_top_k_set = true;
+    }
+    if (!c->default_top_p_set && t->has_top_p) {
+        c->default_top_p = t->top_p;
+        c->default_top_p_set = true;
+    }
+    if (!c->default_min_p_set && t->has_min_p) {
+        c->default_min_p = t->min_p;
+        c->default_min_p_set = true;
+    }
+    if (!c->default_repeat_penalty_set && t->has_repeat_penalty) {
+        c->default_repeat_penalty = t->repeat_penalty;
+        c->default_repeat_penalty_set = true;
+    }
+    if (!cli->has_alias && t->has_alias) {
+        char *alias = xstrdup(t->alias);
+        alias[strcspn(alias, ",")] = '\0';
+        if (alias[0]) g_model_alias = alias;
+        else free(alias);
+    }
+    if (!cli->has_models_dir && t->has_models_dir) {
+        c->models_dirs[c->n_models_dirs++] = xstrdup(t->models_dir);
+    }
+    if (!cli->has_vision_dir && t->has_vision_dir) {
+        c->vision_dirs[c->n_vision_dirs++] = xstrdup(t->vision_dir);
+    }
+    if (!cli->has_trace && t->has_trace) c->trace_path = xstrdup(t->trace);
+}
+
 static server_config parse_options(int argc, char **argv) {
     server_config c = {
         .engine = {
@@ -205,13 +347,21 @@ static server_config parse_options(int argc, char **argv) {
     bool cache_type_k_set = false;
     bool cache_type_v_set = false;
     bool show_help = false;
+    const char *config_path = NULL;
+    const char *profile_name = NULL;
+    p36_config_data cli_set = {0};
     uint32_t image_min_tokens = P36_IMAGE_MIN_TOKENS_DEFAULT, image_max_tokens = P36_IMAGE_MAX_TOKENS_DEFAULT;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
             show_help = true;
+        } else if (!strcmp(arg, "--config")) {
+            config_path = need_arg(&i, argc, argv, arg);
+        } else if (!strcmp(arg, "--profile")) {
+            profile_name = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "-m") || !strcmp(arg, "--model")) {
             c.engine.model_path = need_arg(&i, argc, argv, arg);
+            cli_set.has_model = true;
         } else if (!strcmp(arg, "--pool-connect")) {
             c.engine.pool_connect = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--pool-spare")) {
@@ -258,8 +408,10 @@ static server_config parse_options(int argc, char **argv) {
             c.engine.qpool_parity = true;
         } else if (!strcmp(arg, "--chat-template") || !strcmp(arg, "--chat-template-file")) {
             c.engine.chat_template = need_arg(&i, argc, argv, arg);
+            cli_set.has_chat_template = true;
         } else if (!strcmp(arg, "--vision") || !strcmp(arg, "--mmproj")) {
             c.engine.vision_path = need_arg(&i, argc, argv, arg);
+            cli_set.has_vision = true;
         } else if (!strcmp(arg, "--harmonic-sidecar")) {
             c.engine.harmonic_sidecar = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--harmonic-mode")) {
@@ -277,10 +429,13 @@ static server_config parse_options(int argc, char **argv) {
             c.engine.harmonic_share_cache = true;
         } else if (!strcmp(arg, "--mtp")) {
             c.engine.mtp_path = need_arg(&i, argc, argv, arg);
+            cli_set.has_mtp = true;
         } else if (!strcmp(arg, "--mtp-draft")) {
             c.engine.mtp_draft_tokens = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
+            cli_set.has_mtp_draft = true;
         } else if (!strcmp(arg, "--mtp-margin")) {
             c.engine.mtp_margin = parse_float_arg(need_arg(&i, argc, argv, arg), arg, 0.0f, 1000.0f);
+            cli_set.has_mtp_margin = true;
         } else if (!strcmp(arg, "--lookup-order")) {
             c.engine.lookup_order = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--lookup-k")) {
@@ -294,6 +449,7 @@ static server_config parse_options(int argc, char **argv) {
                 c.ctx_auto = false;
                 c.ctx_size = parse_int_arg(v, arg);
             }
+            cli_set.has_ctx = true;
         } else if (!strcmp(arg, "-ctk") || !strcmp(arg, "--cache-type-k")) {
             if (!p36_parse_kv_cache_type(need_arg(&i, argc, argv, arg), &c.engine.cache_type_k)) {
                 server_log(P36_LOG_DEFAULT, "p36-server: invalid cache type for %s", arg);
@@ -340,6 +496,7 @@ static server_config parse_options(int argc, char **argv) {
             c.default_repeat_penalty_set = true;
         } else if (!strcmp(arg, "-t") || !strcmp(arg, "--threads")) {
             c.engine.n_threads = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
+            cli_set.has_threads = true;
         } else if (!strcmp(arg, "--f32-fast-wide")) {
             p36_set_gpu_fast_path_env("P36_VK_F32_FAST_WIDE", "1");
         } else if (!strcmp(arg, "--attn-span")) {
@@ -350,22 +507,27 @@ static server_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--prefill-chunk")) {
             c.engine.prefill_chunk = (uint32_t)parse_int_arg(
                     need_arg(&i, argc, argv, arg), arg);
+            cli_set.has_prefill_chunk = true;
         } else if (!strcmp(arg, "--host")) {
             c.host = need_arg(&i, argc, argv, arg);
+            cli_set.has_host = true;
         } else if (!strcmp(arg, "--port")) {
             c.port = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
             if (c.port > 65535) {
                 server_log(P36_LOG_DEFAULT, "p36-server: invalid value for --port: %d (must be 1..65535)", c.port);
                 exit(2);
             }
+            cli_set.has_port = true;
         } else if (!strcmp(arg, "--trace")) {
             c.trace_path = need_arg(&i, argc, argv, arg);
+            cli_set.has_trace = true;
         } else if (!strcmp(arg, "-v") || !strcmp(arg, "--verbose") || !strcmp(arg, "--log-verbose")) {
             if (g_log_level < 1) g_log_level = 1;
         } else if (!strcmp(arg, "--debug")) {
             g_log_level = 2;
         } else if (!strcmp(arg, "--batched-session")) {
             c.batched_sessions = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
+            cli_set.has_batched_session = true;
         } else if (!strcmp(arg, "--image-max-tokens")) {
             if (!server_parse_image_tokens_arg(need_arg(&i, argc, argv, arg), &image_max_tokens)) {
                 server_log(P36_LOG_DEFAULT, "p36-server: invalid value for %s (1..%u)", arg, P36_IMAGE_MAX_TOKENS_LIMIT);
@@ -382,54 +544,32 @@ static server_config parse_options(int argc, char **argv) {
             /* Comma-separated, as llama-server takes it. */
             char *keys = xstrdup(need_arg(&i, argc, argv, arg));
             for (char *k = strtok(keys, ","); k; k = strtok(NULL, ",")) server_add_api_key(k);
+            cli_set.has_api_key_file = true;
         } else if (!strcmp(arg, "--api-key-file")) {
-            const char *path = need_arg(&i, argc, argv, arg);
-            FILE *fp = fopen(path, "r");
-            if (!fp) {
-                server_log(P36_LOG_DEFAULT, "p36-server: cannot read %s: %s", path, strerror(errno));
-                exit(2);
-            }
-            char line[512];
-            while (fgets(line, sizeof(line), fp)) {
-                line[strcspn(line, "\r\n")] = '\0';
-                if (line[0]) server_add_api_key(line);
-            }
-            fclose(fp);
-            if (g_n_api_keys == 0) {
-                server_log(P36_LOG_DEFAULT, "p36-server: %s holds no API key", path);
-                exit(2);
-            }
+            server_load_api_key_file(need_arg(&i, argc, argv, arg));
+            cli_set.has_api_key_file = true;
         } else if (!strcmp(arg, "--cors")) {
             c.enable_cors = true;
+            cli_set.has_cors = true;
         } else if (!strcmp(arg, "--cors-origin")) {
             c.enable_cors = true;
-            char *origins = xstrdup(need_arg(&i, argc, argv, arg));
-            int added = 0;
-            for (char *o = strtok(origins, ","); o; o = strtok(NULL, ",")) {
-                if (!server_add_cors_origin(o)) {
-                    server_log(P36_LOG_DEFAULT,
-                               "p36-server: invalid or too many --cors-origin values: %s", o);
-                    free(origins);
-                    exit(2);
-                }
-                added++;
-            }
-            free(origins);
-            if (added == 0) {
-                server_log(P36_LOG_DEFAULT,
-                           "p36-server: --cors-origin requires at least one origin");
-                exit(2);
-            }
+            server_add_cors_origins_csv(need_arg(&i, argc, argv, arg), "--cors-origin");
+            cli_set.has_cors = true;
+            cli_set.has_cors_origin = true;
         } else if (!strcmp(arg, "--metrics")) {
             c.enable_metrics = true;
+            cli_set.has_metrics = true;
         } else if (!strcmp(arg, "--slots")) {
             c.enable_slots = true;
+            cli_set.has_slots = true;
         } else if (!strcmp(arg, "--no-slots")) {
             c.enable_slots = false;
+            cli_set.has_slots = true;
         } else if (!strcmp(arg, "--nothink") || !strcmp(arg, "--no-think")) {
             g_force_nothink = true;
         } else if (!strcmp(arg, "--kv-disk-dir")) {
             c.kv_disk_dir = need_arg(&i, argc, argv, arg);
+            cli_set.has_kv_disk_dir = true;
         } else if (!strcmp(arg, "--models-dir") || !strcmp(arg, "--models")) {
             /* One or more directories: --models A B C (repeatable). */
             int first = c.n_models_dirs;
@@ -438,6 +578,7 @@ static server_config parse_options(int argc, char **argv) {
                 c.models_dirs[c.n_models_dirs++] = argv[++i];
             }
             if (c.n_models_dirs == first) die("--models requires a directory");
+            cli_set.has_models_dir = true;
         } else if (!strcmp(arg, "--vision-dir")) {
             int first = c.n_vision_dirs;
             while (i + 1 < argc && argv[i + 1][0] != '-') {
@@ -445,6 +586,7 @@ static server_config parse_options(int argc, char **argv) {
                 c.vision_dirs[c.n_vision_dirs++] = argv[++i];
             }
             if (c.n_vision_dirs == first) die("--vision-dir requires a directory");
+            cli_set.has_vision_dir = true;
         } else if (!strcmp(arg, "--vision-for")) {
             const char *v = need_arg(&i, argc, argv, arg);
             if (!strchr(v, '=')) die("--vision-for expects MODEL_ID=FILE");
@@ -452,8 +594,10 @@ static server_config parse_options(int argc, char **argv) {
             c.vision_for[c.n_vision_for++] = v;
         } else if (!strcmp(arg, "--kv-disk-space-mb")) {
             c.kv_disk_space_mb = (uint64_t)parse_int_arg(need_arg(&i, argc, argv, arg), arg);
+            cli_set.has_kv_disk_space_mb = true;
         } else if (!strcmp(arg, "--kv-system-checkpoint")) {
             c.kv_cache.system_checkpoint = true;
+            cli_set.has_kv_system_checkpoint = true;
         } else if (!strcmp(arg, "--kv-cache-min-tokens")) {
             c.kv_cache.min_tokens = parse_int_arg(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--kv-cache-cold-max-tokens")) {
@@ -474,6 +618,7 @@ static server_config parse_options(int argc, char **argv) {
             c.engine.quality = true;
         } else if (!strcmp(arg, "--ssd-streaming")) {
             c.engine.ssd_streaming = true;
+            cli_set.has_ssd_streaming = true;
         } else if (!strcmp(arg, "--ssd-streaming-cold")) {
             c.engine.ssd_streaming_cold = true;
         } else if (!strcmp(arg, "--ssd-streaming-cache-experts")) {
@@ -492,6 +637,7 @@ static server_config parse_options(int argc, char **argv) {
             c.engine.ssd_streaming_full_layers = (uint32_t)
                 parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
             c.engine.ssd_streaming_full_layers_set = true;
+            cli_set.has_ssd_streaming = true;
         } else if (!strcmp(arg, "--ssd-streaming-preload-experts")) {
             c.engine.ssd_streaming_preload_experts = (uint32_t)
                 parse_int_arg(need_arg(&i, argc, argv, arg), arg);
@@ -512,6 +658,7 @@ static server_config parse_options(int argc, char **argv) {
             directional_steering_scale_set = true;
         } else if (!strcmp(arg, "--warm-weights")) {
             c.engine.warm_weights = true;
+            cli_set.has_warm_weights = true;
         } else if (!strcmp(arg, "--vulkan")) {
             c.engine.backend = P36_BACKEND_VULKAN;
         } else if (!strcmp(arg, "--backend")) {
@@ -538,12 +685,14 @@ static server_config parse_options(int argc, char **argv) {
             char *alias = xstrdup(need_arg(&i, argc, argv, arg));
             alias[strcspn(alias, ",")] = '\0';
             g_model_alias = alias[0] ? alias : NULL;
+            cli_set.has_alias = true;
         } else if (!strcmp(arg, "-np") || !strcmp(arg, "--parallel")) {
             /* llama.cpp slots = p36 batched sessions; 1 and -1 (auto) keep one. */
             const char *v = need_arg(&i, argc, argv, arg);
             if (strcmp(v, "-1") && strcmp(v, "1")) {
                 int n = parse_int_arg(v, arg);
                 if (!c.batched_sessions) c.batched_sessions = c.llama_parallel = n;
+                cli_set.has_batched_session = true;
             }
         } else if (!strcmp(arg, "--chat-template-kwargs")) {
             const char *v = need_arg(&i, argc, argv, arg);
@@ -570,8 +719,10 @@ static server_config parse_options(int argc, char **argv) {
             c.plan_only = true;
         } else if (!strcmp(arg, "--mem-guard-mib")) {
             c.mem_guard_mib = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
+            cli_set.has_mem_guard_mib = true;
         } else if (!strcmp(arg, "--exit-on-device-loss")) {
             c.exit_on_device_loss = true;
+            cli_set.has_exit_on_device_loss = true;
         } else if (!strcmp(arg, "--cuda")) {
             server_log(P36_LOG_DEFAULT, "p36-server: %s is not supported; use --vulkan or --cpu", arg);
             exit(2);
@@ -579,6 +730,22 @@ static server_config parse_options(int argc, char **argv) {
             server_log(P36_LOG_DEFAULT, "p36-server: unknown option: %s", arg);
             usage(stderr);
             exit(2);
+        }
+    }
+    if (!show_help) {
+        if (profile_name && !config_path) {
+            server_log(P36_LOG_DEFAULT, "p36-server: --profile requires --config FILE");
+            exit(2);
+        }
+        if (config_path) {
+            p36_config_data toml = {0};
+            char cfg_err[512];
+            if (!p36_config_load_file(config_path, profile_name, &toml, cfg_err, sizeof(cfg_err))) {
+                server_log(P36_LOG_DEFAULT, "p36-server: %s", cfg_err);
+                exit(2);
+            }
+            server_apply_toml_config(&c, &toml, &cli_set, &cache_type_k_set, &cache_type_v_set);
+            p36_config_free(&toml);
         }
     }
     if (c.engine.pool_connect && !show_help) {
