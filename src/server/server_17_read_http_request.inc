@@ -791,6 +791,356 @@ static void client_done(server *s) {
 
 static void set_client_socket_nonblocking(int fd);
 
+#define P36_TOKENIZE_MAX_CONTENT (1024u * 1024u)
+#define P36_TOKENIZE_MAX_BODY (8u * 1024u * 1024u)
+#define P36_DETOKENIZE_MAX_TOKENS 131072
+#define P36_DETOKENIZE_MAX_BODY (4u * 1024u * 1024u)
+#define P36_APPLY_TEMPLATE_MAX_BODY (8u * 1024u * 1024u)
+
+typedef struct {
+    int (*vocab_size)(p36_engine *e);
+    void (*chat_begin)(p36_engine *e, p36_tokens *out);
+    void (*tokenize_text)(p36_engine *e, const char *text, p36_tokens *out);
+    void (*tokenize_rendered)(p36_engine *e, const char *text, p36_tokens *out);
+    char *(*token_text)(p36_engine *e, int token, size_t *len);
+} server_tok_ops;
+
+static const server_tok_ops server_default_tok_ops = {
+    .vocab_size = p36_engine_vocab_size,
+    .chat_begin = p36_chat_begin,
+    .tokenize_text = p36_tokenize_text,
+    .tokenize_rendered = p36_tokenize_rendered_chat,
+    .token_text = p36_token_text,
+};
+
+static bool json_strict_int(const char **p, int *out) {
+    double v = 0.0;
+    if (!json_number(p, &v)) return false;
+    if (!isfinite(v) || v != floor(v) || v < (double)INT_MIN || v > (double)INT_MAX)
+        return false;
+    *out = (int)v;
+    return true;
+}
+
+static bool parse_tokenize_request(const char *body, size_t body_len,
+                                   char **content_out, bool *add_special_out,
+                                   bool *parse_special_out, bool *with_pieces_out,
+                                   int *http_status_out, char *err, size_t errlen) {
+    *content_out = NULL;
+    *add_special_out = false;
+    *parse_special_out = false;
+    *with_pieces_out = false;
+    *http_status_out = 400;
+
+    if (body_len > P36_TOKENIZE_MAX_BODY) {
+        *http_status_out = 413;
+        snprintf(err, errlen, "request body exceeds maximum allowed size");
+        return false;
+    }
+
+    const char *p = body ? body : "";
+    bool got_content = false;
+    char *content = NULL;
+    bool add_special = false;
+    bool parse_special = false;
+    bool with_pieces = false;
+
+    json_ws(&p);
+    if (*p != '{') goto bad_json;
+    p++;
+    json_ws(&p);
+    if (*p != '}') {
+        for (;;) {
+            char *key = NULL;
+            if (!json_string(&p, &key)) goto bad_json;
+            json_ws(&p);
+            if (*p != ':') {
+                free(key);
+                goto bad_json;
+            }
+            p++;
+            json_ws(&p);
+            if (!strcmp(key, "content")) {
+                if (*p != '"') {
+                    free(key);
+                    snprintf(err, errlen, "content must be a string");
+                    goto fail;
+                }
+                if (!json_string_replace(&p, &content)) {
+                    free(key);
+                    goto bad_json;
+                }
+                got_content = true;
+            } else if (!strcmp(key, "add_special")) {
+                if (!json_bool(&p, &add_special)) {
+                    free(key);
+                    snprintf(err, errlen, "add_special must be a boolean");
+                    goto fail;
+                }
+            } else if (!strcmp(key, "parse_special")) {
+                if (!json_bool(&p, &parse_special)) {
+                    free(key);
+                    snprintf(err, errlen, "parse_special must be a boolean");
+                    goto fail;
+                }
+            } else if (!strcmp(key, "with_pieces")) {
+                if (!json_bool(&p, &with_pieces)) {
+                    free(key);
+                    snprintf(err, errlen, "with_pieces must be a boolean");
+                    goto fail;
+                }
+            } else if (!json_skip_value(&p)) {
+                free(key);
+                goto bad_json;
+            }
+            free(key);
+            json_ws(&p);
+            if (*p == '}') break;
+            if (*p != ',') goto bad_json;
+            p++;
+            json_ws(&p);
+        }
+    }
+    p++;
+    json_ws(&p);
+    if (*p != '\0') goto bad_json;
+
+    if (!got_content) {
+        snprintf(err, errlen, "missing content");
+        goto fail;
+    }
+    if (strlen(content) > P36_TOKENIZE_MAX_CONTENT) {
+        *http_status_out = 413;
+        snprintf(err, errlen, "content exceeds 1 MiB limit");
+        goto fail;
+    }
+
+    *content_out = content;
+    *add_special_out = add_special;
+    *parse_special_out = parse_special;
+    *with_pieces_out = with_pieces;
+    return true;
+
+bad_json:
+    snprintf(err, errlen, "invalid JSON request");
+fail:
+    free(content);
+    return false;
+}
+
+static bool parse_detokenize_request(const char *body, size_t body_len,
+                                     int n_vocab, p36_tokens *tokens_out,
+                                     int *http_status_out,
+                                     char *err, size_t errlen) {
+    memset(tokens_out, 0, sizeof(*tokens_out));
+    *http_status_out = 400;
+
+    if (body_len > P36_DETOKENIZE_MAX_BODY) {
+        *http_status_out = 413;
+        snprintf(err, errlen, "request body exceeds maximum allowed size");
+        return false;
+    }
+
+    const char *p = body ? body : "";
+    bool got_tokens = false;
+    p36_tokens tokens = {0};
+
+    json_ws(&p);
+    if (*p != '{') goto bad_json;
+    p++;
+    json_ws(&p);
+    if (*p != '}') {
+        for (;;) {
+            char *key = NULL;
+            if (!json_string(&p, &key)) goto bad_json;
+            json_ws(&p);
+            if (*p != ':') {
+                free(key);
+                goto bad_json;
+            }
+            p++;
+            json_ws(&p);
+            if (!strcmp(key, "tokens")) {
+                free(key);
+                p36_tokens_free(&tokens);
+                memset(&tokens, 0, sizeof(tokens));
+                if (*p != '[') {
+                    snprintf(err, errlen, "tokens must be an array of integers");
+                    goto fail;
+                }
+                p++;
+                json_ws(&p);
+                if (*p != ']') {
+                    for (;;) {
+                        int id = 0;
+                        if (!json_strict_int(&p, &id)) {
+                            snprintf(err, errlen, "tokens must be an array of integers");
+                            goto fail;
+                        }
+                        if (id < 0 || id >= n_vocab) {
+                            snprintf(err, errlen,
+                                     "token id %d out of vocabulary range [0, %d)",
+                                     id, n_vocab);
+                            goto fail;
+                        }
+                        if (tokens.len >= P36_DETOKENIZE_MAX_TOKENS) {
+                            snprintf(err, errlen, "too many tokens; maximum is %d",
+                                     P36_DETOKENIZE_MAX_TOKENS);
+                            goto fail;
+                        }
+                        p36_tokens_push(&tokens, id);
+                        json_ws(&p);
+                        if (*p == ']') break;
+                        if (*p != ',') goto bad_json;
+                        p++;
+                        json_ws(&p);
+                    }
+                }
+                p++;
+                got_tokens = true;
+            } else {
+                bool skipped = json_skip_value(&p);
+                free(key);
+                if (!skipped) goto bad_json;
+            }
+            json_ws(&p);
+            if (*p == '}') break;
+            if (*p != ',') goto bad_json;
+            p++;
+            json_ws(&p);
+        }
+    }
+    p++;
+    json_ws(&p);
+    if (*p != '\0') goto bad_json;
+
+    if (!got_tokens) {
+        snprintf(err, errlen, "missing tokens");
+        goto fail;
+    }
+
+    *tokens_out = tokens;
+    return true;
+
+bad_json:
+    snprintf(err, errlen, "invalid JSON request");
+fail:
+    p36_tokens_free(&tokens);
+    return false;
+}
+
+/* Engine vocab/tokenization/template-render calls only read immutable state set
+ * during p36_engine_open and freed only under swap_lock wrlock or shutdown. */
+static bool handle_tokenize_ex(p36_engine *e, const server_tok_ops *ops,
+                               int fd, const http_request *hr) {
+    if (!e || !ops) return http_error(fd, 503, "no model currently loaded");
+    char *content = NULL;
+    bool add_special = false;
+    bool parse_special = false;
+    bool with_pieces = false;
+    int status = 400;
+    char err[160];
+    if (!parse_tokenize_request(hr->body, hr->body_len, &content, &add_special,
+                                &parse_special, &with_pieces, &status,
+                                err, sizeof(err))) {
+        return http_error(fd, status, err);
+    }
+
+    p36_tokens tokens = {0};
+    if (add_special && ops->chat_begin) ops->chat_begin(e, &tokens);
+    if (parse_special) ops->tokenize_rendered(e, content, &tokens);
+    else ops->tokenize_text(e, content, &tokens);
+    free(content);
+
+    buf b = {0};
+    buf_puts(&b, "{\"tokens\":[");
+    for (int i = 0; i < tokens.len; i++) {
+        if (i) buf_putc(&b, ',');
+        if (with_pieces) {
+            size_t plen = 0;
+            char *piece = ops->token_text(e, tokens.v[i], &plen);
+            buf_printf(&b, "{\"id\":%d,\"piece\":", tokens.v[i]);
+            json_escape_n(&b, piece ? piece : "", piece ? plen : 0);
+            buf_putc(&b, '}');
+            free(piece);
+        } else {
+            buf_printf(&b, "%d", tokens.v[i]);
+        }
+    }
+    buf_puts(&b, "]}\n");
+    p36_tokens_free(&tokens);
+    bool ok = http_response(fd, 200, "application/json", b.ptr);
+    buf_free(&b);
+    return ok;
+}
+
+static bool handle_tokenize(server *s, int fd, const http_request *hr) {
+    return handle_tokenize_ex(s ? s->engine : NULL, &server_default_tok_ops, fd, hr);
+}
+
+static bool handle_detokenize_ex(p36_engine *e, const server_tok_ops *ops,
+                                 int fd, const http_request *hr) {
+    if (!e || !ops) return http_error(fd, 503, "no model currently loaded");
+    char err[160];
+    int status = 400;
+    p36_tokens tokens = {0};
+    const int n_vocab = ops->vocab_size(e);
+    if (!parse_detokenize_request(hr->body, hr->body_len, n_vocab,
+                                  &tokens, &status, err, sizeof(err))) {
+        return http_error(fd, status, err);
+    }
+
+    buf text = {0};
+    for (int i = 0; i < tokens.len; i++) {
+        size_t plen = 0;
+        char *piece = ops->token_text(e, tokens.v[i], &plen);
+        if (piece && plen) buf_append(&text, piece, plen);
+        free(piece);
+    }
+    p36_tokens_free(&tokens);
+
+    buf b = {0};
+    buf_puts(&b, "{\"content\":");
+    json_escape_n(&b, text.ptr ? text.ptr : "", text.len);
+    buf_puts(&b, "}\n");
+    buf_free(&text);
+    bool ok = http_response(fd, 200, "application/json", b.ptr);
+    buf_free(&b);
+    return ok;
+}
+
+static bool handle_detokenize(server *s, int fd, const http_request *hr) {
+    return handle_detokenize_ex(s ? s->engine : NULL, &server_default_tok_ops, fd, hr);
+}
+
+static bool handle_apply_template_ex(p36_engine *e, server *s, int fd,
+                                     const http_request *hr) {
+    if (hr->body_len > P36_APPLY_TEMPLATE_MAX_BODY) {
+        return http_error(fd, 413, "request body exceeds maximum allowed size");
+    }
+    request req;
+    char err[160];
+    const int def_tokens = s ? s->default_tokens : 1024;
+    const int ctx_size = s ? p36_session_ctx(s->session) : 0;
+    if (!parse_chat_request_ex(e, s, hr->body, def_tokens, ctx_size,
+                               true, true, &req, err, sizeof(err))) {
+        return http_error(fd, 400, err);
+    }
+    buf b = {0};
+    buf_puts(&b, "{\"prompt\":");
+    json_escape(&b, req.prompt_text ? req.prompt_text : "");
+    buf_puts(&b, "}\n");
+    request_free(&req);
+    bool ok = http_response(fd, 200, "application/json", b.ptr);
+    buf_free(&b);
+    return ok;
+}
+
+static bool handle_apply_template(server *s, int fd, const http_request *hr) {
+    if (!s || !s->engine) return http_error(fd, 503, "no model currently loaded");
+    return handle_apply_template_ex(s->engine, s, fd, hr);
+}
+
 static void *client_main(void *arg) {
     client_arg *ca = arg;
     server *s = ca->srv;
@@ -932,6 +1282,21 @@ static void *client_main(void *arg) {
              server_model_id(s->engine));
     if (!strcmp(hr.method, "GET") && !strcmp(hr.path, model_path)) {
         send_model(s, fd);
+        http_request_free(&hr);
+        goto done;
+    }
+    if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/tokenize")) {
+        handle_tokenize(s, fd, &hr);
+        http_request_free(&hr);
+        goto done;
+    }
+    if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/detokenize")) {
+        handle_detokenize(s, fd, &hr);
+        http_request_free(&hr);
+        goto done;
+    }
+    if (!strcmp(hr.method, "POST") && !strcmp(hr.path, "/apply-template")) {
+        handle_apply_template(s, fd, &hr);
         http_request_free(&hr);
         goto done;
     }

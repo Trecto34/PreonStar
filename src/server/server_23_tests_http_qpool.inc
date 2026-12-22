@@ -918,6 +918,429 @@ static void test_telemetry_p36_metrics_suite(void) {
     pthread_mutex_destroy(&s.mu);
 }
 
+static int test_mock_vocab_size(p36_engine *e) {
+    (void)e;
+    return 100;
+}
+
+static void test_mock_chat_begin(p36_engine *e, p36_tokens *out) {
+    (void)e;
+    p36_tokens_push(out, 1);
+}
+
+static void test_mock_tokenize_text(p36_engine *e, const char *text, p36_tokens *out) {
+    (void)e;
+    if (!text || !text[0]) return;
+    p36_tokens_push(out, 10);
+    if (strlen(text) > 2) p36_tokens_push(out, 11);
+}
+
+static void test_mock_tokenize_rendered(p36_engine *e, const char *text, p36_tokens *out) {
+    (void)e;
+    if (!text) return;
+    if (strstr(text, "<|im_start|>")) p36_tokens_push(out, 99);
+    else if (text[0]) p36_tokens_push(out, 10);
+}
+
+static char *test_mock_token_text(p36_engine *e, int token, size_t *len) {
+    (void)e;
+    if (token == 10) {
+        const char *s = "hi\n\"x\"\\";
+        if (len) *len = strlen(s);
+        return xstrdup(s);
+    }
+    if (token == 11) {
+        char *s = xmalloc(3);
+        s[0] = '\t';
+        s[1] = '\0';
+        s[2] = '\x01';
+        if (len) *len = 2;
+        return s;
+    }
+    if (token == 12) {
+        char *s = xmalloc(3);
+        s[0] = 'a';
+        s[1] = '\0';
+        s[2] = 'b';
+        if (len) *len = 3;
+        return s;
+    }
+    if (token == 99) {
+        const char *s = "<|im_start|>";
+        if (len) *len = strlen(s);
+        return xstrdup(s);
+    }
+    if (len) *len = 0;
+    return xstrdup("");
+}
+
+static const server_tok_ops test_mock_tok_ops = {
+    .vocab_size = test_mock_vocab_size,
+    .chat_begin = test_mock_chat_begin,
+    .tokenize_text = test_mock_tokenize_text,
+    .tokenize_rendered = test_mock_tokenize_rendered,
+    .token_text = test_mock_token_text,
+};
+
+static char *test_run_tok_endpoint(int (*fn)(p36_engine *, const server_tok_ops *,
+                                             int, const http_request *),
+                                   p36_engine *e, const char *body) {
+    int sv[2] = {-1, -1};
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    if (sv[0] < 0 || sv[1] < 0) return xstrdup("");
+    http_request hr = {0};
+    hr.body = body ? xstrdup(body) : NULL;
+    hr.body_len = body ? strlen(body) : 0;
+    TEST_ASSERT(fn(e, &test_mock_tok_ops, sv[0], &hr));
+    http_request_free(&hr);
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    close(sv[0]);
+    close(sv[1]);
+    return out;
+}
+
+static int test_call_tokenize(p36_engine *e, const server_tok_ops *ops,
+                              int fd, const http_request *hr) {
+    return handle_tokenize_ex(e, ops, fd, hr) ? 1 : 0;
+}
+
+static int test_call_detokenize(p36_engine *e, const server_tok_ops *ops,
+                                int fd, const http_request *hr) {
+    return handle_detokenize_ex(e, ops, fd, hr) ? 1 : 0;
+}
+
+static void test_tokenize_detokenize_apply_template_endpoints(void) {
+    char *content = NULL;
+    bool add_special = false, parse_special = false, with_pieces = false;
+    int status = 0;
+    char err[160];
+
+    /* 1. /tokenize request parsing & validation */
+    const char *tok_ok = "{\"content\":\"hello\",\"model\":\"ignored\"}";
+    TEST_ASSERT(parse_tokenize_request(tok_ok, strlen(tok_ok), &content,
+                                       &add_special, &parse_special,
+                                       &with_pieces, &status, err, sizeof(err)));
+    TEST_ASSERT(content && !strcmp(content, "hello"));
+    TEST_ASSERT(!add_special && !parse_special && !with_pieces);
+    free(content);
+
+    const char *tok_bad[] = {
+        "{}",
+        "[]",
+        "{\"content\":123}",
+        "{\"content\":null}",
+        "{\"content\":\"a\",\"add_special\":\"true\"}",
+        "{\"content\":\"a\",\"parse_special\":1}",
+        "{\"content\":\"a\",\"with_pieces\":[]}",
+        "{\"content\":\"a\",}",
+        "{\"content\":\"a\"} extra",
+    };
+    for (size_t i = 0; i < sizeof(tok_bad) / sizeof(tok_bad[0]); i++) {
+        TEST_ASSERT(!parse_tokenize_request(tok_bad[i], strlen(tok_bad[i]),
+                                            &content, &add_special, &parse_special,
+                                            &with_pieces, &status, err, sizeof(err)));
+        TEST_ASSERT(status == 400);
+        TEST_ASSERT(content == NULL);
+    }
+
+    /* Exact 1 MiB content allowed; 1 MiB + 1 rejected with HTTP 413 */
+    size_t one_mib = P36_TOKENIZE_MAX_CONTENT;
+    buf big = {0};
+    buf_puts(&big, "{\"content\":\"");
+    for (size_t i = 0; i < one_mib; i++) buf_putc(&big, 'a');
+    buf_puts(&big, "\"}");
+    TEST_ASSERT(parse_tokenize_request(big.ptr, big.len, &content,
+                                       &add_special, &parse_special,
+                                       &with_pieces, &status, err, sizeof(err)));
+    TEST_ASSERT(content && strlen(content) == one_mib);
+    free(content);
+    buf_free(&big);
+
+    buf too_big = {0};
+    buf_puts(&too_big, "{\"content\":\"");
+    for (size_t i = 0; i < one_mib + 1; i++) buf_putc(&too_big, 'a');
+    buf_puts(&too_big, "\"}");
+    TEST_ASSERT(!parse_tokenize_request(too_big.ptr, too_big.len, &content,
+                                        &add_special, &parse_special,
+                                        &with_pieces, &status, err, sizeof(err)));
+    TEST_ASSERT(status == 413);
+    buf_free(&too_big);
+
+    TEST_ASSERT(!parse_tokenize_request("{}", P36_TOKENIZE_MAX_BODY + 1, &content,
+                                        &add_special, &parse_special,
+                                        &with_pieces, &status, err, sizeof(err)));
+    TEST_ASSERT(status == 413);
+
+    /* 2. /tokenize HTTP responses & JSON escaping */
+    p36_engine *fake_eng = (p36_engine *)0x1;
+    char *out = test_run_tok_endpoint(test_call_tokenize, fake_eng,
+                                      "{\"content\":\"hi\"}");
+    TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+    TEST_ASSERT(strstr(out, "{\"tokens\":[10]}") != NULL);
+    free(out);
+
+    out = test_run_tok_endpoint(test_call_tokenize, fake_eng,
+                                "{\"content\":\"<|im_start|>\",\"add_special\":true,"
+                                "\"parse_special\":true,\"with_pieces\":true}");
+    TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+    TEST_ASSERT(strstr(out, "{\"id\":1,\"piece\":\"\"}") != NULL);
+    TEST_ASSERT(strstr(out, "{\"id\":99,\"piece\":\"<|im_start|>\"}") != NULL);
+    free(out);
+
+    out = test_run_tok_endpoint(test_call_tokenize, fake_eng,
+                                "{\"content\":\"abcd\",\"with_pieces\":true}");
+    TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+    TEST_ASSERT(strstr(out, "\"piece\":\"hi\\n\\\"x\\\"\\\\\"") != NULL);
+    TEST_ASSERT(strstr(out, "\"piece\":\"\\t\\u0000\"") != NULL);
+    free(out);
+
+    out = test_run_tok_endpoint(test_call_tokenize, fake_eng, "{}");
+    TEST_ASSERT(strstr(out, "HTTP/1.1 400 Bad Request") != NULL);
+    free(out);
+
+    /* 3. /detokenize validation & responses */
+    p36_tokens toks = {0};
+    TEST_ASSERT(parse_detokenize_request("{\"tokens\":[]}", 13, 100, &toks,
+                                         &status, err, sizeof(err)));
+    TEST_ASSERT(toks.len == 0);
+    p36_tokens_free(&toks);
+
+    const char *detok_bad[] = {
+        "{}",
+        "{\"tokens\":\"12\"}",
+        "{\"tokens\":null}",
+        "{\"tokens\":[\"1\"]}",
+        "{\"tokens\":[1.5]}",
+        "{\"tokens\":[true]}",
+        "{\"tokens\":[null]}",
+        "{\"tokens\":[999999999999]}",
+        "{\"tokens\":[1,-1]}",
+        "{\"tokens\":[100]}",
+        "{\"tokens\":[1,]}",
+        "{\"tokens\":[1]} trailing",
+    };
+    for (size_t i = 0; i < sizeof(detok_bad) / sizeof(detok_bad[0]); i++) {
+        TEST_ASSERT(!parse_detokenize_request(detok_bad[i], strlen(detok_bad[i]),
+                                              100, &toks, &status, err, sizeof(err)));
+        TEST_ASSERT(status == 400);
+        TEST_ASSERT(toks.len == 0);
+    }
+
+    /* Detokenize array cap > 131072 */
+    buf many = {0};
+    buf_puts(&many, "{\"tokens\":[");
+    for (int i = 0; i <= P36_DETOKENIZE_MAX_TOKENS; i++) {
+        if (i) buf_putc(&many, ',');
+        buf_putc(&many, '1');
+    }
+    buf_puts(&many, "]}");
+    TEST_ASSERT(!parse_detokenize_request(many.ptr, many.len, 100, &toks,
+                                          &status, err, sizeof(err)));
+    TEST_ASSERT(status == 400);
+    buf_free(&many);
+
+    TEST_ASSERT(!parse_detokenize_request("{}", P36_DETOKENIZE_MAX_BODY + 1, 100,
+                                          &toks, &status, err, sizeof(err)));
+    TEST_ASSERT(status == 413);
+
+    out = test_run_tok_endpoint(test_call_detokenize, fake_eng, "{\"tokens\":[]}");
+    TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+    TEST_ASSERT(strstr(out, "{\"content\":\"\"}") != NULL);
+    free(out);
+
+    out = test_run_tok_endpoint(test_call_detokenize, fake_eng, "{\"tokens\":[10,12]}");
+    TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+    TEST_ASSERT(strstr(out, "{\"content\":\"hi\\n\\\"x\\\"\\\\a\\u0000b\"}") != NULL);
+    free(out);
+
+    out = test_run_tok_endpoint(test_call_detokenize, fake_eng, "{\"tokens\":[-5]}");
+    TEST_ASSERT(strstr(out, "HTTP/1.1 400 Bad Request") != NULL);
+    free(out);
+
+    /* 4. /apply-template reuse, validation, and /v1/chat/completions parity */
+    {
+        server s0;
+        memset(&s0, 0, sizeof(s0));
+        int sv[2] = {-1, -1};
+        http_request hr = {0};
+        hr.body = xstrdup("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
+        hr.body_len = strlen(hr.body);
+
+        /* NULL s->engine returns 503 for all 3 route handlers */
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        out = telemetry_socket_response(sv, handle_tokenize(&s0, sv[0], &hr));
+        TEST_ASSERT(strstr(out, "HTTP/1.1 503") != NULL);
+        free(out);
+
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        out = telemetry_socket_response(sv, handle_detokenize(&s0, sv[0], &hr));
+        TEST_ASSERT(strstr(out, "HTTP/1.1 503") != NULL);
+        free(out);
+
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        out = telemetry_socket_response(sv, handle_apply_template(&s0, sv[0], &hr));
+        TEST_ASSERT(strstr(out, "HTTP/1.1 503") != NULL);
+        free(out);
+        http_request_free(&hr);
+
+        /* /apply-template validation errors */
+        const char *at_bad[] = {
+            "{}",
+            "{\"messages\":\"not-array\"}",
+            "{\"messages\":[],\"add_generation_prompt\":\"true\"}",
+            "{\"messages\":[],\"tools\":\"not-array\"}",
+            "{\"messages\":[],\"chat_template_kwargs\":123}",
+            "{\"messages\":[]} trailing",
+        };
+        for (size_t i = 0; i < sizeof(at_bad) / sizeof(at_bad[0]); i++) {
+            TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+            hr.body = xstrdup(at_bad[i]);
+            hr.body_len = strlen(hr.body);
+            out = telemetry_socket_response(sv, handle_apply_template_ex(NULL, &s0, sv[0], &hr));
+            TEST_ASSERT(strstr(out, "HTTP/1.1 400 Bad Request") != NULL);
+            free(out);
+            http_request_free(&hr);
+        }
+
+        /* Exact parity with /v1/chat/completions across tools, chat_template_kwargs, thinking */
+        const char *parity_cases[] = {
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"hello \\\"world\\\"\\nline2\"}]}",
+            "{\"messages\":[{\"role\":\"system\",\"content\":\"Be concise.\"},"
+                "{\"role\":\"user\",\"content\":\"run\"}],"
+                "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\","
+                "\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}}}],"
+                "\"chat_template_kwargs\":{\"enable_thinking\":false}}",
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"think less\"}],"
+                "\"thinking\":{\"type\":\"disabled\"}}",
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"low\"}],"
+                "\"reasoning_effort\":\"low\",\"think\":true}",
+        };
+        for (size_t i = 0; i < sizeof(parity_cases) / sizeof(parity_cases[0]); i++) {
+            request chat_req;
+            TEST_ASSERT(parse_chat_request(NULL, &s0, parity_cases[i], 1024, 0,
+                                           &chat_req, err, sizeof(err)));
+
+            TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+            hr.body = xstrdup(parity_cases[i]);
+            hr.body_len = strlen(hr.body);
+            out = telemetry_socket_response(sv, handle_apply_template_ex(NULL, &s0, sv[0], &hr));
+            TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+
+            buf expected = {0};
+            buf_puts(&expected, "{\"prompt\":");
+            json_escape(&expected, chat_req.prompt_text);
+            buf_puts(&expected, "}\n");
+            TEST_ASSERT(strstr(out, expected.ptr) != NULL);
+
+            buf_free(&expected);
+            free(out);
+            http_request_free(&hr);
+            request_free(&chat_req);
+        }
+
+        /* add_generation_prompt: false omits assistant generation prefix */
+        const char *no_gen =
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],"
+            "\"add_generation_prompt\":false}";
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        hr.body = xstrdup(no_gen);
+        hr.body_len = strlen(hr.body);
+        out = telemetry_socket_response(sv, handle_apply_template_ex(NULL, &s0, sv[0], &hr));
+        TEST_ASSERT(strstr(out, "HTTP/1.1 200 OK") != NULL);
+        TEST_ASSERT(strstr(out, "{\"prompt\":\"<|im_start|>user\\nhi<|im_end|>\\n\"}") != NULL);
+        free(out);
+        http_request_free(&hr);
+
+        /* Jinja, Qwen4, and KAT-Coder honor add_generation_prompt=false */
+        chat_msgs jmsgs = {0};
+        chat_msgs_push(&jmsgs, (chat_msg){.role = xstrdup("user"), .content = xstrdup("hi")});
+        request jr = {.think_mode = P36_THINK_HIGH, .preserve_thinking = true};
+        jr.chat_template =
+            "{% for m in messages %}{{ m.role }}:{{ m.content }};{% endfor %}"
+            "{% if add_generation_prompt %}GEN{% endif %}";
+        char *j_on = render_request_chat_prompt_text_ex(&jr, &jmsgs, NULL, true, err, sizeof(err));
+        char *j_off = render_request_chat_prompt_text_ex(&jr, &jmsgs, NULL, false, err, sizeof(err));
+        TEST_ASSERT(j_on && !strcmp(j_on, "user:hi;GEN"));
+        TEST_ASSERT(j_off && !strcmp(j_off, "user:hi;"));
+        free(j_on);
+        free(j_off);
+        jinja_conv_free(&jr.tmpl_conv);
+
+        request q4r = {.qwen4 = true, .think_mode = P36_THINK_HIGH, .preserve_thinking = true};
+        char *q4_off = render_request_chat_prompt_text_ex(&q4r, &jmsgs, NULL, false, err, sizeof(err));
+        TEST_ASSERT(q4_off && !strcmp(q4_off,
+            "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n"
+            "<|im_start|>user\nhi<|im_end|>\n"));
+        free(q4_off);
+
+        request katr = {.kat_coder = true, .think_mode = P36_THINK_NONE, .preserve_thinking = true};
+        char *kat_off = render_request_chat_prompt_text_ex(&katr, &jmsgs, NULL, false, err, sizeof(err));
+        TEST_ASSERT(kat_off && !strcmp(kat_off, "<|im_start|>user\nhi<|im_end|>\n"));
+        free(kat_off);
+        chat_msgs_free(&jmsgs);
+    }
+
+    /* 5. Auth + CORS enforcement through client_main for new routes */
+    {
+        int old_n = g_n_api_keys;
+        char *old_k0 = g_api_keys[0];
+        bool old_cors = g_enable_cors;
+        int old_cors_n = g_n_cors_origins;
+
+        g_api_keys[0] = "toksecret";
+        g_n_api_keys = 1;
+        g_enable_cors = true;
+        g_n_cors_origins = 0;
+
+        server s_auth;
+        memset(&s_auth, 0, sizeof(s_auth));
+        pthread_mutex_init(&s_auth.mu, NULL);
+        pthread_cond_init(&s_auth.clients_cv, NULL);
+
+        int sv[2] = {-1, -1};
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        static const char unauth_req[] =
+            "POST /tokenize HTTP/1.1\r\nHost: x\r\nContent-Length: 16\r\n\r\n{\"content\":\"hi\"}";
+        TEST_ASSERT(send_all(sv[1], unauth_req, sizeof(unauth_req) - 1));
+        client_arg *ca = xmalloc(sizeof(*ca));
+        ca->srv = &s_auth;
+        ca->fd = sv[0];
+        s_auth.clients = 1;
+        client_main(ca);
+        char *resp = read_socket_text(sv[1]);
+        TEST_ASSERT(strstr(resp, "HTTP/1.1 401") != NULL);
+        TEST_ASSERT(strstr(resp, "Access-Control-Allow-Origin: *") != NULL);
+        free(resp);
+        close(sv[1]);
+
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        static const char auth_req[] =
+            "POST /apply-template HTTP/1.1\r\nHost: x\r\n"
+            "Authorization: Bearer toksecret\r\n"
+            "Content-Length: 15\r\n\r\n{\"messages\":[]}";
+        TEST_ASSERT(send_all(sv[1], auth_req, sizeof(auth_req) - 1));
+        ca = xmalloc(sizeof(*ca));
+        ca->srv = &s_auth;
+        ca->fd = sv[0];
+        s_auth.clients = 1;
+        client_main(ca);
+        resp = read_socket_text(sv[1]);
+        TEST_ASSERT(strstr(resp, "HTTP/1.1 503") != NULL);
+        TEST_ASSERT(strstr(resp, "Access-Control-Allow-Origin: *") != NULL);
+        free(resp);
+        close(sv[1]);
+
+        pthread_cond_destroy(&s_auth.clients_cv);
+        pthread_mutex_destroy(&s_auth.mu);
+
+        g_api_keys[0] = old_k0;
+        g_n_api_keys = old_n;
+        g_enable_cors = old_cors;
+        g_n_cors_origins = old_cors_n;
+    }
+}
+
 static void test_telemetry_routes(void) {
     server s;
     memset(&s, 0, sizeof(s));
@@ -989,6 +1412,7 @@ static void test_telemetry_routes(void) {
     pthread_mutex_destroy(&s.mu);
 
     test_telemetry_p36_metrics_suite();
+    test_tokenize_detokenize_apply_template_endpoints();
 }
 
 static void test_telemetry_record_and_begin(void) {
