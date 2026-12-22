@@ -257,11 +257,89 @@ static void test_cdp_fetch_redirect_guard(void) {
     web_fetch_decision_free(&dec);
 }
 
+/* Pure loopback TCP HTTP 302 -> http://127.0.0.1:<port>/v1/models hop test:
+ * reads an actual HTTP 302 Location header from 127.0.0.1 and verifies both
+ * p36_web_validate_url() and the CDP Fetch guard reject the redirect target. */
+static void test_loopback_http_302_redirect_guard(void) {
+    unsetenv("P36_WEB_ALLOW_PRIVATE");
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(lfd >= 0);
+    if (lfd < 0) return;
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    socklen_t alen = sizeof(addr);
+    CHECK(getsockname(lfd, (struct sockaddr *)&addr, &alen) == 0);
+    CHECK(listen(lfd, 1) == 0);
+    unsigned short port = ntohs(addr.sin_port);
+
+    int cfd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(cfd >= 0);
+    if (cfd >= 0) {
+        CHECK(connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+        int sfd = accept(lfd, NULL, NULL);
+        CHECK(sfd >= 0);
+        if (sfd >= 0) {
+            char resp[256];
+            int rlen = snprintf(resp, sizeof(resp),
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%u/v1/models\r\nContent-Length: 0\r\n\r\n",
+                (unsigned)port);
+            CHECK(send(sfd, resp, (size_t)rlen, 0) == rlen);
+            close(sfd);
+
+            char buf[512];
+            ssize_t n = recv(cfd, buf, sizeof(buf) - 1, 0);
+            CHECK(n > 0);
+            if (n > 0) {
+                buf[n] = '\0';
+                const char *loc_hdr = strstr(buf, "Location:");
+                CHECK(loc_hdr != NULL);
+                if (loc_hdr) {
+                    const char *v = loc_hdr + 9;
+                    while (*v == ' ' || *v == '\t') v++;
+                    const char *eol = strstr(v, "\r\n");
+                    CHECK(eol != NULL);
+                    if (eol) {
+                        char target[160];
+                        size_t tlen = (size_t)(eol - v);
+                        CHECK(tlen < sizeof(target));
+                        memcpy(target, v, tlen);
+                        target[tlen] = '\0';
+
+                        char err[256] = {0};
+                        CHECK(!p36_web_validate_url(target, err, sizeof(err)));
+                        CHECK(strstr(err, "blocked") != NULL);
+
+                        char evt[384];
+                        snprintf(evt, sizeof(evt),
+                            "{\"method\":\"Fetch.requestPaused\",\"params\":{"
+                            "\"requestId\":\"req-302\",\"redirectedRequestId\":\"req-0\","
+                            "\"frameId\":\"frame-main\",\"resourceType\":\"Document\","
+                            "\"request\":{\"url\":\"%s\"}}}", target);
+                        web_fetch_decision dec;
+                        web_cdp_inspect_fetch_paused(evt, &dec);
+                        CHECK(dec.action == WEB_FETCH_BLOCK);
+                        CHECK(strstr(dec.err, "blocked") != NULL);
+                        web_fetch_decision_free(&dec);
+                    }
+                }
+            }
+        }
+        close(cfd);
+    }
+    close(lfd);
+}
+
 int main(void) {
     test_stale_live_browser_is_stopped();
     test_exited_browser_is_reaped();
     test_url_validation();
     test_cdp_fetch_redirect_guard();
+    test_loopback_http_302_redirect_guard();
     if (failures) { fprintf(stderr, "web state tests: %d failure(s)\n", failures); return 1; }
     puts("web state tests: ok");
     return 0;

@@ -6,6 +6,8 @@ Standalone libFuzzer / ASan+UBSan harnesses for PreonStar's untrusted-input C99 
 - `fuzz_http_header.c` — HTTP request-line & header framing (`header_end`, `header_expects_continue`, `header_is_chunked`, `header_api_key`, `content_length`, request-line parse) matching `src/server/server_16_generate_job.inc` and `src/server/server_17_read_http_request.inc`
 - `fuzz_http_chunked.c` — `Transfer-Encoding: chunked` framing, smuggling rejections (`TE+CL`, stacked codings, overflow, oversized extensions, trailing bytes), and trailer bounds matching `src/server/server_17_read_http_request.inc`
 - `fuzz_gguf_ident.c` — GGUF metadata header reader/skipper (`gguf_read_ident` / `gguf_skip_value_depth`) via `fmemopen`
+- `fuzz_bcq_manifest.c` — BCQ `bcq.json` manifest JSON parser and bounds/codec/overflow validator matching `src/core/core_bcq.inc`
+- `fuzz_tool_call_xml.c` — Qwen native `<tool_call><function=...><parameter=...>` parser, streaming decode tracker, OpenAI streaming decoder, and `src/p36_tool_text.h` unescape logic matching `src/server/server_06..08`
 
 ## Standalone Smoke Mode (no libFuzzer required)
 
@@ -31,6 +33,8 @@ clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -
 clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -Wextra -std=c99 tests/fuzz/fuzz_http_header.c -o /tmp/fuzz_http_header
 clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -Wextra -std=c99 tests/fuzz/fuzz_http_chunked.c -o /tmp/fuzz_http_chunked
 clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -Wextra -std=c99 tests/fuzz/fuzz_gguf_ident.c -o /tmp/fuzz_gguf_ident
+clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -Wextra -std=c99 tests/fuzz/fuzz_bcq_manifest.c -o /tmp/fuzz_bcq_manifest
+clang -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g -Wall -Wextra -std=c99 tests/fuzz/fuzz_tool_call_xml.c -o /tmp/fuzz_tool_call_xml
 
 mkdir -p /tmp/corpus_json
 /tmp/fuzz_json_mode /tmp/corpus_json -max_total_time=30

@@ -56,6 +56,14 @@ typedef struct {
     double gpu_temp_celsius;
     bool has_cpu_governor_perf;
     int cpu_governor_performance;
+    bool has_gpu_gtt_total_bytes;
+    uint64_t gpu_gtt_total_bytes;
+    bool has_gpu_gtt_used_bytes;
+    uint64_t gpu_gtt_used_bytes;
+    bool has_gpu_vram_total_bytes;
+    uint64_t gpu_vram_total_bytes;
+    bool has_gpu_vram_used_bytes;
+    uint64_t gpu_vram_used_bytes;
 } telemetry_sysfs_info;
 
 typedef struct {
@@ -290,13 +298,30 @@ static bool telemetry_is_drm_card_dir(const char *name) {
     return true;
 }
 
+static void telemetry_probe_sysfs_u64_path(const char *path,
+                                         bool *has_out, uint64_t *val_out) {
+    if (!path || !has_out || !val_out || *has_out) return;
+    char buf_[128];
+    if (!telemetry_read_sysfs_file(path, buf_, sizeof(buf_))) return;
+    int64_t v = 0;
+    if (telemetry_parse_sysfs_i64(buf_, &v) && v >= 0) {
+        *val_out = (uint64_t)v;
+        *has_out = true;
+    }
+}
+
+static bool telemetry_drm_probe_complete(const telemetry_sysfs_info *out) {
+    return out->has_gpu_clock_mhz && out->has_gpu_temp_celsius &&
+           out->has_gpu_gtt_total_bytes && out->has_gpu_gtt_used_bytes &&
+           out->has_gpu_vram_total_bytes && out->has_gpu_vram_used_bytes;
+}
+
 static void telemetry_probe_drm_sysfs(telemetry_sysfs_info *out) {
     DIR *drm = opendir("/sys/class/drm");
     if (!drm) return;
     struct dirent *de;
     char buf_[4096];
-    while ((de = readdir(drm)) != NULL &&
-           (!out->has_gpu_clock_mhz || !out->has_gpu_temp_celsius)) {
+    while ((de = readdir(drm)) != NULL && !telemetry_drm_probe_complete(out)) {
         if (!telemetry_is_drm_card_dir(de->d_name)) continue;
         char hwmon_dir[PATH_MAX];
         if ((size_t)snprintf(hwmon_dir, sizeof(hwmon_dir),
@@ -344,6 +369,23 @@ static void telemetry_probe_drm_sysfs(telemetry_sysfs_info *out) {
                     out->gpu_clock_mhz = mhz;
                     out->has_gpu_clock_mhz = true;
                 }
+            }
+        }
+        struct {
+            const char *file;
+            bool *has;
+            uint64_t *val;
+        } mem_probes[4] = {
+            { "mem_info_gtt_total", &out->has_gpu_gtt_total_bytes, &out->gpu_gtt_total_bytes },
+            { "mem_info_gtt_used", &out->has_gpu_gtt_used_bytes, &out->gpu_gtt_used_bytes },
+            { "mem_info_vram_total", &out->has_gpu_vram_total_bytes, &out->gpu_vram_total_bytes },
+            { "mem_info_vram_used", &out->has_gpu_vram_used_bytes, &out->gpu_vram_used_bytes },
+        };
+        for (size_t i = 0; i < 4; i++) {
+            char mpath[PATH_MAX];
+            if ((size_t)snprintf(mpath, sizeof(mpath), "/sys/class/drm/%s/device/%s",
+                                 de->d_name, mem_probes[i].file) < sizeof(mpath)) {
+                telemetry_probe_sysfs_u64_path(mpath, mem_probes[i].has, mem_probes[i].val);
             }
         }
     }
@@ -927,6 +969,26 @@ static void telemetry_append_p36_metrics(buf *b, const telemetry_snapshot *s) {
         telemetry_p36_u64(b, "gauge", "cpu_governor_performance",
                           "1 if cpufreq policy0 scaling_governor is performance, 0 otherwise",
                           (uint64_t)s->sysfs.cpu_governor_performance);
+    }
+    if (s->sysfs.has_gpu_gtt_total_bytes) {
+        telemetry_p36_u64(b, "gauge", "gpu_gtt_total_bytes",
+                          "Total GPU GTT memory in bytes from DRM sysfs",
+                          s->sysfs.gpu_gtt_total_bytes);
+    }
+    if (s->sysfs.has_gpu_gtt_used_bytes) {
+        telemetry_p36_u64(b, "gauge", "gpu_gtt_used_bytes",
+                          "Used GPU GTT memory in bytes from DRM sysfs",
+                          s->sysfs.gpu_gtt_used_bytes);
+    }
+    if (s->sysfs.has_gpu_vram_total_bytes) {
+        telemetry_p36_u64(b, "gauge", "gpu_vram_total_bytes",
+                          "Total GPU VRAM in bytes from DRM sysfs",
+                          s->sysfs.gpu_vram_total_bytes);
+    }
+    if (s->sysfs.has_gpu_vram_used_bytes) {
+        telemetry_p36_u64(b, "gauge", "gpu_vram_used_bytes",
+                          "Used GPU VRAM in bytes from DRM sysfs",
+                          s->sysfs.gpu_vram_used_bytes);
     }
     telemetry_p36_u64(b, "counter", "kv_disk_hits_total",
                       "Total disk KV cache prefix hits",

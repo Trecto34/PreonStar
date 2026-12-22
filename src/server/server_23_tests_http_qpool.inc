@@ -691,6 +691,37 @@ static void test_telemetry_p36_metrics_suite(void) {
     TEST_ASSERT(telemetry_parse_cpu_governor("schedutil\n", &perf) && perf == 0);
     TEST_ASSERT(!telemetry_parse_cpu_governor("   \n", &perf));
 
+    /* 1b. DRM sysfs GTT/VRAM u64 path probe: valid, zero, negative, and missing files */
+    {
+        char gtt_tmp[] = "/tmp/p36-sysfs-u64-XXXXXX";
+        int fd = mkstemp(gtt_tmp);
+        TEST_ASSERT(fd >= 0);
+        if (fd >= 0) {
+            const char *txt = "15939125248\n";
+            TEST_ASSERT(write(fd, txt, strlen(txt)) == (ssize_t)strlen(txt));
+            close(fd);
+            bool has_u64 = false;
+            uint64_t u64_val = 0;
+            telemetry_probe_sysfs_u64_path(gtt_tmp, &has_u64, &u64_val);
+            TEST_ASSERT(has_u64 && u64_val == 15939125248ULL);
+
+            /* Negative values are ignored cleanly */
+            FILE *fp = fopen(gtt_tmp, "w");
+            TEST_ASSERT(fp != NULL);
+            if (fp) { fputs("-5\n", fp); fclose(fp); }
+            has_u64 = false;
+            u64_val = 99;
+            telemetry_probe_sysfs_u64_path(gtt_tmp, &has_u64, &u64_val);
+            TEST_ASSERT(!has_u64 && u64_val == 99);
+            unlink(gtt_tmp);
+        }
+        bool has_missing = false;
+        uint64_t missing_val = 0;
+        telemetry_probe_sysfs_u64_path("/nonexistent/p36/mem_info_gtt_total",
+                                       &has_missing, &missing_val);
+        TEST_ASSERT(!has_missing);
+    }
+
     /* 2. 1s TTL sysfs cache: does not re-read within 1s, refreshes at >= 1s */
     telemetry_sysfs_cache cache;
     memset(&cache, 0, sizeof(cache));
@@ -702,6 +733,14 @@ static void test_telemetry_p36_metrics_suite(void) {
         .gpu_temp_celsius = 51.0,
         .has_cpu_governor_perf = true,
         .cpu_governor_performance = 0,
+        .has_gpu_gtt_total_bytes = true,
+        .gpu_gtt_total_bytes = 15939125248ULL,
+        .has_gpu_gtt_used_bytes = true,
+        .gpu_gtt_used_bytes = 11743232ULL,
+        .has_gpu_vram_total_bytes = true,
+        .gpu_vram_total_bytes = 536870912ULL,
+        .has_gpu_vram_used_bytes = true,
+        .gpu_vram_used_bytes = 5410816ULL,
     };
     telemetry_sysfs_info got = {0};
     telemetry_sysfs_get(&cache, 100.0, test_sysfs_mock_probe, &mock_src, &got);
@@ -710,10 +749,14 @@ static void test_telemetry_p36_metrics_suite(void) {
 
     mock_src.gpu_clock_mhz = 2000.0;
     mock_src.cpu_governor_performance = 1;
+    mock_src.gpu_gtt_used_bytes = 20971520ULL;
+    mock_src.gpu_vram_used_bytes = 8388608ULL;
     telemetry_sysfs_get(&cache, 100.5, test_sysfs_mock_probe, &mock_src, &got);
     TEST_ASSERT(cache.refresh_count == 1);
     TEST_ASSERT(got.gpu_clock_mhz == 500.0);
     TEST_ASSERT(got.cpu_governor_performance == 0);
+    TEST_ASSERT(got.gpu_gtt_used_bytes == 11743232ULL);
+    TEST_ASSERT(got.gpu_vram_used_bytes == 5410816ULL);
 
     telemetry_sysfs_get(&cache, 100.999, test_sysfs_mock_probe, &mock_src, &got);
     TEST_ASSERT(cache.refresh_count == 1);
@@ -723,6 +766,8 @@ static void test_telemetry_p36_metrics_suite(void) {
     TEST_ASSERT(cache.refresh_count == 2);
     TEST_ASSERT(got.gpu_clock_mhz == 2000.0);
     TEST_ASSERT(got.cpu_governor_performance == 1);
+    TEST_ASSERT(got.gpu_gtt_used_bytes == 20971520ULL);
+    TEST_ASSERT(got.gpu_vram_used_bytes == 8388608ULL);
     pthread_mutex_destroy(&cache.mu);
 
     /* 3. Silent omission when /proc/meminfo or sysfs unavailable, plus emission when present */
@@ -738,6 +783,10 @@ static void test_telemetry_p36_metrics_suite(void) {
     TEST_ASSERT(strstr(b.ptr, "p36:gpu_clock_mhz") == NULL);
     TEST_ASSERT(strstr(b.ptr, "p36:gpu_temp_celsius") == NULL);
     TEST_ASSERT(strstr(b.ptr, "p36:cpu_governor_performance") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:gpu_gtt_total_bytes") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:gpu_gtt_used_bytes") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:gpu_vram_total_bytes") == NULL);
+    TEST_ASSERT(strstr(b.ptr, "p36:gpu_vram_used_bytes") == NULL);
     TEST_ASSERT(strstr(b.ptr, "p36:kv_disk_hits_total 0") != NULL);
     buf_free(&b);
 
@@ -757,6 +806,10 @@ static void test_telemetry_p36_metrics_suite(void) {
     TEST_ASSERT(strstr(b.ptr, "p36:gpu_clock_mhz 2000\n") != NULL);
     TEST_ASSERT(strstr(b.ptr, "p36:gpu_temp_celsius 51\n") != NULL);
     TEST_ASSERT(strstr(b.ptr, "p36:cpu_governor_performance 1\n") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "# TYPE p36:gpu_gtt_total_bytes gauge\np36:gpu_gtt_total_bytes 15939125248\n") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "# TYPE p36:gpu_gtt_used_bytes gauge\np36:gpu_gtt_used_bytes 20971520\n") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "# TYPE p36:gpu_vram_total_bytes gauge\np36:gpu_vram_total_bytes 536870912\n") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "# TYPE p36:gpu_vram_used_bytes gauge\np36:gpu_vram_used_bytes 8388608\n") != NULL);
     buf_free(&b);
 
     /* 4. KV disk counters (hit/miss/store/eviction) via real kv_cache_open eviction */
@@ -848,6 +901,20 @@ static void test_telemetry_p36_metrics_suite(void) {
             TEST_ASSERT(strstr(out, "p36:host_mem_available_bytes ") != NULL);
         if (mi.has_swap_free)
             TEST_ASSERT(strstr(out, "p36:host_swap_free_bytes ") != NULL);
+    }
+
+    /* DRM GTT/VRAM gauges when /sys/class/drm exposes them */
+    {
+        telemetry_sysfs_info probe = {0};
+        telemetry_probe_drm_sysfs(&probe);
+        if (probe.has_gpu_gtt_total_bytes)
+            TEST_ASSERT(strstr(out, "p36:gpu_gtt_total_bytes ") != NULL);
+        if (probe.has_gpu_gtt_used_bytes)
+            TEST_ASSERT(strstr(out, "p36:gpu_gtt_used_bytes ") != NULL);
+        if (probe.has_gpu_vram_total_bytes)
+            TEST_ASSERT(strstr(out, "p36:gpu_vram_total_bytes ") != NULL);
+        if (probe.has_gpu_vram_used_bytes)
+            TEST_ASSERT(strstr(out, "p36:gpu_vram_used_bytes ") != NULL);
     }
 
     /* KV counters rendered */

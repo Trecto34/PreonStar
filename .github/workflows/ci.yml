@@ -62,6 +62,9 @@ jobs:
       - name: Parser fuzz smoke tests
         run: make fuzz-smoke
 
+      - name: Check documented env vars
+        run: python3 scripts/check_env_vars.py
+
   tsan:
     runs-on: ubuntu-24.04
     steps:
