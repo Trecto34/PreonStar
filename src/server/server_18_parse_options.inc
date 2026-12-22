@@ -229,6 +229,7 @@ static void server_apply_toml_config(server_config *c, const p36_config_data *t,
     if (!cli->has_ctx && t->has_ctx) {
         c->ctx_auto = t->ctx_auto;
         if (!t->ctx_auto) c->ctx_size = t->ctx_size;
+        c->ctx_explicit = true;
     }
     if (!*cache_type_k_set && t->has_cache_type_k) {
         if (!p36_parse_kv_cache_type(t->cache_type_k, &c->engine.cache_type_k)) {
@@ -247,11 +248,15 @@ static void server_apply_toml_config(server_config *c, const p36_config_data *t,
     if (!cli->has_prefill_chunk && t->has_prefill_chunk &&
         !p36_config_env_prefill_chunk(is_cpu, NULL)) {
         c->engine.prefill_chunk = t->prefill_chunk;
+        c->prefill_explicit = true;
     }
     if (!cli->has_batched_session && t->has_batched_session) {
         c->batched_sessions = t->batched_session;
     }
-    if (!cli->has_mtp_draft && t->has_mtp_draft) c->engine.mtp_draft_tokens = t->mtp_draft;
+    if (!cli->has_mtp_draft && t->has_mtp_draft) {
+        c->engine.mtp_draft_tokens = t->mtp_draft;
+        c->mtp_draft_explicit = true;
+    }
     if (!cli->has_mtp_margin && t->has_mtp_margin) c->engine.mtp_margin = t->mtp_margin;
     if (!cli->has_vision && t->has_vision) c->engine.vision_path = xstrdup(t->vision);
     if (!cli->has_mtp && t->has_mtp) c->engine.mtp_path = xstrdup(t->mtp);
@@ -319,6 +324,7 @@ static void server_apply_toml_config(server_config *c, const p36_config_data *t,
         c->vision_dirs[c->n_vision_dirs++] = xstrdup(t->vision_dir);
     }
     if (!cli->has_trace && t->has_trace) c->trace_path = xstrdup(t->trace);
+    if (!cli->has_auto && t->has_auto) c->auto_plan = t->auto_plan;
 }
 
 static server_config parse_options(int argc, char **argv) {
@@ -717,6 +723,12 @@ static server_config parse_options(int argc, char **argv) {
              * command lines run unchanged. */
         } else if (!strcmp(arg, "--plan")) {
             c.plan_only = true;
+        } else if (!strcmp(arg, "--auto")) {
+            /* Hardware-aware planner: picks KV type, --prefill-chunk,
+             * --mtp-draft and --ctx from probed hardware + the memguard
+             * plan. Explicit flags stay authoritative. */
+            c.auto_plan = true;
+            cli_set.has_auto = true;
         } else if (!strcmp(arg, "--mem-guard-mib")) {
             c.mem_guard_mib = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
             cli_set.has_mem_guard_mib = true;
@@ -818,6 +830,13 @@ static server_config parse_options(int argc, char **argv) {
                    "p36-server: --ctx must not exceed %d", P36_CONTEXT_MAX);
         exit(2);
     }
+    /* Authority flags for the --auto planner: anything set from the CLI or
+     * TOML (cache_type_*_set already covers both) beats an --auto choice. */
+    if (cli_set.has_ctx) c.ctx_explicit = true;
+    c.kv_k_explicit = cache_type_k_set;
+    c.kv_v_explicit = cache_type_v_set;
+    if (cli_set.has_prefill_chunk) c.prefill_explicit = true;
+    if (cli_set.has_mtp_draft) c.mtp_draft_explicit = true;
     if (!cache_type_k_set)
         c.engine.cache_type_k = p36_default_kv_cache_type_k(c.engine.backend, c.engine.ssd_streaming);
     if (!cache_type_v_set)

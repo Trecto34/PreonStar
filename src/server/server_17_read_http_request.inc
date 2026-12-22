@@ -2075,6 +2075,14 @@ typedef struct {
     bool enable_slots;
     bool plan_only;
     bool ctx_auto;
+    bool auto_plan;             /* --auto: hardware-aware planner */
+    /* Who set each planner input: explicit CLI/TOML values stay authoritative
+     * over --auto choices (precedence CLI > env > TOML > --auto > defaults). */
+    bool ctx_explicit;
+    bool kv_k_explicit;
+    bool kv_v_explicit;
+    bool prefill_explicit;
+    bool mtp_draft_explicit;
     int mem_guard_mib;
     bool exit_on_device_loss;
     const char *qpool_mtp_load;   /* --qpool-mtp-load TABLE|default|fixed (NULL = fixed) */
@@ -2190,6 +2198,11 @@ static void usage(FILE *fp) {
         "      Minimum recursive-draft confidence for the fast N=2 verifier. Default: 3\n"
         "  -c, --ctx N|auto\n"
         "      Context size allocated at startup, or 'auto' to pick max safe --ctx from MemAvailable. Default: 32768\n"
+        "  --auto\n"
+        "      Hardware-aware planner: probe host memory and (on Vulkan) UMA/VRAM size and GPU features,\n"
+        "      then pick the KV cache type, --prefill-chunk, --mtp-draft and --ctx from the memguard plan.\n"
+        "      Prints a --plan-style readout of every choice. Explicit flags stay authoritative\n"
+        "      (precedence: CLI > env > TOML > --auto > built-in defaults). Default: off\n"
         "  --pool-connect HOST:PORT\n"
         "      Run only the first layers and the LM head here and the rest on a remote worker\n"
         "      (p36-stage --role worker --head-local). Inkling only. Needs --batched-session for several\n"

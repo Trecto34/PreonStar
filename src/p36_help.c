@@ -161,6 +161,8 @@ static void print_model_runtime(FILE *fp, const help_colors *c,
     opt(fp, c, "-ctv, --cache-type-v TYPE",
         "KV cache V type: f16, q8_0, q4_0, sealkv4 or sealkv2 (SealKV: Qwen4 Vulkan, K and V both). Default: Vulkan resident q4_0, otherwise f16");
     if (tool == P36_HELP_SERVER) {
+        opt(fp, c, "--auto",
+            "Hardware-aware planner: probe memory and GPU features, then pick the KV cache type, --prefill-chunk, --mtp-draft and --ctx from the memguard plan. Explicit flags win (CLI > env > TOML > --auto > defaults).");
         opt(fp, c, "-n, --tokens N", "Default max output tokens when clients omit a limit.");
         opt(fp, c, "--batched-session N", "Keep N resident sessions and batch decode-ready requests.");
         opt(fp, c, "--mixed-prefill-quantum N", "Prefill tokens per scheduling turn during active generation (default: 128).");

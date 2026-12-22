@@ -93,10 +93,12 @@ static void test_valid_inheritance_and_types(const char *tmpdir) {
         "models_dir = \"catalog\"\r\n"
         "vision_dir = \"clip\"\r\n"
         "trace = \"logs/trace.txt\"\r\n"
+        "auto = false\r\n"
         "\r\n"
         "[profile.fast]\r\n"
         "port = 9090\r\n"
         "ctx = \"auto\"\r\n"
+        "auto = true\r\n"
         "ssd_streaming = true\r\n"
         "slots = true\r\n"
         "mtp_margin = 4\r\n"
@@ -135,6 +137,7 @@ static void test_valid_inheritance_and_types(const char *tmpdir) {
     CHECK(def.has_min_p && def.min_p > 0.049f && def.min_p < 0.051f, "default min_p");
     CHECK(def.has_repeat_penalty && def.repeat_penalty > 1.09f && def.repeat_penalty < 1.11f, "default repeat_penalty");
     CHECK(def.has_alias && !strcmp(def.alias, "qwen-base,ignored"), "default alias");
+    CHECK(def.has_auto && !def.auto_plan, "default auto=false");
     p36_config_free(&def);
 
     /* Load [profile.fast] inheriting [default] */
@@ -147,6 +150,7 @@ static void test_valid_inheritance_and_types(const char *tmpdir) {
     CHECK(fast.has_slots && fast.slots, "profile overrides slots");
     CHECK(fast.has_mtp_margin && fast.mtp_margin == 4.0f, "profile overrides mtp_margin");
     CHECK(fast.has_alias && !strcmp(fast.alias, "qwen-fast"), "profile overrides alias");
+    CHECK(fast.has_auto && fast.auto_plan, "profile overrides auto=true");
     CHECK(fast.has_kv_disk_space_mb && fast.kv_disk_space_mb == 4096u, "inherited kv_disk_space_mb");
     char exp_vis[512];
     snprintf(exp_vis, sizeof(exp_vis), "%s/vis/fast-mm.gguf", tmpdir);
@@ -361,6 +365,8 @@ static void test_loud_errors(const char *tmpdir) {
                    ":2:", "boolean", "cors string rejected");
     check_toml_err(cfg_path, NULL, "[default]\ncors = 1\n",
                    ":2:", "boolean", "cors int rejected");
+    check_toml_err(cfg_path, NULL, "[default]\nauto = \"yes\"\n",
+                   ":2:", "boolean", "auto string rejected");
     check_toml_err(cfg_path, NULL, "[default]\ntemp = \"warm\"\n",
                    ":2:", "number", "temp string rejected");
     check_toml_err(cfg_path, NULL, "[default]\nrepeat_penalty = 0.1\n",
