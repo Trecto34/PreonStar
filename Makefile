@@ -1965,7 +1965,10 @@ tests/test_ple_hint: tests/test_ple_hint.c src/core/p36_ple_hint.h
 tests/test_vk_pipeline_cache: tests/test_vk_pipeline_cache.c src/vulkan/p36_vk_pipeline_cache.h
 	$(CC) $(CPU_CFLAGS) -o $@ tests/test_vk_pipeline_cache.c
 
-check: all $(WEB_STATE_TEST) tests/test_bcq_ple_check tests/test_ple_hint tests/test_json_mode $(POWER_HINT_TEST) tests/test_vis_attn_tiled tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_vision_resident tests/test_vk_pipeline_cache
+tests/test_memguard: tests/test_memguard.c src/p36_memguard.h
+	$(CC) $(CPU_CFLAGS) -o $@ tests/test_memguard.c
+
+check: all $(WEB_STATE_TEST) tests/test_bcq_ple_check tests/test_ple_hint tests/test_json_mode $(POWER_HINT_TEST) tests/test_vis_attn_tiled tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_vision_resident tests/test_vk_pipeline_cache tests/test_memguard
 	./tests/test_vis_attn_tiled
 	./tests/test_q8k_stage
 	./tests/test_vk_acc vulkan
@@ -1974,6 +1977,7 @@ check: all $(WEB_STATE_TEST) tests/test_bcq_ple_check tests/test_ple_hint tests/
 	./tests/test_bcq_ple_check
 	./tests/test_ple_hint
 	./tests/test_vk_pipeline_cache
+	./tests/test_memguard
 	./$(WEB_STATE_TEST)
 	./tests/test_json_mode
 	./$(POWER_HINT_TEST)

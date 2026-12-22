@@ -197,6 +197,7 @@ static server_config parse_options(int argc, char **argv) {
         .tool_memory_max_ids = P36_TOOL_MEMORY_DEFAULT_MAX_IDS,
         .mixed_prefill_quantum = server_prefill_quantum_default(true),
         .enable_slots = true,
+        .mem_guard_mib = -1,
     };
     c.kv_cache = kv_cache_default_options();
 
@@ -560,6 +561,10 @@ static server_config parse_options(int argc, char **argv) {
         } else if (llama_noop_flag(&i, argc, argv)) {
             /* llama.cpp flag with no meaning here; accepted so llama-server
              * command lines run unchanged. */
+        } else if (!strcmp(arg, "--plan")) {
+            c.plan_only = true;
+        } else if (!strcmp(arg, "--mem-guard-mib")) {
+            c.mem_guard_mib = parse_nonneg_int_arg(need_arg(&i, argc, argv, arg), arg);
         } else if (!strcmp(arg, "--cuda")) {
             server_log(P36_LOG_DEFAULT, "p36-server: %s is not supported; use --vulkan or --cpu", arg);
             exit(2);

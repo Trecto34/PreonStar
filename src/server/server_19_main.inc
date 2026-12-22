@@ -1,5 +1,37 @@
 /* the p36-server main() (normal build).
  * Split out of server_18_parse_options.inc (textual include, order matters: see MAP.md). */
+typedef struct {
+    p36_backend backend;
+    uint32_t prefill_chunk;
+    p36_kv_cache_type cache_type_k;
+    p36_kv_cache_type cache_type_v;
+} server_plan_ctx_ud;
+
+static p36_mem_kv_type server_mem_kv_type(p36_kv_cache_type t) {
+    switch (t) {
+    case P36_KV_CACHE_F16: return P36_MEM_KV_F16;
+    case P36_KV_CACHE_Q8_0: return P36_MEM_KV_Q8_0;
+    case P36_KV_CACHE_Q4_0: return P36_MEM_KV_Q4_0;
+    case P36_KV_CACHE_SEALKV4: return P36_MEM_KV_SEALKV4;
+    case P36_KV_CACHE_SEALKV2: return P36_MEM_KV_SEALKV2;
+    default: return P36_MEM_KV_F16;
+    }
+}
+
+static p36_mem_ctx_est server_plan_ctx_cb(int ctx_size, void *ud) {
+    const server_plan_ctx_ud *u = (const server_plan_ctx_ud *)ud;
+    p36_context_memory m = p36_context_memory_estimate_configured(
+        u->backend, ctx_size, u->prefill_chunk, u->cache_type_k, u->cache_type_v);
+    p36_mem_ctx_est out = {
+        .total_bytes = m.total_bytes,
+        .raw_bytes = m.raw_bytes,
+        .compressed_bytes = m.compressed_bytes,
+        .scratch_bytes = m.scratch_bytes,
+        .prefill_cap = m.prefill_cap,
+    };
+    return out;
+}
+
 int main(int argc, char **argv) {
     g_process_start_unix = (int64_t)time(NULL);
     p36_cli_expand_long_equals(&argc, &argv, "p36-server");
@@ -20,6 +52,41 @@ int main(int argc, char **argv) {
     if (cfg.n_models_dirs && cfg.batched_sessions > 0) {
         server_log(P36_LOG_DEFAULT, "p36-server: --models-dir cannot be combined with --batched-session");
         return 2;
+    }
+    g_mem_guard_cli_mib = cfg.mem_guard_mib;
+    if (cfg.plan_only) {
+        server_plan_ctx_ud cud = {
+            .backend = cfg.engine.backend,
+            .prefill_chunk = cfg.engine.prefill_chunk,
+            .cache_type_k = cfg.engine.cache_type_k,
+            .cache_type_v = cfg.engine.cache_type_v,
+        };
+        p36_mem_plan_input pin = {
+            .model_path = cfg.engine.model_path,
+            .vision_path = cfg.engine.vision_path,
+            .mtp_path = cfg.engine.mtp_path,
+            .backend_name = p36_backend_name(cfg.engine.backend),
+            .is_cpu = cfg.engine.backend == P36_BACKEND_CPU,
+            .ssd_streaming = cfg.engine.ssd_streaming,
+            .cache_type_k = server_mem_kv_type(cfg.engine.cache_type_k),
+            .cache_type_v = server_mem_kv_type(cfg.engine.cache_type_v),
+            .ctx_size = cfg.ctx_size,
+            .prefill_chunk = cfg.engine.prefill_chunk,
+            .slot_count = cfg.batched_sessions > 0 ? cfg.batched_sessions : 1,
+            .mtp_draft_tokens = cfg.engine.mtp_draft_tokens,
+            .guard_bytes = p36_mem_guard_resolve_bytes(cfg.mem_guard_mib),
+            /* Only invoke the engine's estimator on CPU; on Vulkan it opens a device to probe gfx1013. */
+            .ctx_fn = (cfg.engine.backend == P36_BACKEND_CPU) ? server_plan_ctx_cb : NULL,
+            .ctx_ud = &cud,
+        };
+        p36_mem_plan plan;
+        char perr[256];
+        if (!p36_mem_build_plan(&pin, NULL, &plan, perr, sizeof(perr))) {
+            server_log(P36_LOG_ERROR, "p36-server: --plan: %s", perr);
+            return 1;
+        }
+        p36_mem_print_plan(stdout, &pin, &plan);
+        return 0;
     }
     /* Probe the catalog before any GPU state exists: probes fork. */
     server s;
@@ -67,6 +134,16 @@ int main(int argc, char **argv) {
     log_context_memory(cfg.engine.backend, cfg.ctx_size,
                        cfg.engine.prefill_chunk, slot_count,
                        cfg.engine.cache_type_k, cfg.engine.cache_type_v);
+    {
+        const uint64_t g_mib = p36_mem_guard_resolve_mib(cfg.mem_guard_mib);
+        if (g_mib > 0) {
+            server_log(P36_LOG_DEFAULT,
+                       "p36-server: runtime memory guard %llu MiB (MemAvailable floor)",
+                       (unsigned long long)g_mib);
+        } else {
+            server_log(P36_LOG_DEFAULT, "p36-server: runtime memory guard disabled");
+        }
+    }
 
     s.engine = engine;
     s.engine_opt = cfg.engine;
