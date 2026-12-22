@@ -1,5 +1,6 @@
 /* the p36-server main() (normal build).
  * Split out of server_18_parse_options.inc (textual include, order matters: see MAP.md). */
+#include "p36_load_prof.h"
 typedef struct {
     p36_backend backend;
     uint32_t prefill_chunk;
@@ -61,6 +62,7 @@ static p36_mem_plan_input server_make_plan_input(const server_config *cfg,
 }
 
 int main(int argc, char **argv) {
+    uint64_t lp_main_t0 = p36_load_prof_enabled() ? p36_load_prof_now_ns() : 0;
     g_process_start_unix = (int64_t)time(NULL);
     p36_cli_expand_long_equals(&argc, &argv, "p36-server");
     signal(SIGPIPE, SIG_IGN);
@@ -187,7 +189,11 @@ int main(int argc, char **argv) {
     p36_engine *engine = NULL;
     cfg.engine.context_size = cfg.ctx_size;
     cfg.engine.session_count = cfg.batched_sessions > 0 ? cfg.batched_sessions : 1;
-    if (p36_engine_open(&engine, &cfg.engine) != 0) return 1;
+    {
+        uint64_t lp_t0 = p36_load_prof_enabled() ? p36_load_prof_now_ns() : 0;
+        if (p36_engine_open(&engine, &cfg.engine) != 0) return 1;
+        if (lp_t0) p36_load_prof_log("server_engine_open", p36_load_prof_elapsed_ms(lp_t0), 0);
+    }
     if (cfg.engine.qpool_addr && !(p36_pool_decode_supported(engine) && p36_pool_head_remote(engine))) {
         server_log(P36_LOG_DEFAULT, "p36-server: --qpool: the engine did not come up as a pool coordinator (continuous decode and a remote head are required)");
         p36_engine_close(engine);
@@ -256,17 +262,21 @@ int main(int argc, char **argv) {
     server_scan_bans(&s);
     s.disable_exact_tool_replay = cfg.disable_exact_tool_replay;
     s.tool_mem.max_entries = cfg.tool_memory_max_ids;
-    if (cfg.kv_disk_dir && s.model_count > 0) {
-        /* One cache directory per model: checkpoints never cross models. */
-        s.kv_root = xstrdup(cfg.kv_disk_dir);
-        s.kv_budget_mb = cfg.kv_disk_space_mb;
-        s.kv_reject_different_quant = cfg.kv_cache_reject_different_quant;
-        s.kv_opt = cfg.kv_cache;
-        server_kv_open_for_model(&s, s.model_current);
-    } else if (cfg.kv_disk_dir) {
-        kv_cache_open(&s.kv, cfg.kv_disk_dir, cfg.kv_disk_space_mb,
-                      cfg.kv_cache_reject_different_quant, cfg.kv_cache);
-        server_kv_set_identity(&s, cfg.engine.model_path);
+    if (cfg.kv_disk_dir) {
+        uint64_t lp_t0 = p36_load_prof_enabled() ? p36_load_prof_now_ns() : 0;
+        if (s.model_count > 0) {
+            /* One cache directory per model: checkpoints never cross models. */
+            s.kv_root = xstrdup(cfg.kv_disk_dir);
+            s.kv_budget_mb = cfg.kv_disk_space_mb;
+            s.kv_reject_different_quant = cfg.kv_cache_reject_different_quant;
+            s.kv_opt = cfg.kv_cache;
+            server_kv_open_for_model(&s, s.model_current);
+        } else {
+            kv_cache_open(&s.kv, cfg.kv_disk_dir, cfg.kv_disk_space_mb,
+                          cfg.kv_cache_reject_different_quant, cfg.kv_cache);
+            server_kv_set_identity(&s, cfg.engine.model_path);
+        }
+        if (lp_t0) p36_load_prof_log("server_kv_open", p36_load_prof_elapsed_ms(lp_t0), 0);
     }
     if (s.disable_exact_tool_replay) {
         server_log(P36_LOG_DEFAULT,
@@ -295,17 +305,21 @@ int main(int argc, char **argv) {
         pthread_rwlockattr_destroy(&rwa);
     }
     pthread_mutex_init(&s.trace_mu, NULL);
-    for (int i = 0; i < slot_count; i++) {
-        server_slot *slot = &s.slots[i];
-        slot->srv = &s;
-        slot->id = i;
-        if (p36_session_create(&slot->session, engine, cfg.ctx_size) != 0) {
-            server_log(P36_LOG_DEFAULT,
-                       "p36-server: failed to create %s session %d/%d",
-                       p36_backend_name(cfg.engine.backend), i + 1, slot_count);
-            server_close_resources(&s);
-            return 1;
+    {
+        uint64_t lp_t0 = p36_load_prof_enabled() ? p36_load_prof_now_ns() : 0;
+        for (int i = 0; i < slot_count; i++) {
+            server_slot *slot = &s.slots[i];
+            slot->srv = &s;
+            slot->id = i;
+            if (p36_session_create(&slot->session, engine, cfg.ctx_size) != 0) {
+                server_log(P36_LOG_DEFAULT,
+                           "p36-server: failed to create %s session %d/%d",
+                           p36_backend_name(cfg.engine.backend), i + 1, slot_count);
+                server_close_resources(&s);
+                return 1;
+            }
         }
+        if (lp_t0) p36_load_prof_log("server_session_create", p36_load_prof_elapsed_ms(lp_t0), 0);
     }
     s.session = s.slots[0].session;
     s.telemetry = telemetry_create(slot_count);
@@ -404,6 +418,7 @@ int main(int argc, char **argv) {
     const int max_clients = 64;
     p36_power_hint_init("p36-server");
     server_log(P36_LOG_DEFAULT, "p36-server: listening on http://%s:%d", cfg.host, cfg.port);
+    if (lp_main_t0) p36_load_prof_log("server_ready_total", p36_load_prof_elapsed_ms(lp_main_t0), 0);
 
     while (!g_stop_requested) {
         server_check_device_loss_exit();

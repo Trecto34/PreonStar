@@ -1,3 +1,7 @@
+#include "p36_load_prof.h"
+
+static uint64_t p36_vk_load_prof_shader_bytes = 0;
+
 static bool p36_vk_use_attn_qtile2(void) {
     return p36_vk_have_subgroups(true) && p36_vk_env_default_on("P36_VK_ATTN_QTILE2");
 }
@@ -547,6 +551,7 @@ static int p36_vk_kernel_init(p36_vk_kernel *k) {
         fprintf(stderr, "p36: failed to read Vulkan shader %s\n", k->path);
         return 0;
     }
+    if (p36_load_prof_enabled()) p36_vk_load_prof_shader_bytes += (uint64_t)code_size;
 
     VkShaderModuleCreateInfo smci = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
