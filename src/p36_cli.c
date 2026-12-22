@@ -3,6 +3,7 @@
 #include "linenoise.h"
 #include "p36_ssd.h"
 #include "p36_cli_args.h"
+#include "p36_doctor.h"
 
 /* p36 CLI.
  *
@@ -57,6 +58,7 @@ typedef struct {
     cli_generation_options gen;
     char *prompt_owned;
     bool inspect;
+    bool doctor;
 } cli_config;
 
 static volatile sig_atomic_t cli_interrupted;
@@ -193,6 +195,8 @@ static void usage(FILE *fp) {
         "      Stop the current generation and return to p36> without exiting.\n"
         "\n"
         "Diagnostics:\n"
+        "  --doctor, doctor\n"
+        "      Run read-only environment, Vulkan, shader, and local model checks.\n"
         "  --inspect\n"
         "      Load the model and print a summary only.\n"
         "  --dump-tokens\n"
@@ -1802,6 +1806,8 @@ static cli_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--cuda")) {
             fprintf(stderr, "p36: %s is not supported; use --vulkan or --cpu\n", arg);
             exit(2);
+        } else if (!strcmp(arg, "--doctor") || (i == 1 && !strcmp(arg, "doctor"))) {
+            c.doctor = true;
         } else if (!strcmp(arg, "--inspect")) {
             c.inspect = true;
         } else if (!strcmp(arg, "--warm-weights")) {
@@ -1855,6 +1861,12 @@ static void cli_apply_model_sampling_defaults(
 int main(int argc, char **argv) {
     p36_cli_expand_long_equals(&argc, &argv, "p36");
     cli_config cfg = parse_options(argc, argv);
+    if (cfg.doctor) {
+        int rc = p36_doctor_run();
+        p36_prompt_prefix_free(&cfg.gen.prefix);
+        free(cfg.prompt_owned);
+        return rc;
+    }
     if (cfg.gen.dump_tokens) {
         if (cfg.gen.prefix.count) {
             fprintf(stderr, "p36: --dump-tokens cannot be combined with --prefix-file\n");

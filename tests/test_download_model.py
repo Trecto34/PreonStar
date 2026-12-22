@@ -37,8 +37,10 @@ class DownloadModel(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name in ('mkdir', 'mv', 'ln', 'dirname', 'wc'):
-            (self.bin / name).symlink_to(shutil.which(name))
+        for name in ('mkdir', 'mv', 'ln', 'dirname', 'wc', 'cat'):
+            path = shutil.which(name)
+            if path:
+                (self.bin / name).symlink_to(path)
         hash_tool = next((name for name in ('sha256sum', 'shasum') if shutil.which(name)), None)
         if hash_tool is None:
             self.skipTest('requires sha256sum or shasum')
@@ -201,6 +203,84 @@ with out.open('ab') as dst:
             self.log.unlink()
         self.assert_rejected(self.run_model(), 'requires sha256sum or shasum')
         self.assertFalse(self.log.exists())
+
+    def test_help_lists_flagship_targets(self):
+        result = self.run_model('--help')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for target in (
+            'qwen4-bcq',
+            'qwen4-bcq-unbound',
+            'qwen4-bcq-swift',
+            'qwen4-bcq-thinkingcap',
+            'qwen4-bcq-fable',
+            'inkling2-bcq',
+            'inkling2-miniplus-r2',
+            '--dry-run',
+        ):
+            with self.subTest(target=target):
+                self.assertIn(target, result.stdout)
+
+    def test_flagship_dry_run_without_hf(self):
+        cases = {
+            'qwen4-bcq': ('Trecto/Qwen4-35B-A3B-BCQ', 'v3.0', 'Qwen4-35B-A3B-BCQ'),
+            'qwen4-bcq-unbound': ('Trecto/Qwen4-35B-A3B-Unbound-BCQ', 'v3.0', 'Qwen4-35B-A3B-Unbound-BCQ'),
+            'qwen4-bcq-swift': ('Trecto/Swift-Qwen4-35B-A3B-BCQ', 'v3.0', 'Swift-Qwen4-35B-A3B-BCQ'),
+            'qwen4-bcq-thinkingcap': ('Trecto/ThinkingCap-Qwen4-35B-A3B-BCQ', 'v3.0', 'ThinkingCap-Qwen4-35B-A3B-BCQ'),
+            'qwen4-bcq-fable': ('Trecto/Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ', 'v3.0', 'Qwen4-35B-A3B-Fable-5-Coding-Distilled-BCQ'),
+            'inkling2-bcq': ('Trecto/Inkling-2-Mini-BCQ', None, 'Inkling-2-Mini-BCQ'),
+            'inkling2-miniplus-r2': ('Trecto/Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF', None, 'Inkling-2-Mini-Unbound-v3.1-MiniPlus-R2-GGUF'),
+        }
+        for target, (repo, rev, subdir) in cases.items():
+            with self.subTest(target=target):
+                result = self.run_model(target, '--dry-run')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(repo, result.stdout)
+                self.assertIn(str(self.out / subdir), result.stdout)
+                if rev:
+                    self.assertIn(f'--revision {rev}', result.stdout)
+                else:
+                    self.assertNotIn('--revision', result.stdout)
+                self.assertFalse(self.log.exists())
+                self.assertFalse(self.link.is_symlink())
+
+    def test_curl_dry_run_skips_transfer_and_link(self):
+        result = self.run_model('27b', '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Would download:', result.stdout)
+        self.assertIn(FILES['DENSE_FILE'], result.stdout)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(self.link.is_symlink())
+
+    def test_flagship_missing_hf_cli_prints_install_hint(self):
+        result = self.run_model('qwen4-bcq')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('pip install -U huggingface_hub', result.stderr)
+        self.assertIn('Trecto/Qwen4-35B-A3B-BCQ', result.stderr)
+
+    def test_flagship_hf_and_huggingface_cli_invocation(self):
+        hf_log = self.root / 'hf.log'
+        env = dict(self.env, HF_LOG=str(hf_log))
+        for cli_name in ('hf', 'huggingface-cli'):
+            with self.subTest(cli=cli_name):
+                hf_log.unlink(missing_ok=True)
+                cli = self.bin / cli_name
+                cli.write_text(f'#!{sys.executable}\n' + '''import os, sys
+with open(os.environ['HF_LOG'], 'a') as f:
+    f.write(os.path.basename(sys.argv[0]) + ' ' + ' '.join(sys.argv[1:]) + '\\n')
+''')
+                cli.chmod(0o755)
+                res = subprocess.run(
+                    ['/bin/sh', str(self.script), 'qwen4-bcq', '--token', 'tok123'],
+                    env=env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn('ple_ngram.bin', res.stdout)
+                self.assertFalse(self.link.is_symlink())
+                logged = hf_log.read_text().strip()
+                self.assertIn(f'{cli_name} download Trecto/Qwen4-35B-A3B-BCQ', logged)
+                self.assertIn('--revision v3.0', logged)
+                self.assertIn('--token tok123', logged)
+                self.assertIn(str(self.out / 'Qwen4-35B-A3B-BCQ'), logged)
+                cli.unlink()
 
 
 if __name__ == '__main__':
