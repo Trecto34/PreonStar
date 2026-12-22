@@ -3243,7 +3243,10 @@ static void test_q8k_activation_parity(void) {
     p36_gpu_tensor *x = NULL, *q8 = NULL;
     uint32_t pat, b, mismatches = 0, compared = 0;
 
-    TEST_ASSERT(p36_gpu_init() != 0);
+    if (!p36_gpu_init()) {
+        test_skip("q8k-activation-parity", "no Vulkan device");
+        return;
+    }
 
     x_host = malloc((size_t)n * sizeof(*x_host));
     gpu = malloc(sizeof(*gpu) * NBLK);
@@ -3376,7 +3379,10 @@ static void test_ptq1_0_layout_oracle(void) {
     const uint64_t weight_alloc = test_round_up_u64(weight_bytes,(uint64_t)getpagesize());
     void *weights=NULL; float *x_host=NULL, *got=NULL; p36_gpu_tensor *x=NULL,*out=NULL;
     uint32_t r,j,p,failures=0,checks=0; double worst_abs=0.0;
-    TEST_ASSERT(p36_gpu_init()!=0);
+    if(!p36_gpu_init()){
+        test_skip("ptq1-0-layout-oracle", "no Vulkan device");
+        return;
+    }
     p36_gpu_set_dense_model(true);
     TEST_ASSERT(posix_memalign(&weights,(size_t)getpagesize(),(size_t)weight_alloc)==0);
     x_host=malloc((size_t)in_dim*sizeof(*x_host)); got=malloc((size_t)out_dim*sizeof(*got));
@@ -3504,7 +3510,10 @@ static void test_pq2_0_layout_oracle(void) {
     uint32_t r, j, p, failures = 0, checks = 0;
     double worst_abs = 0.0;
 
-    TEST_ASSERT(p36_gpu_init() != 0);
+    if (!p36_gpu_init()) {
+        test_skip("pq2-0-layout-oracle", "no Vulkan device");
+        return;
+    }
     p36_gpu_set_dense_model(true);
 
     TEST_ASSERT(posix_memalign(&weights, (size_t)getpagesize(),
@@ -4103,11 +4112,15 @@ static void test_pq2_0_native_128(void) {
     const uint64_t weight_alloc = test_round_up_u64(weight_bytes, (uint64_t)getpagesize());
     const uint32_t q8k_blocks = in_dim / (uint32_t)TEST_QK_K;
     void *weights = NULL, *weights_forced = NULL;
-    float *dequant = malloc((size_t)in_dim * sizeof(*dequant));
+    float *dequant = NULL;
     uint32_t r, b, j, ti, tok, blk_i, i;
     uint32_t decode_checks = 0, mmq_checks = 0, forced_diff = 0;
 
-    TEST_ASSERT(p36_gpu_init() != 0);
+    if (!p36_gpu_init()) {
+        test_skip("pq2-0-native-128", "no Vulkan device");
+        return;
+    }
+    dequant = malloc((size_t)in_dim * sizeof(*dequant));
     p36_gpu_set_dense_model(true);
     TEST_ASSERT(posix_memalign(&weights, (size_t)getpagesize(), (size_t)weight_alloc) == 0);
     TEST_ASSERT(posix_memalign(&weights_forced, (size_t)getpagesize(), (size_t)weight_alloc) == 0);
@@ -5125,6 +5138,14 @@ static void test_vulkan_attn_decode_fused(void) {
 }
 
 static void test_vulkan_kernels(void) {
+#ifdef P36_NO_GPU
+    test_skip("vulkan-kernels", "CPU-only build");
+    return;
+#else
+    if (!p36_gpu_init()) {
+        test_skip("vulkan-kernels", "no Vulkan device");
+        return;
+    }
     test_vulkan_f16_matvec_fast_nr0_4();
     test_vulkan_f32_matvec();
     test_vulkan_rms_norm();
@@ -5142,6 +5163,7 @@ static void test_vulkan_kernels(void) {
     test_vulkan_vision_gelu();
     test_vulkan_directional_steering();
     test_vulkan_attn_decode_fused();
+#endif
 }
 
 static char *test_read_file(const char *path) {
