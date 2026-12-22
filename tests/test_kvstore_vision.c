@@ -98,6 +98,10 @@ int p36_session_load_payload(p36_session *s, FILE *fp, uint64_t payload_bytes,
     stub_unexpected("p36_session_load_payload");
     return 1;
 }
+bool p36_session_has_vision_state(const p36_session *s) {
+    (void)s; stub_unexpected("p36_session_has_vision_state");
+    return false;
+}
 
 /* ---- test harness ---- */
 

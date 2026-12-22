@@ -31,6 +31,7 @@
 #include "core_bcq.inc"
 #include "core_17_sample_top_p_min_p.inc"
 #include "core_18_session_free.inc"
+#include "p36_payload_vision.h"       /* vision state block appended to session payloads (feature-gap #16) */
 #include "core_19_mtp_timing_report.inc"
 #include "core_qwen4_stage.inc"
 #include "core_qwen4_stage_snap.inc"

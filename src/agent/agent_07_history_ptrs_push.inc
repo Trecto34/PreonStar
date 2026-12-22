@@ -760,6 +760,17 @@ static bool agent_worker_strip_session(agent_worker *w, const char *prefix,
         free(path);
         return false;
     }
+    if (hdr.has_vision) {
+        /* A stripped vision session would be rebuilt by prefilling the
+         * rendered text, which embeds image pad tokens as text; the image
+         * embeddings are not stored anywhere, so refuse up front. */
+        snprintf(err, err_len,
+                 "cannot strip a vision-bound checkpoint: rebuilding it would need the image embeddings, which are not persisted");
+        free(title);
+        free(text);
+        free(path);
+        return false;
+    }
 
     p36_tokens stripped_tokens = {0};
     p36_tokenize_rendered_chat(w->engine, text, &stripped_tokens);
@@ -866,6 +877,23 @@ static bool agent_worker_switch_session(agent_worker *w, const char *prefix,
                                  err, err_len);
     if (ok) {
         agent_worker_images_clear(w);
+        /* Retention fix for restored vision checkpoints: the payload carries
+         * the image span identities (fingerprints, token ranges, grid) but
+         * never the embedding floats.  Re-supply those identities as the
+         * worker's image list so the next turn syncs through
+         * p36_session_sync_vision and reuses the restored KV rows instead of
+         * re-prefilling image pad tokens as text.  Images added in later
+         * turns append real embeddings after these identities. */
+        if (p36_session_has_vision_state(w->session)) {
+            size_t n = 0;
+            const p36_vision_span *spans = p36_session_vision_spans(w->session, &n);
+            if (spans && n > 0 && n <= P36_KVSTORE_VISION_MAX_IMAGES) {
+                p36_vision_span *copy = xmalloc(n * sizeof(*copy));
+                memcpy(copy, spans, n * sizeof(*copy));
+                agent_worker_images_append(w, copy, n); /* takes ownership, zeroes copy */
+                free(copy);
+            }
+        }
         p36_tokens_free(&w->transcript);
         w->transcript = loaded;
         free(w->session_title);

@@ -1122,6 +1122,17 @@ bool p36_kvstore_store_live_prefix_text(p36_kvstore *kc,
                                         char *err,
                                         size_t err_len) {
     if (!kc->enabled) return false;
+    if (p36_session_has_vision_state(session)) {
+        /* This policy path cannot construct the mmproj half of the vision
+         * binding (the engine does not retain the sidecar path), so it must
+         * not write an unbound image-conditioned payload.  Vision
+         * checkpoints go through the agent save path, which can build the
+         * full binding. */
+        kv_logf(kc, P36_KVSTORE_LOG_KVCACHE,
+                "%s: kv cache skipped tokens=%d reason=%s because the session is image-conditioned (vision checkpoints need the agent save path for the mmproj binding)",
+                kv_log_name(kc), store_len, reason);
+        return false;
+    }
     if (!tokens || store_len < kc->opt.min_tokens) return false;
     const int original_len = tokens->len;
 

@@ -171,6 +171,27 @@ static bool agent_vision_meta_from_session(agent_worker *w,
     return true;
 }
 
+/* Cross-check the envelope vision binding against the restored session
+ * state.  Both were written from the same live session at save time, so any
+ * disagreement means the file is corrupt or tampered with; fail fast rather
+ * than continue on position metadata that does not match the KV rows. */
+static bool agent_vision_binding_matches_session(agent_worker *w,
+                                                 const p36_kvstore_vision_meta *binding) {
+    size_t count = 0;
+    const p36_vision_span *spans = p36_session_vision_spans(w->session, &count);
+    if (!spans || count != binding->image_count) return false;
+    if (p36_session_rope_delta(w->session) != binding->rope_delta) return false;
+    for (size_t i = 0; i < count; i++) {
+        if (spans[i].token_start != binding->image[i].token_start ||
+            spans[i].embedding.token_count != binding->image[i].token_count ||
+            spans[i].embedding.grid_width != binding->image[i].grid_width ||
+            spans[i].embedding.grid_height != binding->image[i].grid_height ||
+            memcmp(spans[i].embedding.fingerprint, binding->image[i].fingerprint, 32) != 0)
+            return false;
+    }
+    return true;
+}
+
 /* Load a KV file and optionally verify either its session identity or exact
  * rendered text.  sysprompt.kv uses exact text because the file name is fixed;
  * saved sessions use their filename SHA: modern agent sessions hash the title
@@ -194,16 +215,14 @@ static bool agent_kv_load_path(agent_worker *w, const char *path,
     if (!ok) snprintf(err, err_len, "invalid KV header");
 
     /* Vision-bound checkpoint (P36_KVSTORE_EXT_VISION): verify the binding
-     * before any payload byte is trusted, so a checkpoint saved against
-     * different images or a different mmproj fails fast with a clear error
-     * instead of silently restoring garbage.  The mmproj identity is checked
-     * here; the image hashes and position metadata can only be checked
-     * against live images, which the agent does not retain across a switch.
-     * The payload layer cannot restore image-conditioned state yet
-     * (p36_session_load_payload drops the vision spans and rope_delta), so
-     * even a matching binding fails fast for now rather than decoding at
-     * wrong M-RoPE positions; that last branch is the activation point once
-     * payload-level vision restore lands. */
+     * before any payload byte is trusted, so a checkpoint saved against a
+     * different mmproj fails fast with a clear error instead of silently
+     * restoring garbage.  The mmproj identity is checked here against the
+     * loaded --vision sidecar; after the payload loads, the envelope binding
+     * is cross-checked against the restored session state (below).  The image
+     * hashes and position metadata are verified against the payload's own
+     * vision block, which p36_session_load_payload validates against the
+     * restored token history. */
     if (ok && hdr.has_vision) {
         uint8_t live_mmproj[32];
         if (!agent_vision_sidecar_sha(w, live_mmproj)) {
@@ -213,11 +232,6 @@ static bool agent_kv_load_path(agent_worker *w, const char *path,
         } else if (memcmp(live_mmproj, hdr.vision.mmproj_sha, 32) != 0) {
             snprintf(err, err_len,
                      "KV checkpoint was written for a different vision projector (mmproj)");
-            ok = false;
-        } else {
-            snprintf(err, err_len,
-                     "KV checkpoint is bound to %u image(s) with multimodal position metadata; vision session restore is not supported yet",
-                     hdr.vision.image_count);
             ok = false;
         }
     }
@@ -282,6 +296,16 @@ static bool agent_kv_load_path(agent_worker *w, const char *path,
         const p36_tokens *live = p36_session_tokens(w->session);
         if (!live || live->len != (int)expected_tokens) {
             snprintf(err, err_len, "KV payload token count mismatch");
+            p36_session_invalidate(w->session);
+            ok = false;
+        } else if (p36_session_has_vision_state(w->session) != hdr.has_vision ||
+                   (hdr.has_vision &&
+                    !agent_vision_binding_matches_session(w, &hdr.vision))) {
+            /* The envelope binding flag and the payload vision block must
+             * agree with each other and with the restored session state;
+             * both were written from the same live session at save time. */
+            snprintf(err, err_len,
+                     "KV checkpoint vision binding does not match its payload");
             p36_session_invalidate(w->session);
             ok = false;
         } else if (loaded_tokens) {
@@ -385,11 +409,10 @@ static bool agent_kv_save_path(agent_worker *w, const char *path,
     uint8_t h[P36_KVSTORE_FIXED_HEADER];
     /* Vision binding (feature-gap #16): an image-conditioned session records
      * the image hashes, the multimodal position metadata and the mmproj
-     * identity so a later load can fail fast on a mismatch.  The payload
-     * layer still refuses to stage image-conditioned checkpoints
-     * (p36_session_stage_payload) and agent_worker_save_session_now refuses
-     * earlier, so this branch activates only once payload-level vision
-     * persistence lands. */
+     * identity in the envelope, and p36_session_save_payload appends the
+     * matching vision state block to the payload, so a later load verifies
+     * the binding and restores the M-RoPE position metadata instead of
+     * silently decoding at wrong positions. */
     p36_kvstore_vision_meta vision = {0};
     const bool vision_bound = p36_session_has_vision_state(w->session);
     if (vision_bound &&
@@ -808,11 +831,6 @@ static bool agent_worker_save_session_now(agent_worker *w, char sha_out[41],
                                           char *err, size_t err_len) {
     if (!agent_worker_has_user_session(w)) {
         snprintf(err, err_len, "nothing to save");
-        return false;
-    }
-    if (w->image_count) {
-        snprintf(err, err_len,
-                 "sessions containing images cannot be saved yet");
         return false;
     }
 

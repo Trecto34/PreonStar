@@ -238,6 +238,32 @@ int p36_session_sync(p36_session *s, const p36_tokens *prompt, char *err, size_t
     return rc;
 }
 
+/* A plain text sync must never embed image pad tokens as text: their
+ * embedding rows do not carry image content, so the context would be
+ * silently wrong.  Image-bearing prompts belong to p36_session_sync_vision,
+ * which validates the spans; refuse here instead.  The scan covers exactly
+ * the range about to be prefilled, so it costs no more than the prefill
+ * itself.  Models without an image pad token (pad id < 0) never trigger it. */
+static bool p36_session_range_has_image_pads(const p36_session *s,
+                                             const p36_tokens *prompt,
+                                             int from, int to) {
+    const int pad = s->engine ? s->engine->vocab.image_pad_id : -1;
+    if (pad < 0 || from < 0 || to > prompt->len || from >= to) return false;
+    for (int i = from; i < to; i++)
+        if (prompt->v[i] == pad) return true;
+    return false;
+}
+
+static int p36_session_refuse_image_pads(p36_session *s, const p36_tokens *prompt,
+                                          int from, char *err, size_t errlen) {
+    if (!p36_session_range_has_image_pads(s, prompt, from, prompt->len)) return 0;
+    if (err && errlen)
+        snprintf(err, errlen,
+                 "prompt contains image tokens but no image embeddings were supplied; "
+                 "use p36_session_sync_vision with the image spans");
+    return 1;
+}
+
 static int p36_session_sync_inner(p36_session *s, const p36_tokens *prompt, char *err, size_t errlen) {
     if (!s || !prompt) {
         if (err && errlen) snprintf(err, errlen, "invalid sync arguments");
@@ -257,6 +283,8 @@ static int p36_session_sync_inner(p36_session *s, const p36_tokens *prompt, char
         !(p36_session_logits_deferred(s) && prompt->len == s->checkpoint.len) &&
         p36_tokens_starts_with(prompt, &s->checkpoint))
     {
+        if (p36_session_refuse_image_pads(s, prompt, s->checkpoint.len, err, errlen))
+            return 1;
         return p36_session_prefill_range(s, prompt, s->checkpoint.len, err, errlen);
     }
     if (s->engine && s->engine->qpool && !s->vision_state && s->checkpoint_valid) {
@@ -265,8 +293,14 @@ static int p36_session_sync_inner(p36_session *s, const p36_tokens *prompt, char
         const int common = p36_session_common_prefix(s, prompt);
         const int keep = common < prompt->len ? common : prompt->len - 1;
         const int at = keep > 0 ? p36_pool_rewind(s, keep) : -1;
-        if (at > 0) return p36_session_prefill_range(s, prompt, at, err, errlen);
+        if (at > 0) {
+            if (p36_session_refuse_image_pads(s, prompt, at, err, errlen))
+                return 1;
+            return p36_session_prefill_range(s, prompt, at, err, errlen);
+        }
     }
+    if (p36_session_refuse_image_pads(s, prompt, 0, err, errlen))
+        return 1;
     p36_session_reset_runtime(s);
     s->vision_state = false;
     free(s->vision_spans);
@@ -304,8 +338,17 @@ int p36_session_sync_vision(p36_session *s, const p36_tokens *prompt,
     for (size_t k = 0; k < image_count; k++) {
         const p36_vision_span *span = &images[k];
         uint64_t end = (uint64_t)span->token_start + span->embedding.token_count;
-        if ((!span->embedding.data && !(reuse && k < s->vision_count)) ||
-            !span->embedding.token_count ||
+        if (!span->embedding.data && !(reuse && k < s->vision_count)) {
+            /* Restored checkpoints carry span identities only (embedding
+             * floats are never persisted), so they can be extended but not
+             * rebuilt from scratch; say so instead of "malformed span". */
+            if (err && errlen) snprintf(err, errlen,
+                "image %u embeddings are unavailable (restored vision checkpoints store span identities only); "
+                "the session can be extended with new turns but not rebuilt from scratch",
+                (unsigned)k);
+            return 1;
+        }
+        if (!span->embedding.token_count ||
             !span->embedding.grid_width || !span->embedding.grid_height ||
             (uint64_t)span->embedding.grid_width * span->embedding.grid_height !=
                 span->embedding.token_count ||
