@@ -1998,9 +1998,11 @@ check: all $(WEB_STATE_TEST) tests/test_bcq_ple_check tests/test_ple_hint tests/
 
 ASAN_CFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g -D_GNU_SOURCE -DP36_NO_GPU -Wall -Wextra -std=c99 $(SRC_INCS)
 ASAN_DIR := tests/.asan
+TSAN_CFLAGS := -fsanitize=thread -fno-omit-frame-pointer -O1 -g -D_GNU_SOURCE -fno-finite-math-only -DP36_NO_GPU -Wall -Wextra -std=c99 $(SRC_INCS)
+TSAN_DIR := tests/.tsan
 FUZZ_SMOKE_DIR := tests/fuzz/.smoke
 
-.PHONY: check-asan fuzz-smoke
+.PHONY: check-asan check-tsan fuzz-smoke
 check-asan:
 	@mkdir -p $(ASAN_DIR)
 	$(CC) $(ASAN_CFLAGS) -o $(ASAN_DIR)/test_json_mode tests/test_json_mode.c
@@ -2032,6 +2034,29 @@ check-asan:
 	./$(ASAN_DIR)/test_config_toml
 	@rm -rf $(ASAN_DIR)
 	@echo "check-asan: ok"
+
+TSAN_CORE_OBJS := $(TSAN_DIR)/p36_cpu.o $(TSAN_DIR)/p36_image.o $(TSAN_DIR)/p36_power_hint.o $(TSAN_DIR)/rax_cpu.o $(TSAN_DIR)/p36_ssd_cpu.o $(TSAN_DIR)/p36_prompt_prefix.o
+
+check-tsan:
+	@mkdir -p $(TSAN_DIR)
+	$(CC) $(TSAN_CFLAGS) -c -o $(TSAN_DIR)/p36_cpu.o src/p36.c
+	$(CC) $(TSAN_CFLAGS) -c -o $(TSAN_DIR)/p36_image.o src/p36_image.c
+	$(CC) $(TSAN_CFLAGS) -c -o $(TSAN_DIR)/p36_power_hint.o src/p36_power_hint.c
+	$(CC) $(TSAN_CFLAGS) -c -o $(TSAN_DIR)/rax_cpu.o third_party/rax.c
+	$(CC) $(TSAN_CFLAGS) -c -o $(TSAN_DIR)/p36_ssd_cpu.o src/p36_ssd.c
+	$(CC) $(TSAN_CFLAGS) -c -o $(TSAN_DIR)/p36_prompt_prefix.o src/p36_prompt_prefix.c
+	$(CC) $(TSAN_CFLAGS) -Wno-unused-function -c -o $(TSAN_DIR)/p36_test_cpu.o tests/p36_test.c
+	$(CC) $(TSAN_CFLAGS) -Wno-unused-function -c -o $(TSAN_DIR)/test_server_tsan.o tests/test_server_tsan.c
+	$(CC) $(TSAN_CFLAGS) -o $(TSAN_DIR)/p36_test_tsan $(TSAN_DIR)/p36_test_cpu.o $(TSAN_CORE_OBJS) $(LDLIBS)
+	$(CC) $(TSAN_CFLAGS) -o $(TSAN_DIR)/test_server_tsan $(TSAN_DIR)/test_server_tsan.o $(TSAN_CORE_OBJS) $(LDLIBS)
+	@TSAN_EXEC=""; \
+	if command -v setarch >/dev/null 2>&1 && setarch "$$(uname -m)" -R true 2>/dev/null; then \
+		TSAN_EXEC="setarch $$(uname -m) -R"; \
+	fi; \
+	$$TSAN_EXEC ./$(TSAN_DIR)/p36_test_tsan --server && \
+	$$TSAN_EXEC ./$(TSAN_DIR)/test_server_tsan
+	@rm -rf $(TSAN_DIR)
+	@echo "check-tsan: ok"
 
 fuzz-smoke:
 	@mkdir -p $(FUZZ_SMOKE_DIR)
@@ -2218,7 +2243,7 @@ dist: $(INSTALL_BINS) $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS)
 
 clean:
 	rm -f p36 p36-server compat/llama-server tests/test_llama_compat p36-perplexity p36-stage tests/test_rpc_boundary_codec tests/test_rpc_transport tests/test_ckpt_store tests/test_ckpt_rep tests/test_inkling2_stage_split tests/test_inkling2_stage_split.o tests/test_ckpt_stage tests/test_ckpt_stage.o tests/test_qwen4_stage_split tests/test_qwen4_stage_split.o tests/test_qs_pick tests/test_qs_sample tests/test_qs_batch tests/test_qwen4_stage_batch tests/test_qwen4_stage_batch.o tests/test_q4snap_fmt tests/test_qwen4_stage_snap tests/test_qwen4_stage_snap.o p36-bench p36-agent p36-eval p36_test p36_reference_test p36_llama_test p36_agent_test $(SAMPLING_TEST) tests/test_sampling.o tests/test_prompt_prefix tests/test_quality_api tests/test_json_mode tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_vision_resident tests/test_bcq_ple_check tests/test_ple_hint tests/test_inkling2_batch_kernels tests/test_inkling2_batch_kernels.o tools/gguf-tools/quality-testing/score_openrouter tools/gguf-tools/quality-testing/score_openrouter.o *.o $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS) tests/test_qs_json tests/test_mtp_load tests/test_vk_pipeline_cache tests/test_config_toml tests/test_memguard
-	rm -rf $(ASAN_DIR) $(FUZZ_SMOKE_DIR)
+	rm -rf $(ASAN_DIR) $(TSAN_DIR) $(FUZZ_SMOKE_DIR)
 
 p36_prompt_prefix.o: src/p36_prompt_prefix.c src/p36_prompt_prefix.h src/p36.h
 	$(CC) $(CPU_CFLAGS) -c -o $@ src/p36_prompt_prefix.c
