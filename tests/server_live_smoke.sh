@@ -90,7 +90,7 @@ curl -fsS --max-time 5 -D "$tmp/cors.headers" -o /dev/null \
     -X OPTIONS "$base/v1/responses"
 grep -qi '^Access-Control-Allow-Origin: \*' "$tmp/cors.headers"
 grep -qi '^Access-Control-Allow-Methods: GET, POST, OPTIONS' "$tmp/cors.headers"
-grep -qi '^Access-Control-Allow-Headers: \*' "$tmp/cors.headers"
+grep -qi '^Access-Control-Allow-Headers: Authorization, X-Api-Key, Content-Type, Accept' "$tmp/cors.headers"
 
 curl -fsS --max-time 5 -D "$tmp/metrics.headers" -o "$tmp/metrics.txt" "$base/metrics"
 grep -qi '^Content-Type: text/plain; version=0.0.4' "$tmp/metrics.headers"

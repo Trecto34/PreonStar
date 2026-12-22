@@ -2010,6 +2010,7 @@ check-asan:
 	$(CC) $(ASAN_CFLAGS) -o $(ASAN_DIR)/test_power_hint tests/test_power_hint.c src/p36_power_hint.c -lpthread
 	$(CC) $(ASAN_CFLAGS) -o $(ASAN_DIR)/test_vision_resident tests/test_vision_resident.c
 	$(CC) $(ASAN_CFLAGS) -o $(ASAN_DIR)/test_vk_pipeline_cache tests/test_vk_pipeline_cache.c
+	$(CC) $(ASAN_CFLAGS) -o $(ASAN_DIR)/test_memguard tests/test_memguard.c -lm
 	./$(ASAN_DIR)/test_json_mode
 	./$(ASAN_DIR)/test_web_state
 	./$(ASAN_DIR)/test_bcq_ple_check
@@ -2022,6 +2023,7 @@ check-asan:
 	./$(ASAN_DIR)/test_power_hint off
 	./$(ASAN_DIR)/test_vision_resident
 	./$(ASAN_DIR)/test_vk_pipeline_cache
+	./$(ASAN_DIR)/test_memguard
 	@rm -rf $(ASAN_DIR)
 	@echo "check-asan: ok"
 
