@@ -170,8 +170,8 @@ make -j"$(nproc)" && ./p36 --doctor
 ```
 
 `make` builds for Vulkan with runtime capability detection.
-`make vulkan-bc250` builds the same code with a BC-250 device check. Arch and Fedora
-equivalents are in
+`make vulkan-bc250` builds the same code with a BC-250 device check. Arch, Fedora,
+and Alpine/Moraine equivalents are in
 [docs/hardware/bc250.md](docs/hardware/bc250.md#1-install-linux-and-radv). The
 default model is Qwen3.6-35B-A3B, about 10 GB.
 
