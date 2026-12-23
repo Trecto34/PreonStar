@@ -196,6 +196,46 @@ static inline bool p36_mem_guard_check_request(const char *method,
     return false;
 }
 
+typedef bool (*p36_mem_read_fn)(p36_mem_info *out, void *ctx);
+typedef bool (*p36_mem_reclaim_fn)(void *ctx);
+
+/* Check the inference MemAvailable guard; when below the floor, invoke
+ * reclaim_fn (e.g. trim idle GPU scratch), re-read MemAvailable, and re-check
+ * once before rejecting. */
+static inline bool p36_mem_guard_check_with_reclaim(const char *method,
+                                                    const char *path,
+                                                    uint64_t guard_bytes,
+                                                    p36_mem_read_fn read_fn,
+                                                    void *read_ctx,
+                                                    p36_mem_reclaim_fn reclaim_fn,
+                                                    void *reclaim_ctx,
+                                                    bool *reclaimed_out,
+                                                    uint64_t *avail_before_out,
+                                                    uint64_t *avail_after_out,
+                                                    char *err,
+                                                    size_t errlen) {
+    if (reclaimed_out) *reclaimed_out = false;
+    if (avail_before_out) *avail_before_out = 0;
+    if (avail_after_out) *avail_after_out = 0;
+    if (!p36_mem_is_inference_route(method, path) || guard_bytes == 0 || !read_fn)
+        return true;
+
+    p36_mem_info mi;
+    if (!read_fn(&mi, read_ctx) || !mi.has_mem_available) return true;
+    if (avail_before_out) *avail_before_out = mi.mem_available_bytes;
+    if (avail_after_out) *avail_after_out = mi.mem_available_bytes;
+
+    if (p36_mem_guard_check_request(method, path, &mi, guard_bytes, err, errlen))
+        return true;
+    if (!reclaim_fn || !reclaim_fn(reclaim_ctx))
+        return false;
+
+    if (reclaimed_out) *reclaimed_out = true;
+    if (!read_fn(&mi, read_ctx) || !mi.has_mem_available) return true;
+    if (avail_after_out) *avail_after_out = mi.mem_available_bytes;
+    return p36_mem_guard_check_request(method, path, &mi, guard_bytes, err, errlen);
+}
+
 /* ---- Lightweight model & memory plan inspection (no GPU, no engine open) ---- */
 
 typedef enum {

@@ -654,6 +654,7 @@ enum {
 };
 static p36_gpu_tensor *p36_vk_pool[P36_VK_POOL_CAP];
 static p36_gpu_tensor *p36_vk_vision_weight;
+static uint64_t p36_vk_vision_weight_cap;
 /* Resident embedding table (see vk_10); declared here so cleanup can reset it. */
 static p36_gpu_tensor *p36_vk_embed_table;
 static uint64_t p36_vk_embed_table_off;

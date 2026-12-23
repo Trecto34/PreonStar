@@ -146,6 +146,7 @@ void p36_gpu_cleanup(void) {
     p36_vk_f16act_ring_destroy_unlocked(true);
     p36_vk_tensor_free_unlocked(p36_vk_vision_weight);
     p36_vk_vision_weight = NULL;
+    p36_vk_vision_weight_cap = 0;
     /* The resident embedding table belongs to the device being destroyed; leaving
      * the pointer (and the failed/off flags) would hand a dangling tensor to the
      * next init. */
@@ -819,11 +820,25 @@ int p36_gpu_synchronize(void) {
     return p36_vk_ok(vkDeviceWaitIdle(p36_vk.device), "vkDeviceWaitIdle");
 }
 
+static void p36_vk_qwen4_trim_scratch_unlocked(void);
+static void p36_vk_bcq_trim_scratch_unlocked(void);
+
 void p36_gpu_trim_scratch(void) {
     if (!p36_vk.ready || !p36_gpu_synchronize()) return;
     pthread_mutex_lock(&p36_vk_mu);
     p36_vk_b16_ring_destroy_unlocked();
     p36_vk_f16act_ring_destroy_unlocked(false);
+    p36_vk_bcq_trim_scratch_unlocked();
+    p36_vk_qwen4_trim_scratch_unlocked();
+    if (p36_vk.attn_part) {
+        p36_vk_tensor_free_unlocked(p36_vk.attn_part);
+        p36_vk.attn_part = NULL;
+        p36_vk.attn_part_bytes = 0;
+    }
+    if (p36_vk_vision_weight) {
+        p36_vk_tensor_free_unlocked(p36_vk_vision_weight);
+        p36_vk_vision_weight = NULL;
+    }
     p36_vk_retired_sweep_unlocked();
     p36_vk_pools_drain_unlocked();
     pthread_mutex_unlock(&p36_vk_mu);

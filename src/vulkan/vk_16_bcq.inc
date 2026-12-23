@@ -257,6 +257,25 @@ static void p36_vk_bcq_init_kernels_unlocked(void) {
     p36_vk_bcq.kernels_inited = true;
 }
 
+static void p36_vk_bcq_trim_scratch_unlocked(void) {
+    p36_vk_tensor_free_unlocked(p36_vk_bcq.x16_buf);
+    p36_vk_tensor_free_unlocked(p36_vk_bcq.mid_buf);
+    p36_vk_tensor_free_unlocked(p36_vk_bcq.mid16_buf);
+    p36_vk_tensor_free_unlocked(p36_vk_bcq.sp_buf);
+    p36_vk_tensor_free_unlocked(p36_vk_bcq.tm_buf);
+    p36_vk_tensor_free_unlocked(p36_vk_bcq.thdr_buf);
+    p36_vk_tensor_free_unlocked(p36_vk_bcq.dtmp_buf);
+    p36_vk_bcq.x16_buf = NULL;   p36_vk_bcq.x16_bytes = 0;
+    p36_vk_bcq.mid_buf = NULL;   p36_vk_bcq.mid_bytes = 0;
+    p36_vk_bcq.mid16_buf = NULL; p36_vk_bcq.mid16_bytes = 0;
+    p36_vk_bcq.sp_buf = NULL;    p36_vk_bcq.sp_bytes = 0;
+    p36_vk_bcq.tm_buf = NULL;    p36_vk_bcq.tm_bytes = 0;
+    p36_vk_bcq.thdr_buf = NULL;
+    p36_vk_bcq.dtmp_buf = NULL;  p36_vk_bcq.dtmp_bytes = 0;
+    p36_vk_bcq.x16_src_root = NULL;
+    p36_vk_bcq.dedup_ready = false;
+}
+
 static void p36_vk_bcq_reset_resources_unlocked(void) {
     for (uint32_t i = 0; i < p36_vk_bcq.n_dense; i++) {
         p36_vk_tensor_free_unlocked(p36_vk_bcq.dense[i].buf);
@@ -273,7 +292,6 @@ static void p36_vk_bcq_reset_resources_unlocked(void) {
         p36_vk_bcq.dense[i].act_mask = 0;
         p36_vk_bcq.dense[i].scripts_ready = false;
     }
-    p36_vk_bcq.dedup_ready = false;
     p36_vk_bcq.n_dense = 0;
     for (uint32_t i = 0; i < P36_VK_BCQ_MAX_LAYERS; i++) {
         p36_vk_tensor_free_unlocked(p36_vk_bcq.moe[i].blob);
@@ -297,21 +315,7 @@ static void p36_vk_bcq_reset_resources_unlocked(void) {
     p36_vk_bcq.cb_dn = NULL;
     p36_vk_bcq.signs = NULL;
 
-    p36_vk_tensor_free_unlocked(p36_vk_bcq.x16_buf);
-    p36_vk_tensor_free_unlocked(p36_vk_bcq.mid_buf);
-    p36_vk_tensor_free_unlocked(p36_vk_bcq.mid16_buf);
-    p36_vk_tensor_free_unlocked(p36_vk_bcq.sp_buf);
-    p36_vk_tensor_free_unlocked(p36_vk_bcq.tm_buf);
-    p36_vk_tensor_free_unlocked(p36_vk_bcq.thdr_buf);
-    p36_vk_tensor_free_unlocked(p36_vk_bcq.dtmp_buf);
-    p36_vk_bcq.x16_buf = NULL;   p36_vk_bcq.x16_bytes = 0;
-    p36_vk_bcq.mid_buf = NULL;   p36_vk_bcq.mid_bytes = 0;
-    p36_vk_bcq.mid16_buf = NULL; p36_vk_bcq.mid16_bytes = 0;
-    p36_vk_bcq.sp_buf = NULL;    p36_vk_bcq.sp_bytes = 0;
-    p36_vk_bcq.tm_buf = NULL;    p36_vk_bcq.tm_bytes = 0;
-    p36_vk_bcq.thdr_buf = NULL;
-    p36_vk_bcq.dtmp_buf = NULL;  p36_vk_bcq.dtmp_bytes = 0;
-    p36_vk_bcq.x16_src_root = NULL;
+    p36_vk_bcq_trim_scratch_unlocked();
 
     p36_vk_bcq_arena_block *b = p36_vk_bcq.arena;
     while (b) {
@@ -2008,11 +2012,11 @@ int p36_gpu_vision_matmul_q8r_mem(p36_gpu_tensor *out,
                                   const p36_gpu_tensor *x,
                                   uint64_t n_tok) {
     if (!out || !q8r_weights || !x || !in_dim || !out_dim || !n_tok ||
-        (in_dim & 127u) != 0 || !p36_vk_vision_weight ||
-        weight_bytes > p36_vk_vision_weight->bytes)
+        (in_dim & 127u) != 0)
         return 0;
     uint64_t need = out_dim * in_dim + out_dim * (in_dim / 128u) * 2u;
-    if (weight_bytes < need) return 0;
+    if (weight_bytes < need || !p36_vk_vision_weight_ensure(weight_bytes))
+        return 0;
     unsigned char *dst = p36_gpu_tensor_contents_named(
         p36_vk_vision_weight, "submit_wait_vision_q8r_weight_reuse");
     if (!dst) return 0;
@@ -2077,13 +2081,13 @@ int p36_gpu_vision_matmul_q6r_mem(p36_gpu_tensor *out,
                                   const p36_gpu_tensor *x,
                                   uint64_t n_tok) {
     if (!out || !q6r_weights || !x || !in_dim || !out_dim || !n_tok ||
-        (in_dim & 127u) != 0 || !p36_vk_vision_weight ||
-        weight_bytes > p36_vk_vision_weight->bytes)
+        (in_dim & 127u) != 0)
         return 0;
     uint32_t nl = (uint32_t)(in_dim >> 5u);
     uint32_t ng = (uint32_t)(in_dim >> 7u);
     uint64_t need = out_dim * nl * 24u + out_dim * ng * 2u;
-    if (weight_bytes < need) return 0;
+    if (weight_bytes < need || !p36_vk_vision_weight_ensure(weight_bytes))
+        return 0;
     unsigned char *dst = p36_gpu_tensor_contents_named(
         p36_vk_vision_weight, "submit_wait_vision_q6r_weight_reuse");
     if (!dst) return 0;

@@ -12,6 +12,15 @@ static bool server_gpu_device_lost(void) { return p36_gpu_device_lost() != 0; }
 static bool server_gpu_device_lost(void) { return false; }
 #endif
 
+static bool server_mem_read_proc_cb(p36_mem_info *out, void *ctx) {
+    (void)ctx;
+    return p36_mem_read_proc(out);
+}
+
+static bool server_mem_reclaim_cb(void *ctx) {
+    return server_trim_idle_scratch((server *)ctx, false);
+}
+
 static void server_check_device_loss_exit(void) {
     if (!g_exit_on_device_loss || !server_gpu_device_lost()) return;
     if (__atomic_exchange_n(&g_device_lost_exit, 1, __ATOMIC_ACQ_REL) == 0) {
@@ -1814,21 +1823,35 @@ static void *client_main(void *arg) {
         }
 
         /* Runtime MemAvailable OOM guard: refuse new inference POSTs before model
-         * swap or prefill when host free memory is below the configured floor. */
+         * swap or prefill when host free memory is below the configured floor.
+         * If below the floor, try trimming idle GPU scratch once and re-check. */
         {
             char mem_err[160];
             const uint64_t guard_bytes = p36_mem_guard_resolve_bytes(g_mem_guard_cli_mib);
-            if (p36_mem_is_inference_route(hr.method, hr.path) && guard_bytes > 0) {
-                p36_mem_info mi;
-                if (p36_mem_read_proc(&mi) &&
-                    !p36_mem_guard_check_request(hr.method, hr.path, &mi, guard_bytes,
-                                                  mem_err, sizeof(mem_err))) {
-                    server_log(P36_LOG_WARNING, "p36-server: rejecting %s %s: %s",
-                               hr.method, hr.path, mem_err);
-                    http_error(fd, 503, mem_err);
-                    http_request_free(&hr);
-                    goto next_req;
-                }
+            bool reclaimed = false;
+            uint64_t avail_before = 0, avail_after = 0;
+            if (!p36_mem_guard_check_with_reclaim(
+                    hr.method, hr.path, guard_bytes,
+                    server_mem_read_proc_cb, NULL,
+                    server_mem_reclaim_cb, s,
+                    &reclaimed, &avail_before, &avail_after,
+                    mem_err, sizeof(mem_err))) {
+                server_log(P36_LOG_WARNING, "p36-server: rejecting %s %s: %s%s",
+                           hr.method, hr.path, mem_err,
+                           reclaimed ? " (after GPU scratch trim)" : "");
+                http_error(fd, 503, mem_err);
+                http_request_free(&hr);
+                goto next_req;
+            }
+            if (reclaimed) {
+                const uint64_t mib = 1024ULL * 1024ULL;
+                server_log(P36_LOG_DEFAULT,
+                           "p36-server: mem-guard trimmed idle GPU scratch for %s %s "
+                           "(MemAvailable %llu -> %llu MiB >= %llu MiB guard)",
+                           hr.method, hr.path,
+                           (unsigned long long)(avail_before / mib),
+                           (unsigned long long)(avail_after / mib),
+                           (unsigned long long)(guard_bytes / mib));
             }
         }
 
@@ -1961,11 +1984,13 @@ static void *client_main(void *arg) {
         if (ok) req.raw_body = xstrndup(hr.body, hr.body_len);
         http_request_free(&hr);
         if (!ok) {
+            (void)server_trim_idle_scratch(s, true);
             http_error(fd, 400, err);
             goto next_req;
         }
         request_apply_model_sampling_defaults(s->engine, &req);
         if (request_exceeds_context(&req, ctx_size)) {
+            (void)server_trim_idle_scratch(s, true);
             http_error_context_length_exceeded(fd, &req, req.prompt.len, ctx_size);
             request_free(&req);
             goto next_req;

@@ -384,6 +384,8 @@ int p36_gpu_matmul_bf16_scaled_tensor(p36_gpu_tensor *out,
 }
 
 int p36_gpu_vision_stream_init(uint64_t max_weight_bytes) {
+    if (max_weight_bytes > p36_vk_vision_weight_cap)
+        p36_vk_vision_weight_cap = max_weight_bytes;
     if (p36_vk_vision_weight && p36_vk_vision_weight->bytes >= max_weight_bytes)
         return 1;
     p36_gpu_tensor_free(p36_vk_vision_weight);
@@ -391,12 +393,23 @@ int p36_gpu_vision_stream_init(uint64_t max_weight_bytes) {
     return p36_vk_vision_weight != NULL;
 }
 
+/* Re-allocate the staged vision stream buffer lazily if p36_gpu_trim_scratch() freed it while idle. */
+static int p36_vk_vision_weight_ensure(uint64_t need_bytes) {
+    if (p36_vk_vision_weight && p36_vk_vision_weight->bytes >= need_bytes)
+        return 1;
+    if (!p36_vk_vision_weight && need_bytes > 0 && p36_vk_vision_weight_cap >= need_bytes) {
+        p36_vk_vision_weight = p36_gpu_tensor_alloc_uninitialized(p36_vk_vision_weight_cap);
+        return p36_vk_vision_weight != NULL;
+    }
+    return 0;
+}
+
 static unsigned char *p36_vk_vision_weight_begin(uint64_t in_dim,
                                                  uint64_t out_dim,
                                                  uint64_t n_tok) {
     uint64_t weight_bytes = in_dim * out_dim * sizeof(uint16_t);
-    if (!p36_vk_vision_weight || weight_bytes > p36_vk_vision_weight->bytes ||
-        in_dim > UINT32_MAX || out_dim > UINT32_MAX || n_tok > UINT32_MAX)
+    if (in_dim > UINT32_MAX || out_dim > UINT32_MAX || n_tok > UINT32_MAX ||
+        !p36_vk_vision_weight_ensure(weight_bytes))
         return NULL;
     return p36_gpu_tensor_contents_named(
         p36_vk_vision_weight, "submit_wait_vision_weight_reuse");
@@ -525,12 +538,13 @@ int p36_gpu_vision_matmul_q8_0_mem(p36_gpu_tensor *out,
                                    const p36_gpu_tensor *x,
                                    uint64_t n_tok) {
     if (!out || !q8_weights || !x || !in_dim || !out_dim || !n_tok ||
-        (in_dim % 32u) != 0 || !p36_vk_vision_weight ||
-        weight_bytes > p36_vk_vision_weight->bytes)
+        (in_dim % 32u) != 0)
         return 0;
     uint64_t blocks = in_dim / 32u;
     uint64_t row_bytes = blocks * 34u;
-    if (row_bytes * out_dim != weight_bytes) return 0;
+    if (row_bytes * out_dim != weight_bytes ||
+        !p36_vk_vision_weight_ensure(weight_bytes))
+        return 0;
     unsigned char *dst = p36_gpu_tensor_contents_named(
         p36_vk_vision_weight, "submit_wait_vision_q8_weight_reuse");
     if (!dst) return 0;

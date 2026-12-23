@@ -68,7 +68,15 @@ static void p36_vk_qwen4_init_kernels_unlocked(void) {
     p36_vk_q4_kernels_inited = true;
 }
 
+static void p36_vk_qwen4_trim_scratch_unlocked(void) {
+    if (p36_vk_qsa_part) {
+        p36_vk_tensor_free_unlocked(p36_vk_qsa_part);
+        p36_vk_qsa_part = NULL;
+    }
+}
+
 static void p36_vk_qwen4_cleanup_unlocked(void) {
+    p36_vk_qwen4_trim_scratch_unlocked();
     if (!p36_vk_q4_kernels_inited) return;
     p36_vk_kernel_destroy(&p36_vk_q4_hc_norm);
     p36_vk_kernel_destroy(&p36_vk_q4_hc_lo);
@@ -91,10 +99,6 @@ static void p36_vk_qwen4_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_sealkv_seal4);
     p36_vk_kernel_destroy(&p36_vk_sealkv_seal2);
     p36_vk_kernel_destroy(&p36_vk_q4_mtp_add);
-    if (p36_vk_qsa_part) {
-        p36_vk_tensor_free_unlocked(p36_vk_qsa_part);
-        p36_vk_qsa_part = NULL;
-    }
     p36_vk_q4_kernels_inited = false;
 }
 

@@ -1878,6 +1878,42 @@ static job *dequeue(server *s) {
     return j;
 }
 
+#ifndef P36_NO_GPU
+void p36_gpu_trim_scratch(void);
+#endif
+
+/* Reclaim idle GPU scratch (pooled buffers, BCQ/QSA/attn partials, vision
+ * stream buffer) only when no inference or vision encode is active. */
+static bool server_trim_idle_scratch(server *s, bool holds_swap_lock) {
+#ifdef P36_NO_GPU
+    (void)s;
+    (void)holds_swap_lock;
+    return false;
+#else
+    if (!s) return false;
+    bool locked_swap = false;
+    if (!holds_swap_lock && s->model_count > 0) {
+        if (pthread_rwlock_tryrdlock(&s->swap_lock) != 0) return false;
+        locked_swap = true;
+    }
+    if (pthread_mutex_trylock(&s->inference_mu) != 0) {
+        if (locked_swap) pthread_rwlock_unlock(&s->swap_lock);
+        return false;
+    }
+    pthread_mutex_lock(&s->mu);
+    bool idle = (s->active_requests == 0 && !s->head);
+    pthread_mutex_unlock(&s->mu);
+    bool trimmed = false;
+    if (idle && s->engine) {
+        p36_gpu_trim_scratch();
+        trimmed = true;
+    }
+    pthread_mutex_unlock(&s->inference_mu);
+    if (locked_swap) pthread_rwlock_unlock(&s->swap_lock);
+    return trimmed;
+#endif
+}
+
 static void *worker_main(void *arg) {
     server *s = arg;
     for (;;) {
@@ -1894,7 +1930,9 @@ static void *worker_main(void *arg) {
         s->slots[0].finishing = false;
         s->slots[0].busy = false;
         if (s->active_requests > 0) s->active_requests--;
+        bool should_trim = (s->active_requests == 0 && !s->head);
         pthread_mutex_unlock(&s->mu);
+        if (should_trim) (void)server_trim_idle_scratch(s, true);
         pthread_mutex_lock(&j->mu);
         j->done = true;
         pthread_cond_signal(&j->cv);
@@ -1930,7 +1968,9 @@ static void *slot_worker_main(void *arg) {
         slot->finishing = false;
         slot->busy = false;
         dispatch_jobs_locked(s);
+        bool should_trim = (s->active_requests == 0 && !s->head);
         pthread_mutex_unlock(&s->mu);
+        if (should_trim) (void)server_trim_idle_scratch(s, true);
 
         pthread_mutex_lock(&j->mu);
         j->done = true;

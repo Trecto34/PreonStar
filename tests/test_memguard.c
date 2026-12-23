@@ -551,11 +551,91 @@ static void test_ram_kv_pool_accounting(void) {
     rmdir(tmpdir);
 }
 
+typedef struct {
+    uint64_t reads;
+    uint64_t reclaims;
+    uint64_t initial_mib;
+    uint64_t post_reclaim_mib;
+    bool reclaim_ok;
+} mock_reclaim_ctx;
+
+static bool mock_read_mem(p36_mem_info *out, void *ctx) {
+    mock_reclaim_ctx *m = (mock_reclaim_ctx *)ctx;
+    m->reads++;
+    memset(out, 0, sizeof(*out));
+    out->has_mem_total = true;
+    out->mem_total_bytes = 16ULL << 30;
+    out->has_mem_available = true;
+    uint64_t mib = (m->reclaims > 0 && m->reclaim_ok) ? m->post_reclaim_mib : m->initial_mib;
+    out->mem_available_bytes = mib << 20;
+    return true;
+}
+
+static bool mock_reclaim(void *ctx) {
+    mock_reclaim_ctx *m = (mock_reclaim_ctx *)ctx;
+    m->reclaims++;
+    return m->reclaim_ok;
+}
+
+static void test_guard_reclaim_retry(void) {
+    const uint64_t g256 = 256ULL << 20;
+    char err[160] = {0};
+    bool reclaimed = false;
+    uint64_t before = 0, after = 0;
+
+    /* 1. Passes immediately without triggering reclaim. */
+    mock_reclaim_ctx m1 = { .initial_mib = 400, .post_reclaim_mib = 400, .reclaim_ok = true };
+    CHECK(p36_mem_guard_check_with_reclaim("POST", "/v1/chat/completions", g256,
+                                           mock_read_mem, &m1, mock_reclaim, &m1,
+                                           &reclaimed, &before, &after, err, sizeof(err)),
+          "reclaim: passes without calling reclaim when above floor");
+    CHECK(!reclaimed && m1.reads == 1 && m1.reclaims == 0, "reclaim: 1 read, 0 reclaims");
+    CHECK(before == (400ULL << 20) && after == (400ULL << 20), "reclaim: before/after 400 MiB");
+
+    /* 2. Below floor -> reclaim recovers enough memory -> retry passes. */
+    mock_reclaim_ctx m2 = { .initial_mib = 187, .post_reclaim_mib = 330, .reclaim_ok = true };
+    CHECK(p36_mem_guard_check_with_reclaim("POST", "/v1/chat/completions", g256,
+                                           mock_read_mem, &m2, mock_reclaim, &m2,
+                                           &reclaimed, &before, &after, err, sizeof(err)),
+          "reclaim: passes after scratch trim recovers headroom");
+    CHECK(reclaimed && m2.reads == 2 && m2.reclaims == 1, "reclaim: 2 reads, 1 reclaim");
+    CHECK(before == (187ULL << 20) && after == (330ULL << 20), "reclaim: 187 -> 330 MiB");
+
+    /* 3. Below floor -> reclaim runs but still below guard -> rejects with updated MiB. */
+    mock_reclaim_ctx m3 = { .initial_mib = 150, .post_reclaim_mib = 220, .reclaim_ok = true };
+    err[0] = '\0';
+    CHECK(!p36_mem_guard_check_with_reclaim("POST", "/v1/messages", g256,
+                                            mock_read_mem, &m3, mock_reclaim, &m3,
+                                            &reclaimed, &before, &after, err, sizeof(err)),
+          "reclaim: rejects when post-trim MemAvailable still < guard");
+    CHECK(reclaimed && m3.reads == 2 && m3.reclaims == 1, "reclaim: attempted once");
+    CHECK(strstr(err, "220 MiB available < 256 MiB guard") != NULL, "reclaim: updated error MiB");
+
+    /* 4. Below floor -> reclaim skipped/busy -> rejects immediately with original MiB. */
+    mock_reclaim_ctx m4 = { .initial_mib = 187, .post_reclaim_mib = 330, .reclaim_ok = false };
+    err[0] = '\0';
+    CHECK(!p36_mem_guard_check_with_reclaim("POST", "/v1/responses", g256,
+                                            mock_read_mem, &m4, mock_reclaim, &m4,
+                                            &reclaimed, &before, &after, err, sizeof(err)),
+          "reclaim: rejects when busy/cannot trim");
+    CHECK(!reclaimed && m4.reads == 1 && m4.reclaims == 1, "reclaim: 1 read when reclaim returns false");
+    CHECK(strstr(err, "187 MiB available < 256 MiB guard") != NULL, "reclaim: original error MiB");
+
+    /* 5. Non-inference routes never read or reclaim. */
+    mock_reclaim_ctx m5 = { .initial_mib = 0, .post_reclaim_mib = 0, .reclaim_ok = true };
+    CHECK(p36_mem_guard_check_with_reclaim("GET", "/health", g256,
+                                           mock_read_mem, &m5, mock_reclaim, &m5,
+                                           &reclaimed, &before, &after, err, sizeof(err)),
+          "reclaim: GET /health bypassed");
+    CHECK(m5.reads == 0 && m5.reclaims == 0, "reclaim: GET never reads or reclaims");
+}
+
 int main(void) {
     test_meminfo_parsing();
     test_guard_threshold_and_routes();
     test_bcq_and_gguf_plan();
     test_ram_kv_pool_accounting();
+    test_guard_reclaim_retry();
     if (g_fails) {
         fprintf(stderr, "test_memguard: %d/%d check(s) failed\n", g_fails, g_total);
         return 1;
