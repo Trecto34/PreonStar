@@ -582,6 +582,7 @@ typedef enum {
     JVAL_NONE,
     JVAL_BOOL,
     JVAL_INT,
+    JVAL_FLOAT,
     JVAL_STR,
     JVAL_LIST,
     JVAL_MAP,
@@ -596,6 +597,7 @@ struct jval {
     union {
         bool b;
         int64_t i;
+        double f;
         struct {
             const char *ptr;
             size_t len;
@@ -627,6 +629,7 @@ static jval jval_undef(void) { return (jval){.kind = JVAL_UNDEFINED}; }
 static jval jval_none(void) { return (jval){.kind = JVAL_NONE}; }
 static jval jval_bool(bool b) { return (jval){.kind = JVAL_BOOL, .u.b = b}; }
 static jval jval_int(int64_t i) { return (jval){.kind = JVAL_INT, .u.i = i}; }
+static jval jval_float(double f) { return (jval){.kind = JVAL_FLOAT, .u.f = f}; }
 static jval jval_str_n(jinja_arena *a, const char *s, size_t n) {
     return (jval){.kind = JVAL_STR, .u.s = {ja_strndup(a, s, n), n}};
 }
@@ -716,6 +719,7 @@ static bool jval_truthy(jval v) {
     case JVAL_NONE: return false;
     case JVAL_BOOL: return v.u.b;
     case JVAL_INT: return v.u.i != 0;
+    case JVAL_FLOAT: return v.u.f != 0.0;
     case JVAL_STR: return v.u.s.len > 0;
     case JVAL_LIST: return v.u.list && v.u.list->len > 0;
     case JVAL_MAP: return v.u.map && (v.u.map->len > 0 || (v.u.map->raw_json && v.u.map->raw_json[0]));
@@ -724,12 +728,15 @@ static bool jval_truthy(jval v) {
 }
 
 static bool jval_eq(jval a, jval b) {
+    if (a.kind == JVAL_INT && b.kind == JVAL_FLOAT) return (double)a.u.i == b.u.f;
+    if (a.kind == JVAL_FLOAT && b.kind == JVAL_INT) return a.u.f == (double)b.u.i;
     if (a.kind != b.kind) return false;
     switch (a.kind) {
     case JVAL_UNDEFINED:
     case JVAL_NONE: return true;
     case JVAL_BOOL: return a.u.b == b.u.b;
     case JVAL_INT: return a.u.i == b.u.i;
+    case JVAL_FLOAT: return a.u.f == b.u.f;
     case JVAL_STR:
         return a.u.s.len == b.u.s.len &&
                (!a.u.s.len || !memcmp(a.u.s.ptr, b.u.s.ptr, a.u.s.len));
@@ -744,6 +751,15 @@ static bool jval_eq(jval a, jval b) {
     return false;
 }
 
+static void j_format_float(double f, char *buf, size_t buflen) {
+    snprintf(buf, buflen, "%.15g", f);
+    if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E') &&
+        !strchr(buf, 'n') && !strchr(buf, 'i') && !strchr(buf, 'N') && !strchr(buf, 'I')) {
+        size_t n = strlen(buf);
+        if (n + 2 < buflen) { buf[n] = '.'; buf[n + 1] = '0'; buf[n + 2] = '\0'; }
+    }
+}
+
 static jval jval_to_str(jinja_arena *a, jval v) {
     char num[64];
     switch (v.kind) {
@@ -752,6 +768,9 @@ static jval jval_to_str(jinja_arena *a, jval v) {
     case JVAL_BOOL: return jval_str(a, v.u.b ? "True" : "False");
     case JVAL_INT:
         snprintf(num, sizeof(num), "%lld", (long long)v.u.i);
+        return jval_str(a, num);
+    case JVAL_FLOAT:
+        j_format_float(v.u.f, num, sizeof(num));
         return jval_str(a, num);
     case JVAL_STR: return v;
     default: return jval_str(a, "");
@@ -783,7 +802,8 @@ static void jbuf_json_escape(jbuf *b, const char *s, size_t len) {
     jbuf_putc(b, '"');
 }
 
-static void jval_write_json(jbuf *b, jval v) {
+static void jval_write_json_ex(jbuf *b, jval v, bool sort_keys,
+                               const char *item_sep, const char *key_sep, bool custom_sep) {
     char num[64];
     switch (v.kind) {
     case JVAL_UNDEFINED:
@@ -797,28 +817,56 @@ static void jval_write_json(jbuf *b, jval v) {
         snprintf(num, sizeof(num), "%lld", (long long)v.u.i);
         jbuf_puts(b, num);
         break;
+    case JVAL_FLOAT:
+        j_format_float(v.u.f, num, sizeof(num));
+        jbuf_puts(b, num);
+        break;
     case JVAL_STR:
         jbuf_json_escape(b, v.u.s.ptr, v.u.s.len);
         break;
     case JVAL_LIST:
         jbuf_putc(b, '[');
         for (size_t i = 0; i < v.u.list->len; i++) {
-            if (i) jbuf_puts(b, ", ");
-            jval_write_json(b, v.u.list->items[i]);
+            if (i) jbuf_puts(b, item_sep);
+            jval_write_json_ex(b, v.u.list->items[i], sort_keys, item_sep, key_sep, custom_sep);
         }
         jbuf_putc(b, ']');
         break;
     case JVAL_MAP:
-        if (v.u.map->raw_json) {
+        if (v.u.map->raw_json && ((!sort_keys && !custom_sep) || v.u.map->len == 0)) {
             jbuf_puts(b, v.u.map->raw_json);
             break;
         }
         jbuf_putc(b, '{');
-        for (size_t i = 0; i < v.u.map->len; i++) {
-            if (i) jbuf_puts(b, ", ");
-            jbuf_json_escape(b, v.u.map->entries[i].key, strlen(v.u.map->entries[i].key));
-            jbuf_puts(b, ": ");
-            jval_write_json(b, v.u.map->entries[i].val);
+        if (sort_keys && v.u.map->len > 1) {
+            size_t n = v.u.map->len;
+            size_t *ord = (size_t *)malloc(n * sizeof(size_t));
+            if (!ord) abort();
+            for (size_t i = 0; i < n; i++) ord[i] = i;
+            for (size_t i = 1; i < n; i++) {
+                size_t cur = ord[i];
+                size_t j = i;
+                while (j > 0 && strcmp(v.u.map->entries[ord[j - 1]].key, v.u.map->entries[cur].key) > 0) {
+                    ord[j] = ord[j - 1];
+                    j--;
+                }
+                ord[j] = cur;
+            }
+            for (size_t i = 0; i < n; i++) {
+                if (i) jbuf_puts(b, item_sep);
+                const jkv *e = &v.u.map->entries[ord[i]];
+                jbuf_json_escape(b, e->key, strlen(e->key));
+                jbuf_puts(b, key_sep);
+                jval_write_json_ex(b, e->val, sort_keys, item_sep, key_sep, custom_sep);
+            }
+            free(ord);
+        } else {
+            for (size_t i = 0; i < v.u.map->len; i++) {
+                if (i) jbuf_puts(b, item_sep);
+                jbuf_json_escape(b, v.u.map->entries[i].key, strlen(v.u.map->entries[i].key));
+                jbuf_puts(b, key_sep);
+                jval_write_json_ex(b, v.u.map->entries[i].val, sort_keys, item_sep, key_sep, custom_sep);
+            }
         }
         jbuf_putc(b, '}');
         break;
@@ -1029,6 +1077,7 @@ typedef enum {
     JSTMT_IF,
     JSTMT_FOR,
     JSTMT_MACRO,
+    JSTMT_GENERATION,
     JSTMT_BREAK,
     JSTMT_CONTINUE,
 } jstmt_kind;
@@ -1069,7 +1118,12 @@ struct jstmt {
             const char *attr;
             const char *expr_ptr;
             size_t expr_len;
+            bool is_block;
+            jstmt_list body;
         } set;
+        struct {
+            jstmt_list body;
+        } generation;
         struct {
             jif_branch *branches;
             size_t branch_count;

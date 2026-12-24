@@ -272,7 +272,9 @@ static bool j_parse_macro(jinja_arena *a, const jtok *toks, size_t count, size_t
     return true;
 }
 
-static bool j_parse_set(jinja_arena *a, const jtok *t, jstmt *out, char *err, size_t errlen) {
+static bool j_parse_set(jinja_arena *a, const jtok *toks, size_t count, size_t *idx,
+                        jstmt *out, char *err, size_t errlen) {
+    const jtok *t = &toks[*idx];
     const char *p = t->ptr, *end = t->ptr + t->len;
     j_match_kw(&p, end, "set");
     const char *var = j_read_ident(a, &p, end);
@@ -281,19 +283,62 @@ static bool j_parse_set(jinja_arena *a, const jtok *t, jstmt *out, char *err, si
     if (p < end && *p == '.') {
         p++;
         attr = j_read_ident(a, &p, end);
+        if (!attr) {
+            if (err && errlen) snprintf(err, errlen, "invalid set statement");
+            return false;
+        }
     }
     j_skip_ws(&p, end);
-    if (!var || p >= end || *p != '=') {
+    if (!var) {
         if (err && errlen) snprintf(err, errlen, "invalid set statement");
         return false;
     }
-    p++;
-    j_skip_ws(&p, end);
-    out->kind = JSTMT_SET;
-    out->u.set.var = var;
-    out->u.set.attr = attr;
-    out->u.set.expr_ptr = p;
-    out->u.set.expr_len = (size_t)(end - p);
+    if (p < end && *p == '=') {
+        p++;
+        j_skip_ws(&p, end);
+        memset(out, 0, sizeof(*out));
+        out->kind = JSTMT_SET;
+        out->u.set.var = var;
+        out->u.set.attr = attr;
+        out->u.set.expr_ptr = p;
+        out->u.set.expr_len = (size_t)(end - p);
+        (*idx)++;
+        return true;
+    }
+    if (p >= end) {
+        (*idx)++;
+        memset(out, 0, sizeof(*out));
+        out->kind = JSTMT_SET;
+        out->u.set.var = var;
+        out->u.set.attr = attr;
+        out->u.set.is_block = true;
+        const char *stop = NULL;
+        if (!j_parse_block(a, toks, count, idx, &out->u.set.body, &stop, err, errlen))
+            return false;
+        if (!stop || strcmp(stop, "endset")) {
+            if (err && errlen) snprintf(err, errlen, "expected endset");
+            return false;
+        }
+        (*idx)++;
+        return true;
+    }
+    if (err && errlen) snprintf(err, errlen, "invalid set statement");
+    return false;
+}
+
+static bool j_parse_generation(jinja_arena *a, const jtok *toks, size_t count, size_t *idx,
+                               jstmt *out, char *err, size_t errlen) {
+    (*idx)++;
+    memset(out, 0, sizeof(*out));
+    out->kind = JSTMT_GENERATION;
+    const char *stop = NULL;
+    if (!j_parse_block(a, toks, count, idx, &out->u.generation.body, &stop, err, errlen))
+        return false;
+    if (!stop || strcmp(stop, "endgeneration")) {
+        if (err && errlen) snprintf(err, errlen, "expected endgeneration");
+        return false;
+    }
+    (*idx)++;
     return true;
 }
 
@@ -319,6 +364,8 @@ static bool j_parse_block(jinja_arena *a, const jtok *toks, size_t count, size_t
         if (j_peek_kw(p, end, "else")) { if (stop_kw) *stop_kw = "else"; return true; }
         if (j_peek_kw(p, end, "endfor")) { if (stop_kw) *stop_kw = "endfor"; return true; }
         if (j_peek_kw(p, end, "endmacro")) { if (stop_kw) *stop_kw = "endmacro"; return true; }
+        if (j_peek_kw(p, end, "endset")) { if (stop_kw) *stop_kw = "endset"; return true; }
+        if (j_peek_kw(p, end, "endgeneration")) { if (stop_kw) *stop_kw = "endgeneration"; return true; }
 
         jstmt s = {0};
         if (j_peek_kw(p, end, "if")) {
@@ -331,9 +378,11 @@ static bool j_parse_block(jinja_arena *a, const jtok *toks, size_t count, size_t
             if (!j_parse_macro(a, toks, count, idx, &s, err, errlen)) return false;
             jstmt_list_push(a, out, s);
         } else if (j_peek_kw(p, end, "set")) {
-            if (!j_parse_set(a, t, &s, err, errlen)) return false;
+            if (!j_parse_set(a, toks, count, idx, &s, err, errlen)) return false;
             jstmt_list_push(a, out, s);
-            (*idx)++;
+        } else if (j_peek_kw(p, end, "generation")) {
+            if (!j_parse_generation(a, toks, count, idx, &s, err, errlen)) return false;
+            jstmt_list_push(a, out, s);
         } else if (j_peek_kw(p, end, "break")) {
             s.kind = JSTMT_BREAK;
             jstmt_list_push(a, out, s);
@@ -539,6 +588,51 @@ static jval j_call_str_method(jctx *ctx, jval obj, const char *method,
         }
         return list;
     }
+    if (!strcmp(method, "replace")) {
+        if (argc < 2 || args[0].val.kind != JVAL_STR || args[1].val.kind != JVAL_STR)
+            return obj;
+        const char *old_s = args[0].val.u.s.ptr;
+        size_t old_len = args[0].val.u.s.len;
+        const char *new_s = args[1].val.u.s.ptr;
+        size_t new_len = args[1].val.u.s.len;
+        int64_t maxcount = (argc >= 3 && args[2].val.kind == JVAL_INT) ? args[2].val.u.i : -1;
+        jbuf b = {0};
+        if (old_len == 0) {
+            int64_t replaced = 0;
+            for (size_t i = 0; i <= slen; i++) {
+                if (maxcount < 0 || replaced < maxcount) {
+                    jbuf_append(&b, new_s, new_len);
+                    replaced++;
+                }
+                if (i < slen) jbuf_putc(&b, s[i]);
+            }
+        } else {
+            size_t pos = 0;
+            int64_t replaced = 0;
+            while (pos < slen) {
+                const char *found = NULL;
+                if ((maxcount < 0 || replaced < maxcount) && pos + old_len <= slen) {
+                    for (size_t i = pos; i + old_len <= slen; i++) {
+                        if (!memcmp(s + i, old_s, old_len)) {
+                            found = s + i;
+                            break;
+                        }
+                    }
+                }
+                if (!found) {
+                    jbuf_append(&b, s + pos, slen - pos);
+                    break;
+                }
+                jbuf_append(&b, s + pos, (size_t)(found - (s + pos)));
+                jbuf_append(&b, new_s, new_len);
+                pos = (size_t)(found - s) + old_len;
+                replaced++;
+            }
+        }
+        jval res = jval_str_n(ctx->arena, b.ptr ? b.ptr : "", b.len);
+        free(b.ptr);
+        return res;
+    }
     if (!strcmp(method, "lower")) {
         char *dst = ja_strndup(ctx->arena, s, slen);
         for (size_t i = 0; i < slen; i++) dst[i] = (char)tolower((unsigned char)dst[i]);
@@ -636,10 +730,59 @@ static jval j_eval_primary(jctx *ctx, const char **p, const char *end, bool acti
     char c = **p;
     if (c == '(') {
         (*p)++;
-        jval v = j_eval_expr(ctx, p, end, active);
         j_skip_ws(p, end);
+        if (*p < end && **p == ')') {
+            (*p)++;
+            return active ? jval_list_new(ctx->arena, 0) : jval_undef();
+        }
+        jval v = j_eval_expr(ctx, p, end, active);
+        if (ctx->failed) return jval_undef();
+        j_skip_ws(p, end);
+        if (*p < end && **p == ',') {
+            jval list = active ? jval_list_new(ctx->arena, 4) : jval_undef();
+            if (active) jlist_push(ctx->arena, list.u.list, v);
+            while (*p < end && **p == ',') {
+                (*p)++;
+                j_skip_ws(p, end);
+                if (*p < end && **p == ')') break;
+                const char *item_start = *p;
+                jval item = j_eval_expr(ctx, p, end, active);
+                if (ctx->failed) return jval_undef();
+                if (*p == item_start) (*p)++;
+                if (active) jlist_push(ctx->arena, list.u.list, item);
+                j_skip_ws(p, end);
+            }
+            if (*p < end && **p == ')') (*p)++;
+            return list;
+        }
         if (*p < end && **p == ')') (*p)++;
         return v;
+    }
+    if (c == '{') {
+        (*p)++;
+        jval map = active ? jval_map_new(ctx->arena, 8) : jval_undef();
+        j_skip_ws(p, end);
+        while (*p < end && **p != '}') {
+            const char *entry_start = *p;
+            jval key = j_eval_expr(ctx, p, end, active);
+            if (ctx->failed) return jval_undef();
+            j_skip_ws(p, end);
+            if (*p < end && **p == ':') {
+                (*p)++;
+                jval val = j_eval_expr(ctx, p, end, active);
+                if (ctx->failed) return jval_undef();
+                if (active) {
+                    jval ks = jval_to_str(ctx->arena, key);
+                    jmap_set(ctx->arena, map.u.map, ks.u.s.ptr, val);
+                }
+            }
+            if (*p == entry_start) (*p)++;
+            j_skip_ws(p, end);
+            if (*p < end && **p == ',') (*p)++;
+            j_skip_ws(p, end);
+        }
+        if (*p < end && **p == '}') (*p)++;
+        return map;
     }
     if (c == '[') {
         (*p)++;
@@ -648,6 +791,7 @@ static jval j_eval_primary(jctx *ctx, const char **p, const char *end, bool acti
         while (*p < end && **p != ']') {
             const char *item_start = *p;
             jval item = j_eval_expr(ctx, p, end, active);
+            if (ctx->failed) return jval_undef();
             if (*p == item_start) (*p)++;   /* nothing parsed: skip the byte so the loop terminates */
             if (active) jlist_push(ctx->arena, list.u.list, item);
             j_skip_ws(p, end);
@@ -661,10 +805,17 @@ static jval j_eval_primary(jctx *ctx, const char **p, const char *end, bool acti
         return j_parse_string_lit(ctx, p, end);
     }
     if (c >= '0' && c <= '9') {
+        const char *num_start = *p;
         int64_t val = 0;
         while (*p < end && **p >= '0' && **p <= '9') {
             val = val * 10 + (**p - '0');
             (*p)++;
+        }
+        if (*p + 1 < end && **p == '.' && (*p)[1] >= '0' && (*p)[1] <= '9') {
+            (*p)++;
+            while (*p < end && **p >= '0' && **p <= '9') (*p)++;
+            char *tmp = ja_strndup(ctx->arena, num_start, (size_t)(*p - num_start));
+            return jval_float(strtod(tmp, NULL));
         }
         return jval_int(val);
     }
@@ -732,6 +883,13 @@ static jval j_eval_subscript(jctx *ctx, jval obj, const char **p, const char *en
         if (obj.kind == JVAL_MAP && idx.kind == JVAL_STR) {
             return jmap_get(obj.u.map, idx.u.s.ptr);
         }
+        if (obj.kind == JVAL_STR && idx.kind == JVAL_INT) {
+            int64_t i = idx.u.i;
+            int64_t len = (int64_t)obj.u.s.len;
+            if (i < 0) i += len;
+            if (i >= 0 && i < len) return jval_str_n(ctx->arena, obj.u.s.ptr + i, 1);
+            return jval_undef();
+        }
         return jval_undef();
     }
 
@@ -750,16 +908,29 @@ static jval j_eval_subscript(jctx *ctx, jval obj, const char **p, const char *en
     jval vstart = has_start ? j_eval_expr(ctx, &s1, e1, active) : jval_undef();
     jval vstop = has_stop ? j_eval_expr(ctx, &s2, e2, active) : jval_undef();
     jval vstep = has_step ? j_eval_expr(ctx, &s3, e3, active) : jval_int(1);
-    if (!active || obj.kind != JVAL_LIST) return jval_undef();
+    if (!active || (obj.kind != JVAL_LIST && obj.kind != JVAL_STR)) return jval_undef();
 
     int64_t step = (vstep.kind == JVAL_INT && vstep.u.i != 0) ? vstep.u.i : 1;
-    int64_t len = (int64_t)obj.u.list->len;
+    int64_t len = obj.kind == JVAL_LIST ? (int64_t)obj.u.list->len : (int64_t)obj.u.s.len;
     int64_t start, stop;
     if (step > 0) {
         start = (vstart.kind == JVAL_INT) ? (vstart.u.i < 0 ? vstart.u.i + len : vstart.u.i) : 0;
         stop = (vstop.kind == JVAL_INT) ? (vstop.u.i < 0 ? vstop.u.i + len : vstop.u.i) : len;
         if (start < 0) start = 0;
+        if (start > len) start = len;
+        if (stop < 0) stop = 0;
         if (stop > len) stop = len;
+        if (obj.kind == JVAL_STR) {
+            if (step == 1) {
+                return jval_str_n(ctx->arena, obj.u.s.ptr + start,
+                                  stop > start ? (size_t)(stop - start) : 0);
+            }
+            jbuf b = {0};
+            for (int64_t i = start; i < stop; i += step) jbuf_putc(&b, obj.u.s.ptr[i]);
+            jval res = jval_str_n(ctx->arena, b.ptr ? b.ptr : "", b.len);
+            free(b.ptr);
+            return res;
+        }
         jval res = jval_list_new(ctx->arena, (size_t)(stop > start ? stop - start : 1));
         for (int64_t i = start; i < stop; i += step)
             jlist_push(ctx->arena, res.u.list, obj.u.list->items[i]);
@@ -768,8 +939,17 @@ static jval j_eval_subscript(jctx *ctx, jval obj, const char **p, const char *en
         start = (vstart.kind == JVAL_INT) ? (vstart.u.i < 0 ? vstart.u.i + len : vstart.u.i) : (len - 1);
         stop = (vstop.kind == JVAL_INT) ? (vstop.u.i < 0 ? vstop.u.i + len : vstop.u.i) : -1;
         if (start >= len) start = len - 1;
+        if (start < -1) start = -1;
         if (stop < -1) stop = -1;
-        jval res = jval_list_new(ctx->arena, (size_t)len);
+        if (stop >= len) stop = len - 1;
+        if (obj.kind == JVAL_STR) {
+            jbuf b = {0};
+            for (int64_t i = start; i > stop; i += step) jbuf_putc(&b, obj.u.s.ptr[i]);
+            jval res = jval_str_n(ctx->arena, b.ptr ? b.ptr : "", b.len);
+            free(b.ptr);
+            return res;
+        }
+        jval res = jval_list_new(ctx->arena, (size_t)(len > 0 ? len : 1));
         for (int64_t i = start; i > stop; i += step)
             jlist_push(ctx->arena, res.u.list, obj.u.list->items[i]);
         return res;
@@ -852,10 +1032,99 @@ static jval j_eval_filter(jctx *ctx, const char **p, const char *end, bool activ
         } else if (!strcmp(fname, "items")) {
             v = v.kind == JVAL_MAP ? jval_map_view(ctx->arena, v.u.map, 0) : jval_list_new(ctx->arena, 0);
         } else if (!strcmp(fname, "tojson")) {
+            bool sort_keys = false;
+            const char *item_sep = ", ";
+            const char *key_sep = ": ";
+            bool custom_sep = false;
+            for (size_t ai = 0; ai < argc; ai++) {
+                if (args[ai].kw && !strcmp(args[ai].kw, "sort_keys")) {
+                    sort_keys = jval_truthy(args[ai].val);
+                } else if (args[ai].kw && !strcmp(args[ai].kw, "separators") &&
+                           args[ai].val.kind == JVAL_LIST && args[ai].val.u.list->len >= 2 &&
+                           args[ai].val.u.list->items[0].kind == JVAL_STR &&
+                           args[ai].val.u.list->items[1].kind == JVAL_STR) {
+                    item_sep = args[ai].val.u.list->items[0].u.s.ptr;
+                    key_sep = args[ai].val.u.list->items[1].u.s.ptr;
+                    custom_sep = true;
+                }
+            }
             jbuf b = {0};
-            jval_write_json(&b, v);
+            jval_write_json_ex(&b, v, sort_keys, item_sep, key_sep, custom_sep);
             v = jval_str_n(ctx->arena, b.ptr ? b.ptr : "", b.len);
             free(b.ptr);
+        } else if (!strcmp(fname, "float")) {
+            double def = (argc >= 1 && args[0].val.kind == JVAL_FLOAT) ? args[0].val.u.f :
+                         (argc >= 1 && args[0].val.kind == JVAL_INT) ? (double)args[0].val.u.i : 0.0;
+            if (v.kind == JVAL_FLOAT) { /* keep */ }
+            else if (v.kind == JVAL_INT) v = jval_float((double)v.u.i);
+            else if (v.kind == JVAL_BOOL) v = jval_float(v.u.b ? 1.0 : 0.0);
+            else if (v.kind == JVAL_STR) {
+                char *ep = NULL;
+                double d = strtod(v.u.s.ptr, &ep);
+                v = jval_float((ep && ep != v.u.s.ptr) ? d : def);
+            } else if (v.kind == JVAL_MAP && v.u.map->raw_json) {
+                char *ep = NULL;
+                double d = strtod(v.u.map->raw_json, &ep);
+                v = jval_float((ep && ep != v.u.map->raw_json) ? d : def);
+            } else {
+                v = jval_float(def);
+            }
+        } else if (!strcmp(fname, "int")) {
+            int64_t def = (argc >= 1 && args[0].val.kind == JVAL_INT) ? args[0].val.u.i : 0;
+            if (v.kind == JVAL_INT) { /* keep */ }
+            else if (v.kind == JVAL_FLOAT) v = jval_int((int64_t)v.u.f);
+            else if (v.kind == JVAL_BOOL) v = jval_int(v.u.b ? 1 : 0);
+            else if (v.kind == JVAL_STR) {
+                char *ep = NULL;
+                long long iv = strtoll(v.u.s.ptr, &ep, 10);
+                v = jval_int((ep && ep != v.u.s.ptr) ? (int64_t)iv : def);
+            } else {
+                v = jval_int(def);
+            }
+        } else if (!strcmp(fname, "dictsort")) {
+            if (v.kind == JVAL_MAP) {
+                bool case_sensitive = false;
+                bool reverse = false;
+                size_t pos_idx = 0;
+                for (size_t ai = 0; ai < argc; ai++) {
+                    if (args[ai].kw) {
+                        if (!strcmp(args[ai].kw, "case_sensitive")) case_sensitive = jval_truthy(args[ai].val);
+                        else if (!strcmp(args[ai].kw, "reverse")) reverse = jval_truthy(args[ai].val);
+                    } else {
+                        if (pos_idx == 0) case_sensitive = jval_truthy(args[ai].val);
+                        else if (pos_idx == 2) reverse = jval_truthy(args[ai].val);
+                        pos_idx++;
+                    }
+                }
+                jval pairs = jval_map_view(ctx->arena, v.u.map, 0);
+                size_t n = pairs.u.list->len;
+                for (size_t i = 1; i < n; i++) {
+                    jval item = pairs.u.list->items[i];
+                    jval ki = item.u.list->items[0];
+                    size_t j = i;
+                    while (j > 0) {
+                        jval kj = pairs.u.list->items[j - 1].u.list->items[0];
+                        int cmp = 0;
+                        size_t mlen = kj.u.s.len < ki.u.s.len ? kj.u.s.len : ki.u.s.len;
+                        for (size_t k = 0; k < mlen && cmp == 0; k++) {
+                            unsigned char cj = (unsigned char)kj.u.s.ptr[k];
+                            unsigned char ci = (unsigned char)ki.u.s.ptr[k];
+                            if (!case_sensitive) { cj = (unsigned char)tolower(cj); ci = (unsigned char)tolower(ci); }
+                            if (cj != ci) cmp = (cj > ci) ? 1 : -1;
+                        }
+                        if (cmp == 0 && kj.u.s.len != ki.u.s.len)
+                            cmp = kj.u.s.len > ki.u.s.len ? 1 : -1;
+                        if (reverse) cmp = -cmp;
+                        if (cmp <= 0) break;
+                        pairs.u.list->items[j] = pairs.u.list->items[j - 1];
+                        j--;
+                    }
+                    pairs.u.list->items[j] = item;
+                }
+                v = pairs;
+            } else {
+                v = jval_list_new(ctx->arena, 0);
+            }
         } else if (!strcmp(fname, "lower")) {
             v = j_call_str_method(ctx, jval_to_str(ctx->arena, v), "lower", NULL, 0);
         } else if (!strcmp(fname, "upper")) {
@@ -871,6 +1140,63 @@ static jval j_eval_filter(jctx *ctx, const char **p, const char *end, bool activ
             if (argc >= 2 && args[1].val.kind == JVAL_BOOL && args[1].val.u.b)
                 use_def = !jval_truthy(v);
             if (use_def && argc >= 1) v = args[0].val;
+        } else if (!strcmp(fname, "sort")) {
+            if (v.kind == JVAL_LIST) {
+                bool reverse = false;
+                bool case_sensitive = false;
+                const char *attr = NULL;
+                size_t pos_idx = 0;
+                for (size_t ai = 0; ai < argc; ai++) {
+                    if (args[ai].kw) {
+                        if (!strcmp(args[ai].kw, "reverse")) reverse = jval_truthy(args[ai].val);
+                        else if (!strcmp(args[ai].kw, "case_sensitive")) case_sensitive = jval_truthy(args[ai].val);
+                        else if (!strcmp(args[ai].kw, "attribute") && args[ai].val.kind == JVAL_STR)
+                            attr = args[ai].val.u.s.ptr;
+                    } else {
+                        if (pos_idx == 0) reverse = jval_truthy(args[ai].val);
+                        else if (pos_idx == 1) case_sensitive = jval_truthy(args[ai].val);
+                        else if (pos_idx == 2 && args[ai].val.kind == JVAL_STR)
+                            attr = args[ai].val.u.s.ptr;
+                        pos_idx++;
+                    }
+                }
+                size_t n = v.u.list->len;
+                jval res = jval_list_new(ctx->arena, n ? n : 4);
+                for (size_t i = 0; i < n; i++) jlist_push(ctx->arena, res.u.list, v.u.list->items[i]);
+                /* Stable insertion sort */
+                for (size_t i = 1; i < n; i++) {
+                    jval item = res.u.list->items[i];
+                    jval key_i = item;
+                    if (attr && key_i.kind == JVAL_MAP) key_i = jmap_get(key_i.u.map, attr);
+                    size_t j = i;
+                    while (j > 0) {
+                        jval key_j = res.u.list->items[j - 1];
+                        if (attr && key_j.kind == JVAL_MAP) key_j = jmap_get(key_j.u.map, attr);
+                        int cmp = 0;
+                        if (key_j.kind == JVAL_INT && key_i.kind == JVAL_INT) {
+                            cmp = (key_j.u.i > key_i.u.i) - (key_j.u.i < key_i.u.i);
+                        } else if (key_j.kind == JVAL_STR && key_i.kind == JVAL_STR) {
+                            size_t mlen = key_j.u.s.len < key_i.u.s.len ? key_j.u.s.len : key_i.u.s.len;
+                            for (size_t k = 0; k < mlen && cmp == 0; k++) {
+                                unsigned char cj = (unsigned char)key_j.u.s.ptr[k];
+                                unsigned char ci = (unsigned char)key_i.u.s.ptr[k];
+                                if (!case_sensitive) { cj = (unsigned char)tolower(cj); ci = (unsigned char)tolower(ci); }
+                                if (cj != ci) cmp = (cj > ci) ? 1 : -1;
+                            }
+                            if (cmp == 0 && key_j.u.s.len != key_i.u.s.len)
+                                cmp = key_j.u.s.len > key_i.u.s.len ? 1 : -1;
+                        } else if (key_j.kind == JVAL_BOOL && key_i.kind == JVAL_BOOL) {
+                            cmp = (int)key_j.u.b - (int)key_i.u.b;
+                        }
+                        if (reverse) cmp = -cmp;
+                        if (cmp <= 0) break;
+                        res.u.list->items[j] = res.u.list->items[j - 1];
+                        j--;
+                    }
+                    res.u.list->items[j] = item;
+                }
+                v = res;
+            }
         }
     }
     return v;
@@ -882,6 +1208,7 @@ static jval j_eval_unary(jctx *ctx, const char **p, const char *end, bool active
         (*p)++;
         jval v = j_eval_unary(ctx, p, end, active);
         if (active && v.kind == JVAL_INT) return jval_int(-v.u.i);
+        if (active && v.kind == JVAL_FLOAT) return jval_float(-v.u.f);
         return jval_int(0);
     }
     if (*p < end && **p == '+') {
@@ -903,6 +1230,12 @@ static jval j_eval_mul(jctx *ctx, const char **p, const char *end, bool active) 
                 if (op == '*') left = jval_int(left.u.i * right.u.i);
                 else if (op == '/' && right.u.i != 0) left = jval_int(left.u.i / right.u.i);
                 else if (op == '%' && right.u.i != 0) left = jval_int(left.u.i % right.u.i);
+            } else if (active && (left.kind == JVAL_FLOAT || left.kind == JVAL_INT) &&
+                       (right.kind == JVAL_FLOAT || right.kind == JVAL_INT)) {
+                double lf = left.kind == JVAL_FLOAT ? left.u.f : (double)left.u.i;
+                double rf = right.kind == JVAL_FLOAT ? right.u.f : (double)right.u.i;
+                if (op == '*') left = jval_float(lf * rf);
+                else if (op == '/' && rf != 0.0) left = jval_float(lf / rf);
             }
             continue;
         }
@@ -928,8 +1261,21 @@ static jval j_eval_add(jctx *ctx, const char **p, const char *end, bool active) 
                 if (rs.u.s.len) memcpy(buf + ls.u.s.len, rs.u.s.ptr, rs.u.s.len);
                 buf[n] = '\0';
                 left = (jval){.kind = JVAL_STR, .u.s = {buf, n}};
+            } else if (op == '+' && left.kind == JVAL_LIST && right.kind == JVAL_LIST) {
+                size_t n = left.u.list->len + right.u.list->len;
+                jval res = jval_list_new(ctx->arena, n ? n : 4);
+                for (size_t i = 0; i < left.u.list->len; i++)
+                    jlist_push(ctx->arena, res.u.list, left.u.list->items[i]);
+                for (size_t i = 0; i < right.u.list->len; i++)
+                    jlist_push(ctx->arena, res.u.list, right.u.list->items[i]);
+                left = res;
             } else if (left.kind == JVAL_INT && right.kind == JVAL_INT) {
                 left = jval_int(op == '+' ? left.u.i + right.u.i : left.u.i - right.u.i);
+            } else if ((left.kind == JVAL_FLOAT || left.kind == JVAL_INT) &&
+                       (right.kind == JVAL_FLOAT || right.kind == JVAL_INT)) {
+                double lf = left.kind == JVAL_FLOAT ? left.u.f : (double)left.u.i;
+                double rf = right.kind == JVAL_FLOAT ? right.u.f : (double)right.u.i;
+                left = jval_float(op == '+' ? lf + rf : lf - rf);
             }
             continue;
         }

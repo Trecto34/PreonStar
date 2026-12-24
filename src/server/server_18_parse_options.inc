@@ -681,8 +681,10 @@ static server_config parse_options(int argc, char **argv) {
             c.engine.backend = P36_BACKEND_CPU;
         } else if (!strcmp(arg, "--jinja")) {
             c.engine.use_model_template = true;
+            c.engine.disable_model_template = false;
         } else if (!strcmp(arg, "--no-jinja")) {
             c.engine.use_model_template = false;
+            c.engine.disable_model_template = true;
         } else if (!strcmp(arg, "-s") || !strcmp(arg, "--seed")) {
             /* llama.cpp: -1 = random, which is p36's per-request default. */
             const char *v = need_arg(&i, argc, argv, arg);

@@ -42,8 +42,9 @@ def main():
            kv_str("general.name", os.path.basename(d)),
            kv_u32(arch + ".context_length", int(tc.get("max_position_embeddings", 262144))),
            kv_u32(arch + ".block_count", int(man.get("n_layers", tc.get("num_hidden_layers", 0))))]
-    tpl = os.path.join(d, "chat_template.jinja")
-    if os.path.exists(tpl):
+    tpl_rel = man.get("chat_template") or "chat_template.jinja"
+    tpl = os.path.join(d, tpl_rel) if isinstance(tpl_rel, str) and tpl_rel else ""
+    if tpl and os.path.exists(tpl):
         with open(tpl) as f:
             kvs.append(kv_str("tokenizer.chat_template", f.read()))
     out = sys.argv[2] if len(sys.argv) == 3 else d.rstrip("/") + ".gguf"

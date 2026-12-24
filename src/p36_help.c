@@ -148,7 +148,7 @@ static void print_model_runtime(FILE *fp, const help_colors *c,
                                 p36_help_tool tool, bool full) {
     title(fp, c, "Model And Runtime");
     opt(fp, c, "-m, --model FILE", "GGUF model path. Default: " P36_DEFAULT_MODEL_PATH);
-    opt(fp, c, "--chat-template FILE", "Load an external .jinja chat template file (disabled by default).");
+    opt(fp, c, "--chat-template FILE|off", "Load an external .jinja chat template file, or 'off' to disable auto-detected BCQ templates.");
     opt(fp, c, "--vulkan | --cpu", "Select the backend explicitly.");
     opt(fp, c, "--backend NAME", "Backend name: vulkan, or cpu.");
     if (tool != P36_HELP_BENCH) {

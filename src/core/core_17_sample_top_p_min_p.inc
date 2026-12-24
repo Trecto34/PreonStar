@@ -1030,12 +1030,7 @@ int p36_engine_open(p36_engine **out, const p36_engine_options *opt) {
         }
         const char *tmpl_opt = opt->chat_template;
         if (!tmpl_opt || !tmpl_opt[0]) tmpl_opt = getenv("P36_CHAT_TEMPLATE");
-        if (tmpl_opt && tmpl_opt[0] &&
-            strcasecmp(tmpl_opt, "off") != 0 &&
-            strcasecmp(tmpl_opt, "none") != 0 &&
-            strcasecmp(tmpl_opt, "false") != 0 &&
-            strcasecmp(tmpl_opt, "0") != 0 &&
-            strcasecmp(tmpl_opt, "default") != 0) {
+        if (tmpl_opt && tmpl_opt[0] && !p36_chat_template_is_off(tmpl_opt)) {
             size_t tlen = 0;
             char *buf = bcq_read_file(tmpl_opt, &tlen);
             if (!buf || tlen == 0) {
@@ -1053,6 +1048,7 @@ int p36_engine_open(p36_engine **out, const p36_engine_options *opt) {
                 return 1;
             }
             e->chat_template = buf;
+            fprintf(stderr, "p36: chat template: %s (explicit)\n", tmpl_opt);
         }
         if (!p36_bcq_engine_load(e, opt) ||
             (opt->vision_path && opt->vision_path[0] && !p36_engine_open_vision(e, opt))) {
@@ -1107,12 +1103,7 @@ int p36_engine_open(p36_engine **out, const p36_engine_options *opt) {
     {
         const char *tmpl_opt = opt->chat_template;
         if (!tmpl_opt || !tmpl_opt[0]) tmpl_opt = getenv("P36_CHAT_TEMPLATE");
-        if (tmpl_opt && tmpl_opt[0] &&
-            strcasecmp(tmpl_opt, "off") != 0 &&
-            strcasecmp(tmpl_opt, "none") != 0 &&
-            strcasecmp(tmpl_opt, "false") != 0 &&
-            strcasecmp(tmpl_opt, "0") != 0 &&
-            strcasecmp(tmpl_opt, "default") != 0) {
+        if (tmpl_opt && tmpl_opt[0] && !p36_chat_template_is_off(tmpl_opt)) {
             FILE *fp = fopen(tmpl_opt, "rb");
             if (!fp) {
                 fprintf(stderr, "p36: failed to open chat template %s: %s\n",
@@ -1146,7 +1137,8 @@ int p36_engine_open(p36_engine **out, const p36_engine_options *opt) {
                 return 1;
             }
             e->chat_template = buf;
-        } else if (opt->use_model_template) {
+            fprintf(stderr, "p36: chat template: %s (explicit)\n", tmpl_opt);
+        } else if (opt->use_model_template && !opt->disable_model_template) {
             /* --jinja: the template embedded in the GGUF, as llama.cpp renders
              * it.  One our jinja engine cannot parse falls back to the
              * built-in renderer instead of failing the load. */
@@ -1159,6 +1151,7 @@ int p36_engine_open(p36_engine **out, const p36_engine_options *opt) {
                 char err[256] = {0};
                 if (p36_jinja_validate(buf, err, sizeof(err))) {
                     e->chat_template = buf;
+                    fprintf(stderr, "p36: chat template: GGUF tokenizer.chat_template (--jinja)\n");
                 } else {
                     fprintf(stderr, "p36: GGUF chat template not usable (%s); using the built-in renderer\n",
                             err[0] ? err : "validation failed");

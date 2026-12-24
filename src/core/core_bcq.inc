@@ -776,6 +776,9 @@ typedef struct {
     char hb_cold[64];
     char hb_perm_key[64];
 
+    bool chat_template_declared;
+    char chat_template_file[256];
+
     bcq_tmeta *tensors;
     uint32_t n_tensors;
     uint32_t cap_tensors;
@@ -855,6 +858,14 @@ static bool bcq_parse_manifest(bcq_manifest *mf, const char *dir) {
                     }
                 }
                 mf->has_cb = ok;
+            } else if (strcmp(kbuf, "chat_template") == 0) {
+                if (bcq_j_null(&c)) {
+                    mf->chat_template_declared = false;
+                    mf->chat_template_file[0] = '\0';
+                } else {
+                    ok = bcq_j_str_fixed(&c, mf->chat_template_file, sizeof(mf->chat_template_file));
+                    mf->chat_template_declared = ok && mf->chat_template_file[0] != '\0';
+                }
             } else if (strcmp(kbuf, "ple_ngram") == 0) {
                 if (bcq_j_null(&c)) {
                     mf->has_ple = false;
@@ -1340,6 +1351,75 @@ static void bcq_qwen4_merge_other(p36_qwen4_weights *q, const p36_qwen4_weights 
     }
 }
 
+static bool bcq_rel_path_safe(const char *rel) {
+    if (!rel || !rel[0] || rel[0] == '/' || rel[0] == '\\') return false;
+    const char *p = rel;
+    while (*p) {
+        if (p[0] == '.' && p[1] == '.' && (p[2] == '\0' || p[2] == '/' || p[2] == '\\'))
+            return false;
+        while (*p && *p != '/' && *p != '\\') p++;
+        while (*p == '/' || *p == '\\') p++;
+    }
+    return true;
+}
+
+/* Auto-detect and load an optional BCQ-shipped chat template (explicitly logged).
+ * Precedence: explicit --chat-template FILE (already loaded in e->chat_template) >
+ * explicit opt-out (--chat-template off|none|default|false|0, P36_CHAT_TEMPLATE=off,
+ * or --no-jinja) > bcq.json "chat_template" / <dir>/chat_template.jinja > built-in. */
+static void bcq_load_chat_template(p36_engine *e, const p36_engine_options *opt,
+                                   const bcq_manifest *mf, const char *dir) {
+    if (e->chat_template) return;
+
+    const char *tmpl_opt = opt ? opt->chat_template : NULL;
+    if (!tmpl_opt || !tmpl_opt[0]) tmpl_opt = getenv("P36_CHAT_TEMPLATE");
+    const bool disabled = (opt && opt->disable_model_template) ||
+                          p36_chat_template_is_off(tmpl_opt);
+
+    const char *rel = "chat_template.jinja";
+    bool declared = false;
+    if (mf && mf->chat_template_declared && mf->chat_template_file[0]) {
+        if (!bcq_rel_path_safe(mf->chat_template_file)) {
+            fprintf(stderr, "p36: BCQ chat template path '%s' in bcq.json rejected; using built-in renderer\n",
+                    mf->chat_template_file);
+            return;
+        }
+        rel = mf->chat_template_file;
+        declared = true;
+    }
+
+    size_t plen = strlen(dir) + strlen(rel) + 4;
+    char *tpath = xmalloc(plen);
+    snprintf(tpath, plen, "%s/%s", dir, rel);
+    size_t tlen = 0;
+    char *ttxt = bcq_read_file(tpath, &tlen);
+    if (!ttxt || tlen == 0) {
+        free(ttxt);
+        if (declared && !disabled) {
+            fprintf(stderr, "p36: BCQ chat template %s declared in bcq.json not found; using built-in renderer\n",
+                    tpath);
+        }
+        free(tpath);
+        return;
+    }
+    if (disabled) {
+        fprintf(stderr, "p36: chat template: disabled (skipping %s; using built-in renderer)\n", tpath);
+        free(ttxt);
+        free(tpath);
+        return;
+    }
+    char err[256] = {0};
+    if (p36_jinja_validate(ttxt, err, sizeof(err))) {
+        e->chat_template = ttxt;
+        fprintf(stderr, "p36: chat template: %s (BCQ auto-detected; --chat-template off to disable)\n", tpath);
+    } else {
+        fprintf(stderr, "p36: BCQ chat template %s not usable (%s); using built-in renderer\n",
+                tpath, err[0] ? err : "validation failed");
+        free(ttxt);
+    }
+    free(tpath);
+}
+
 static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options *opt,
                                          bcq_manifest *mf, const char *dir, double t0,
                                          bcq_load_prof_acc *lp) {
@@ -1413,22 +1493,8 @@ static bool p36_bcq_engine_load_inkling2(p36_engine *e, const p36_engine_options
         }
     }
 
-    /* Optional chat_template.jinja */
-    if (!e->chat_template) {
-        size_t dlen = strlen(dir);
-        char *tpath = xmalloc(dlen + 32);
-        snprintf(tpath, dlen + 32, "%s/chat_template.jinja", dir);
-        size_t tlen = 0;
-        char *ttxt = bcq_read_file(tpath, &tlen);
-        free(tpath);
-        if (ttxt && tlen > 0) {
-            char err[256] = {0};
-            if (p36_jinja_validate(ttxt, err, sizeof(err))) e->chat_template = ttxt;
-            else free(ttxt);
-        } else {
-            free(ttxt);
-        }
-    }
+    /* Optional chat_template.jinja (or bcq.json "chat_template") */
+    bcq_load_chat_template(e, opt, mf, dir);
 
     if (!p36_bcq_vocab_load(&e->vocab, dir, gen_eos_id)) return false;
     if (lp_on) lp->vocab_ns += p36_load_prof_now_ns() - lp_sub;
@@ -2087,25 +2153,8 @@ static bool p36_bcq_engine_load(p36_engine *e, const p36_engine_options *opt) {
         }
     }
 
-    /* Optional chat_template.jinja (if user did not override --chat-template) */
-    if (!e->chat_template) {
-        size_t dlen = strlen(dir);
-        char *tpath = xmalloc(dlen + 32);
-        snprintf(tpath, dlen + 32, "%s/chat_template.jinja", dir);
-        size_t tlen = 0;
-        char *ttxt = bcq_read_file(tpath, &tlen);
-        free(tpath);
-        if (ttxt && tlen > 0) {
-            char err[256] = {0};
-            if (p36_jinja_validate(ttxt, err, sizeof(err))) {
-                e->chat_template = ttxt;
-            } else {
-                free(ttxt);
-            }
-        } else {
-            free(ttxt);
-        }
-    }
+    /* Optional chat_template.jinja (or bcq.json "chat_template") */
+    bcq_load_chat_template(e, opt, &mf, dir);
 
     /* Load HF tokenizer.json */
     if (!p36_bcq_vocab_load(&e->vocab, dir, gen_eos_id)) {

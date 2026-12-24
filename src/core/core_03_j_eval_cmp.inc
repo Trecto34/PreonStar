@@ -21,7 +21,9 @@ static jval j_eval_cmp(jctx *ctx, const char **p, const char *end, bool active) 
                 else if (!strcmp(tname, "false") || !strcmp(tname, "False"))
                     res = (left.kind == JVAL_BOOL && !left.u.b);
                 else if (!strcmp(tname, "boolean")) res = (left.kind == JVAL_BOOL);
-                else if (!strcmp(tname, "integer") || !strcmp(tname, "number")) res = (left.kind == JVAL_INT);
+                else if (!strcmp(tname, "integer")) res = (left.kind == JVAL_INT);
+                else if (!strcmp(tname, "float")) res = (left.kind == JVAL_FLOAT);
+                else if (!strcmp(tname, "number")) res = (left.kind == JVAL_INT || left.kind == JVAL_FLOAT);
                 if (neg) res = !res;
             }
             left = jval_bool(res);
@@ -47,11 +49,14 @@ static jval j_eval_cmp(jctx *ctx, const char **p, const char *end, bool active) 
             if (active) {
                 if (op == '=') left = jval_bool(jval_eq(left, right));
                 else if (op == '!') left = jval_bool(!jval_eq(left, right));
-                else if (op == '<' && left.kind == JVAL_INT && right.kind == JVAL_INT)
-                    left = jval_bool(left.u.i <= right.u.i);
-                else if (op == '>' && left.kind == JVAL_INT && right.kind == JVAL_INT)
-                    left = jval_bool(left.u.i >= right.u.i);
-                else left = jval_bool(false);
+                else if (left.kind == JVAL_INT && right.kind == JVAL_INT)
+                    left = jval_bool(op == '<' ? left.u.i <= right.u.i : left.u.i >= right.u.i);
+                else if ((left.kind == JVAL_FLOAT || left.kind == JVAL_INT) &&
+                         (right.kind == JVAL_FLOAT || right.kind == JVAL_INT)) {
+                    double lf = left.kind == JVAL_FLOAT ? left.u.f : (double)left.u.i;
+                    double rf = right.kind == JVAL_FLOAT ? right.u.f : (double)right.u.i;
+                    left = jval_bool(op == '<' ? lf <= rf : lf >= rf);
+                } else left = jval_bool(false);
             }
             continue;
         }
@@ -60,6 +65,11 @@ static jval j_eval_cmp(jctx *ctx, const char **p, const char *end, bool active) 
             jval right = j_eval_add(ctx, p, end, active);
             if (active && left.kind == JVAL_INT && right.kind == JVAL_INT) {
                 left = jval_bool(op == '<' ? left.u.i < right.u.i : left.u.i > right.u.i);
+            } else if (active && (left.kind == JVAL_FLOAT || left.kind == JVAL_INT) &&
+                       (right.kind == JVAL_FLOAT || right.kind == JVAL_INT)) {
+                double lf = left.kind == JVAL_FLOAT ? left.u.f : (double)left.u.i;
+                double rf = right.kind == JVAL_FLOAT ? right.u.f : (double)right.u.i;
+                left = jval_bool(op == '<' ? lf < rf : lf > rf);
             } else if (active) {
                 left = jval_bool(false);
             }
@@ -143,9 +153,20 @@ static bool j_exec_block(jctx *ctx, const jstmt_list *block, jbuf *out) {
             break;
         }
         case JSTMT_SET: {
-            const char *p = s->u.set.expr_ptr;
-            jval v = j_eval_expr(ctx, &p, s->u.set.expr_ptr + s->u.set.expr_len, true);
-            if (ctx->failed) return false;
+            jval v;
+            if (s->u.set.is_block) {
+                jbuf sbuf = {0};
+                if (!j_exec_block(ctx, &s->u.set.body, &sbuf)) {
+                    free(sbuf.ptr);
+                    return false;
+                }
+                v = jval_str_n(ctx->arena, sbuf.ptr ? sbuf.ptr : "", sbuf.len);
+                free(sbuf.ptr);
+            } else {
+                const char *p = s->u.set.expr_ptr;
+                v = j_eval_expr(ctx, &p, s->u.set.expr_ptr + s->u.set.expr_len, true);
+                if (ctx->failed) return false;
+            }
             if (s->u.set.attr) {
                 jval target = jctx_lookup(ctx, s->u.set.var);
                 if (target.kind == JVAL_MAP) {
@@ -156,6 +177,9 @@ static bool j_exec_block(jctx *ctx, const jstmt_list *block, jbuf *out) {
             }
             break;
         }
+        case JSTMT_GENERATION:
+            if (!j_exec_block(ctx, &s->u.generation.body, out)) return false;
+            break;
         case JSTMT_IF: {
             for (size_t bi = 0; bi < s->u.if_stmt.branch_count; bi++) {
                 const jif_branch *br = &s->u.if_stmt.branches[bi];
@@ -206,8 +230,9 @@ static bool j_exec_block(jctx *ctx, const jstmt_list *block, jbuf *out) {
                 break;
             }
             jval loop_obj = jval_map_new(ctx->arena, 8);
-            jmap_set(ctx->arena, loop_scope.vars, "loop", loop_obj);
             for (size_t idx = 0; idx < items->len; idx++) {
+                loop_scope.vars->len = 0;
+                jmap_set(ctx->arena, loop_scope.vars, "loop", loop_obj);
                 j_bind_loop_vars(ctx->arena, loop_scope.vars, s, items->items[idx]);
                 jmap_set(ctx->arena, loop_obj.u.map, "index0", jval_int((int64_t)idx));
                 jmap_set(ctx->arena, loop_obj.u.map, "index", jval_int((int64_t)(idx + 1)));
@@ -252,6 +277,15 @@ static bool j_exec_block(jctx *ctx, const jstmt_list *block, jbuf *out) {
         }
     }
     return !ctx->failed;
+}
+
+static bool p36_chat_template_is_off(const char *s) {
+    if (!s || !s[0]) return false;
+    return strcasecmp(s, "off") == 0 ||
+           strcasecmp(s, "none") == 0 ||
+           strcasecmp(s, "false") == 0 ||
+           strcasecmp(s, "0") == 0 ||
+           strcasecmp(s, "default") == 0;
 }
 
 static bool p36_jinja_validate(const char *template_src, char *err, size_t errlen) {

@@ -175,6 +175,101 @@ static void test_jinja_state(void) {
     /* malformed list / call arguments must terminate */
     CHECK(jinja_ok("{{ [@] }}x", NULL));
     CHECK(jinja_ok("{{ f(@) }}x", NULL));
+    /* block set ... endset */
+    CHECK(jinja_ok("{%- set msg -%}hello {{ 'world' }}{%- endset -%}{{ msg }}", "hello world"));
+    CHECK(jinja_ok("{%- set ns = namespace(v='') -%}{%- set ns.v -%}abc{%- endset -%}{{ ns.v }}", "abc"));
+    /* generation ... endgeneration */
+    CHECK(jinja_ok("a{%- generation -%}bc{%- endgeneration -%}d", "abcd"));
+    /* tuple literals, dict literals, list concatenation */
+    CHECK(jinja_ok("{% if 'b' in ('a', 'b', 'c') %}Y{% endif %}{% if 'z' not in ('a', 'b') %}N{% endif %}", "YN"));
+    CHECK(jinja_ok("{%- set d = {'k': 'val', 'n': 2,} -%}{{ d['k'] }}:{{ d.n }}", "val:2"));
+    CHECK(jinja_ok("{%- set xs = [1, 2] + [3] -%}{% for x in xs %}{{ x }}{% endfor %}", "123"));
+    /* string indexing, slicing, and replace */
+    CHECK(jinja_ok("{{ 'xhigh'[0] }}|{{ 'xhigh'[1:] }}|{{ 'xhigh'[-2:] }}|{{ 'a-b-a'.replace('a', 'Z') }}",
+                   "x|high|gh|Z-b-Z"));
+    /* sort filter with attribute */
+    CHECK(jinja_ok("{%- set xs = [{'p': 2, 's': 'b'}, {'p': 0, 's': 'a'}, {'p': 1, 's': 'c'}] | sort(attribute='p') -%}"
+                   "{% for x in xs %}{{ x.s }}{% endfor %}", "acb"));
+    /* loop-local set does not leak across iterations */
+    CHECK(jinja_ok("{% for i in [1, 2] %}{% if i == 1 %}{% set x = 'one' %}{% endif %}{{ x | default('none') }}|{% endfor %}",
+                   "one|none|"));
+    /* float literals, float filter/comparisons, dictsort, tojson sort_keys + separators */
+    CHECK(jinja_ok("{%- set m = {'a': 0.0, 'b': 0.99} -%}"
+                   "{% if m['a'] == 0.0 and m['b'] > 0.5 and ('0.25' | float) < 0.5 %}{{ m['b'] }}{% endif %}",
+                   "0.99"));
+    CHECK(jinja_ok("{%- set d = {'b': 2, 'a': 1} -%}"
+                   "{% for k, v in d | dictsort(case_sensitive=true) %}{{ k }}={{ v }};{% endfor %}"
+                   "|{{ d | tojson(sort_keys=true, separators=(',', ':')) }}",
+                   "a=1;b=2;|{\"a\":1,\"b\":2}"));
+}
+
+static void test_bcq_chat_template_discovery(void) {
+    char dir[] = "/tmp/p36_bcq_tpl_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    if (!dir[0]) return;
+    char p_tpl[256], p_alt[256], p_man[256];
+    snprintf(p_tpl, sizeof(p_tpl), "%s/chat_template.jinja", dir);
+    snprintf(p_alt, sizeof(p_alt), "%s/custom.jinja", dir);
+    snprintf(p_man, sizeof(p_man), "%s/bcq.json", dir);
+
+    p36_engine e;
+    p36_engine_options opt;
+    bcq_manifest mf;
+
+    /* 1. Optional: directory without any template leaves e.chat_template NULL. */
+    memset(&e, 0, sizeof(e));
+    memset(&opt, 0, sizeof(opt));
+    memset(&mf, 0, sizeof(mf));
+    bcq_load_chat_template(&e, &opt, &mf, dir);
+    CHECK(e.chat_template == NULL);
+
+    /* 2. Auto-detects chat_template.jinja when present. */
+    FILE *fp = fopen(p_tpl, "wb");
+    CHECK(fp != NULL);
+    if (fp) { fputs("{{ 'auto-bcq' }}", fp); fclose(fp); }
+    bcq_load_chat_template(&e, &opt, &mf, dir);
+    CHECK(e.chat_template && !strcmp(e.chat_template, "{{ 'auto-bcq' }}"));
+    free(e.chat_template);
+    e.chat_template = NULL;
+
+    /* 3. Explicit --chat-template off disables auto-loading. */
+    opt.chat_template = "off";
+    bcq_load_chat_template(&e, &opt, &mf, dir);
+    CHECK(e.chat_template == NULL);
+
+    /* 4. Explicit --no-jinja (disable_model_template) disables auto-loading. */
+    opt.chat_template = NULL;
+    opt.disable_model_template = true;
+    bcq_load_chat_template(&e, &opt, &mf, dir);
+    CHECK(e.chat_template == NULL);
+    opt.disable_model_template = false;
+
+    /* 5. bcq.json "chat_template" manifest field overrides default filename. */
+    fp = fopen(p_alt, "wb");
+    CHECK(fp != NULL);
+    if (fp) { fputs("{{ 'from-manifest' }}", fp); fclose(fp); }
+    fp = fopen(p_man, "wb");
+    CHECK(fp != NULL);
+    if (fp) { fputs("{\"format_version\":1,\"chat_template\":\"custom.jinja\"}", fp); fclose(fp); }
+    CHECK(bcq_parse_manifest(&mf, dir));
+    CHECK(mf.chat_template_declared && !strcmp(mf.chat_template_file, "custom.jinja"));
+    bcq_load_chat_template(&e, &opt, &mf, dir);
+    CHECK(e.chat_template && !strcmp(e.chat_template, "{{ 'from-manifest' }}"));
+    free(e.chat_template);
+    e.chat_template = NULL;
+    free(mf.tensors);
+
+    /* 6. Path traversal in bcq.json "chat_template" is rejected. */
+    memset(&mf, 0, sizeof(mf));
+    mf.chat_template_declared = true;
+    snprintf(mf.chat_template_file, sizeof(mf.chat_template_file), "../escape.jinja");
+    bcq_load_chat_template(&e, &opt, &mf, dir);
+    CHECK(e.chat_template == NULL);
+
+    unlink(p_tpl);
+    unlink(p_alt);
+    unlink(p_man);
+    rmdir(dir);
 }
 
 static void test_hotlist_long_line(void) {
@@ -223,6 +318,7 @@ int main(void) {
     test_payload_refuses_stale_logits();
     test_payload_cache_type_mismatch();
     test_jinja_state();
+    test_bcq_chat_template_discovery();
     test_hotlist_long_line();
     test_recur_state_precision();
     if (failures) {

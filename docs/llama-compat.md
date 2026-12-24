@@ -104,7 +104,7 @@ the launcher too:
   | `--n-predict`/`--predict N`, `-n -1`/`-2` | default max tokens. `-1`/`-2` keep p36's default |
   | `--mmproj FILE` | `--vision FILE` |
   | `--chat-template-file FILE` | `--chat-template FILE` |
-  | `--jinja` | render with the model's embedded `tokenizer.chat_template` through p36's jinja engine. If p36 cannot parse it, p36 logs that and uses its built-in renderer. For Qwen3.6 the rendered prompt is byte-identical to the built-in renderer's. Inkling-2's template uses a `set` form that p36's engine does not support, so it falls back. BCQ models always use their `chat_template.jinja`. `--no-jinja` turns it off |
+  | `--jinja` | render with the model's embedded `tokenizer.chat_template` through p36's jinja engine. If p36 cannot parse it, p36 logs that and uses its built-in renderer. BCQ models auto-detect and log their optional shipped `chat_template.jinja` (or `bcq.json` `"chat_template"`) by default; `--no-jinja` or `--chat-template off` disables it explicitly |
   | `-s`/`--seed N` | default sampling seed for requests that do not send one. `-1` = random per request (p36's default) |
   | `-a`/`--alias NAME` | model id in `/v1/models` and responses (first name if comma-separated, ignored with `--models-dir`) |
   | `-np`/`--parallel N` | `--batched-session N`. As in llama.cpp, `-c` is the total split across the slots (`-c 8192 -np 4` gives 2048 per slot). `1`/`-1` keep one session |
