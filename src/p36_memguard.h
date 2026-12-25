@@ -1051,7 +1051,7 @@ static inline p36_mem_ctx_est p36_mem_estimate_ctx_arch_ex(p36_mem_arch_kind arc
         sb += full_layers * max_blk * (128ULL + sizeof(float)) +
               sc_rows * max_blk * sizeof(float);
         if (nvme_kv) {
-            sb += (uint64_t)cap * (k_row + v_row) + 64ULL * 513ULL * sizeof(uint32_t);
+            sb += (uint64_t)cap * (k_row + v_row) + (uint64_t)cap * 513ULL * sizeof(uint32_t);
         }
     } else {
         /* Decode split-K partial buffer (bounded by small decode batch, not prefill_cap). */

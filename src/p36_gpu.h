@@ -126,6 +126,8 @@ int p36_gpu_vision_attention_ex(p36_gpu_tensor *out,
 int p36_gpu_begin_commands(void);
 int p36_gpu_flush_commands(void);
 int p36_gpu_end_commands(void);
+int p36_gpu_submit_async(void);
+int p36_gpu_flush(void);
 int p36_gpu_synchronize(void);
 /* Free idle pooled scratch so large one-off allocations (KV growth) fit. */
 void p36_gpu_trim_scratch(void);

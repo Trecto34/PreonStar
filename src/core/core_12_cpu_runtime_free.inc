@@ -916,7 +916,7 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
         rt->mflashkv_v_pool = p36_gpu_tensor_alloc_uninitialized((uint64_t)mflash_pool_slots * 4u * v_row_bytes);
         rt->mflashkv_k_stage = p36_gpu_tensor_alloc_uninitialized((uint64_t)prefill_cap * k_row_bytes);
         rt->mflashkv_v_stage = p36_gpu_tensor_alloc_uninitialized((uint64_t)prefill_cap * v_row_bytes);
-        rt->mflashkv_slot_blk = p36_gpu_tensor_alloc((uint64_t)64u * P36_MFKV_SLOT_STRIDE * sizeof(uint32_t));
+        rt->mflashkv_slot_blk = p36_gpu_tensor_alloc((uint64_t)prefill_cap * P36_MFKV_SLOT_STRIDE * sizeof(uint32_t));
         if (!rt->mflashkv_k_pool || !rt->mflashkv_v_pool ||
             !rt->mflashkv_k_stage || !rt->mflashkv_v_stage ||
             !rt->mflashkv_slot_blk) {

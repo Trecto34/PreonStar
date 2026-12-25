@@ -36,6 +36,8 @@ typedef struct {
     uint64_t write_ns;
     uint64_t prepare_calls;
     uint64_t zero_miss_calls;
+    uint64_t pf_lookups, pf_hits, pf_misses, pf_read_ns;
+    uint64_t dec_lookups, dec_hits, dec_misses, dec_read_ns;
     bool using_io_uring;
     bool using_o_direct;
 } p36_mflashkv_stats;
@@ -72,6 +74,37 @@ bool p36_mflashkv_commit_rows(p36_mflashkv *kv,
                               const uint8_t *stage_v,
                               uint8_t *k_pool,
                               uint8_t *v_pool);
+
+/* Like p36_mflashkv_commit_rows, but preserves the current pin_gen so slots pinned
+ * by an immediately preceding p36_mflashkv_prepare_batch() (overlapped with GPU Q/K/V)
+ * are never evicted while committing newly generated rows. */
+bool p36_mflashkv_commit_rows_keep_pin(p36_mflashkv *kv,
+                                       uint32_t layer,
+                                       uint32_t pos0,
+                                       uint32_t n_tok,
+                                       const uint8_t *stage_k,
+                                       const uint8_t *stage_v,
+                                       uint8_t *k_pool,
+                                       uint8_t *v_pool);
+
+/* Pre-reserve and pin LRU slots for all blocks covered by [pos0, pos0 + n_tok)
+ * (for direct GPU KV store into k_pool/v_pool without staging or Sync #2).
+ * Writes the physical slot index for each block b in [pos0>>2 .. (pos0+n_tok-1)>>2]
+ * into `slots_out[b - (pos0>>2)]` (caller provides at least (n_tok/4 + 2) entries).
+ * If pos0 & 3 != 0 and the first block was evicted on disk, reloads it synchronously
+ * so prefix lanes [0 .. pos0&3) are preserved before the GPU writes lanes [pos0&3..3].
+ * Marks every reserved slot dirty=true, updates layer_valid_blocks, and pins them
+ * with direct_pin so the immediately following p36_mflashkv_prepare_batch()
+ * will NEVER evict or overwrite those slots.
+ * Returns the number of blocks reserved (>0) on success, or 0 on error. */
+uint32_t p36_mflashkv_reserve_direct_slots(p36_mflashkv *kv,
+                                           uint32_t layer,
+                                           uint32_t pos0,
+                                           uint32_t n_tok,
+                                           uint32_t *slots_out,
+                                           uint32_t max_slots_out,
+                                           uint8_t *k_pool,
+                                           uint8_t *v_pool);
 
 /* Given GPU-produced logical block indices `sel_blk` of shape [n_tok][512] for tokens
  * [pos0, pos0 + n_tok):
