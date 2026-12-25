@@ -15,6 +15,7 @@ to run it. This directory contains the other documents.
 | [llama-compat.md](llama-compat.md) | the optional `compat/llama-server` drop-in for UIs that run a llama.cpp folder. BCQ pointer GGUFs |
 | [streaming.md](streaming.md) | how to run models that do not fit in memory |
 | [sealkv.md](sealkv.md) | the optional SealKV KV cache (Qwen4, Vulkan). It uses about half the KV memory per token, for long context |
+| [mflashkv.md](mflashkv.md) | the optional MFlashKV paged NVMe sparse KV cache (Qwen4, Vulkan). Keeps a fixed RAM SLRU pool and spills 4-token blocks via `io_uring` + `O_DIRECT` |
 
 ## Running it well
 

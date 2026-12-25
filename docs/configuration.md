@@ -88,6 +88,28 @@ CPU and SSD streaming default to F16 for both. Explicit flags always override
 these defaults. KV quantization reduces context memory. It does not change
 model weight quantization or extend Qwen3.6's 262144-token native context.
 
+For Qwen4 (`qwen4exp`) on Vulkan when you need 131K–1M context with lossless
+`q8_0`/`q4_0` (or `q4_0`/`q4_0`, `f16`/`f16`) KV rows, enable the paged NVMe
+sparse KV cache ([mflashkv.md](mflashkv.md)) with `--nvme-kv-ram-mib N` and
+optional `--nvme-kv-path PATH`:
+
+```sh
+./p36-server --vulkan -m ~/bcq-models/qwen4-35b-bcq-m \
+  -c 262144 --prefill-chunk 512 \
+  --nvme-kv-ram-mib 256 --nvme-kv-path /var/tmp/p36-mflashkv.bin
+```
+
+- `--nvme-kv-ram-mib N`: sets the shared RAM SLRU pool size in MiB across the
+  10 full-attention layers (plus the MTP layer when enabled with matching KV
+  types). Clamped to at least `n_layers * 520` 4-token slots. Accounted in
+  `--plan` and `--ctx auto`. Also settable via `P36_NVME_KV_RAM_MIB`.
+- `--nvme-kv-path PATH`: backing file path for spilled 4-token blocks (defaults
+  to an auto-created, unlinked temporary file in `.` or `/var/tmp`). Also
+  settable via `P36_NVME_KV_PATH`.
+- Incompatible with SealKV (`sealkv4`/`sealkv2`), CPU backend, `--quality`,
+  `--ssd-streaming`, `P36_QSA_DISABLE=1`, `p36-stage` layer slicing, disk KV
+  checkpoints (`--kv-disk-dir`), and native multi-session batched decode.
+
 **Inkling-2-Mini (`inkling2_loop`)** uses its own Vulkan KV cache path and
 defaults to **affine `Q4_1`** (`80 B/head` = `640 B/row`: `10 KiB/tok` across
 the 8 full-attention layers plus `50 MiB` fixed for the 40 sliding-window
@@ -361,6 +383,10 @@ list of all `getenv()` variables in `src/`, see [env-vars.md](env-vars.md).
 | `P36_VK_BF16_T8` | on | `=0` disables the 8-token-per-workgroup `matmul_bf16_t8` prefill kernel. |
 | `P36_SHADER_DIR` | repo root | Alternate root directory for compiled SPIR-V shaders (expects `$P36_SHADER_DIR/vulkan/<name>.spv`). Useful for A/B shader prototyping without rebuilding binaries. |
 | `P36_MEM_GUARD_MIB` | `256` | Host `MemAvailable` floor in MiB below which `p36-server` rejects inference `POST` requests with HTTP `503` (`0` disables; `--mem-guard-mib` wins). |
+| `P36_NVME_KV_RAM_MIB` | `0` (off) | Shared RAM pool budget in MiB for MFlashKV paged NVMe KV cache (`--nvme-kv-ram-mib` wins). |
+| `P36_NVME_KV_PATH` | auto temp file | Backing file path for spilled MFlashKV blocks (`--nvme-kv-path` wins). |
+| `P36_NVME_KV_POLICY` | `slru` | MFlashKV eviction policy: `slru` (75% Protected / 25% Probation) or `lru`. |
+| `P36_NVME_KV_STATS` | off | `=1` prints MFlashKV hit/miss, eviction, and NVMe I/O statistics on reset/teardown. |
 | `P36_WEB_ALLOW_PRIVATE` | off | `=1` disables `p36-agent` `visit_page` SSRF blocking of private, loopback, and link-local addresses (local development only). |
 | `P36_LOAD_PROF` | off | `=1` (opt-in) prints model load phase timing breakdown. |
 | `P36_VK_PROF_KERNEL` | off | `=1` prints per-op and per-shader Vulkan GPU timestamp totals at exit. It adds timestamp barriers during decode, so do not use it for end-to-end decode throughput numbers. |
