@@ -794,7 +794,7 @@ static bool p36_forward_tokens_vulkan_into_range(p36_session *s,
                                        p36_gpu_tensor_bytes(rt->recurrent[il].conv));
                     p36_vk_layer0_dump("cache_state", rt->recurrent[il].state,
                                        p36_gpu_tensor_bytes(rt->recurrent[il].state));
-                } else {
+                } else if (rt->full[il].k && rt->full[il].v) {
                     p36_vk_layer0_dump("cache_k", rt->full[il].k,
                                        p36_gpu_tensor_bytes(rt->full[il].k));
                     p36_vk_layer0_dump("cache_v", rt->full[il].v,
@@ -937,8 +937,8 @@ static bool p36_sessions_full_attn_vulkan(p36_decode_item *items, int count,
         p36_session *s = items[i].session;
         p36_vulkan_runtime *rt = s->runtime;
         p36_vulkan_full_attn_cache *cache = &rt->full[il];
-        if (p36_kv_is_sealkv(cache->type_k)) {   /* this path stores rows itself; SealKV needs the core path */
-            fprintf(stderr, "p36: SealKV KV caches do not support the multi-session batched decode\n");
+        if (p36_kv_is_sealkv(cache->type_k) || cache->paged) {   /* this path stores rows itself; SealKV/paged need the core path */
+            fprintf(stderr, "p36: SealKV/paged KV caches do not support the multi-session batched decode\n");
             return false;
         }
         uint32_t pos = (uint32_t)s->checkpoint.len;

@@ -35,6 +35,8 @@ static p36_vk_kernel p36_vk_qsa_attn_pf_gqa8;
 static p36_vk_kernel p36_vk_qsa_attn_dec_gqa8;
 static p36_vk_kernel p36_vk_qsa_attn_pf_gqa8_seal;
 static p36_vk_kernel p36_vk_qsa_attn_dec_gqa8_seal;
+static p36_vk_kernel p36_vk_qsa_attn_pf_gqa8_paged;
+static p36_vk_kernel p36_vk_qsa_attn_dec_gqa8_paged;
 static p36_vk_kernel p36_vk_sealkv_store;
 static p36_vk_kernel p36_vk_sealkv_seal4;
 static p36_vk_kernel p36_vk_sealkv_seal2;
@@ -61,6 +63,8 @@ static void p36_vk_qwen4_init_kernels_unlocked(void) {
     p36_vk_qsa_attn_dec_gqa8 = P36_VK_KERNEL("vulkan/qsa_attn_dec_gqa8.spv", 6, 48, 1u << 5);
     p36_vk_qsa_attn_pf_gqa8_seal  = P36_VK_KERNEL("vulkan/qsa_attn_pf_gqa8_seal.spv", 6, 64, 1u << 5);
     p36_vk_qsa_attn_dec_gqa8_seal = P36_VK_KERNEL("vulkan/qsa_attn_dec_gqa8_seal.spv", 6, 64, 1u << 5);
+    p36_vk_qsa_attn_pf_gqa8_paged  = P36_VK_KERNEL("vulkan/qsa_attn_pf_gqa8_paged.spv", 6, 48, 1u << 5);
+    p36_vk_qsa_attn_dec_gqa8_paged = P36_VK_KERNEL("vulkan/qsa_attn_dec_gqa8_paged.spv", 6, 48, 1u << 5);
     p36_vk_sealkv_store = P36_VK_KERNEL("vulkan/sealkv_store.spv", 4, 16, (1u << 2) | (1u << 3));
     p36_vk_sealkv_seal4 = P36_VK_KERNEL("vulkan/sealkv_seal4.spv", 1, 24, 1u << 0);
     p36_vk_sealkv_seal2 = P36_VK_KERNEL("vulkan/sealkv_seal2.spv", 1, 24, 1u << 0);
@@ -95,6 +99,8 @@ static void p36_vk_qwen4_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_qsa_attn_dec_gqa8);
     p36_vk_kernel_destroy(&p36_vk_qsa_attn_pf_gqa8_seal);
     p36_vk_kernel_destroy(&p36_vk_qsa_attn_dec_gqa8_seal);
+    p36_vk_kernel_destroy(&p36_vk_qsa_attn_pf_gqa8_paged);
+    p36_vk_kernel_destroy(&p36_vk_qsa_attn_dec_gqa8_paged);
     p36_vk_kernel_destroy(&p36_vk_sealkv_store);
     p36_vk_kernel_destroy(&p36_vk_sealkv_seal4);
     p36_vk_kernel_destroy(&p36_vk_sealkv_seal2);
@@ -356,31 +362,15 @@ int p36_gpu_qsa_pool_qrope_tensor(p36_gpu_tensor *q_out,
     return ok;
 }
 
-int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
-                                       p36_gpu_tensor *scores_buf,
-                                       p36_gpu_tensor *sel_blk,
-                                       const p36_gpu_tensor *idx_q,
-                                       const p36_gpu_tensor *kpool_q8,
-                                       const p36_gpu_tensor *kpool_sc,
-                                       const p36_gpu_tensor *attn_q,
-                                       const p36_gpu_tensor *attn_qg,
-                                       const p36_gpu_tensor *k_cache,
-                                       const p36_gpu_tensor *v_cache,
-                                       uint32_t pos0, uint32_t n_tok,
-                                       uint32_t max_blocks,
-                                       uint32_t n_head, uint32_t n_head_kv, uint32_t head_dim,
-                                       uint32_t k_cache_type, uint32_t v_cache_type,
-                                       uint32_t k_cache_row_bytes, uint32_t v_cache_row_bytes,
-                                       uint32_t split_k, const uint32_t *seal) {
-    if (!n_tok || !attn_out || !scores_buf || !sel_blk || !idx_q || !kpool_q8 || !kpool_sc) return 0;
-    /* SealKV (seal = {bound, ring, sink}): only the GQA-8 kernels have a SealKV build. */
-    if (seal && !(head_dim == 256u && n_head == n_head_kv * 8u)) return 0;
-    const uint32_t n_blocks_all = (pos0 + n_tok) >> 2u;
-    if (n_blocks_all > max_blocks) return 0;
-    pthread_mutex_lock(&p36_vk_mu);
-    int ok = p36_vk_q4_ready_unlocked();
-
-    /* Step 1+2: Score pooled blocks + exact top-512 radix select in sub-batches of 64 tokens */
+/* Step 1+2: Score pooled blocks + exact top-512 radix select in sub-batches of 64 tokens. */
+static int p36_vk_qsa_select_blocks_unlocked(p36_gpu_tensor *scores_buf,
+                                             p36_gpu_tensor *sel_blk,
+                                             const p36_gpu_tensor *idx_q,
+                                             const p36_gpu_tensor *kpool_q8,
+                                             const p36_gpu_tensor *kpool_sc,
+                                             uint32_t pos0, uint32_t n_tok,
+                                             uint32_t max_blocks) {
+    int ok = 1;
     const uint32_t batch_cap = 64u;
     for (uint32_t t0 = 0u; ok && t0 < n_tok; t0 += batch_cap) {
         const uint32_t bm_tot = (n_tok - t0 < batch_cap) ? (n_tok - t0) : batch_cap;
@@ -406,99 +396,205 @@ int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
                                      bm_tot, 1u, 1u);
         }
     }
+    return ok;
+}
 
-    /* Step 3: Sparse attention over the top-512 blocks + incomplete tail (0..3 tokens) */
-    if (ok) {
-        const uint32_t qg_stride = n_head * head_dim * 2u;
-        /* Split-K decode path, also taken by small speculative-verify batches (split_k):
-         * the single-pass kernel below gives one workgroup per (kv head, token), i.e. only
-         * 8 workgroups for a 4-token verify, and cost 30 ms vs 11.5 ms per step at 24K.
-         * Per token this is the exact M=1 decode math (same spans, same combine order). */
-        const uint32_t split_tok_cap = 16u; /* = P36_MTP_MAX_DRAFT */
-        if (n_tok == 1u || (split_k && n_tok <= split_tok_cap)) {
-            const bool use_gqa8 = (head_dim == 256u && n_head == n_head_kv * 8u);
-            /* GQA-8 shares each K/V tile across all 8 Q heads (8x fewer KV reads); 16 spans
-             * fills 32 WGs (256 wave32s) at M=1 and 128 WGs at M=4 verify (PS-15). */
-            const uint32_t n_spans = use_gqa8 ? 16u : 8u;
-            const uint32_t span_keys = (((2051u + n_spans - 1u) / n_spans) + 3u) & ~3u;
-            /* Sized for the largest verify batch at first use: never reallocated while an
-             * earlier layer's dispatch in the open command buffer still reads it. */
-            const uint64_t part_need = (uint64_t)split_tok_cap * n_head * n_spans * (head_dim + 2u) * sizeof(float);
-            if (!p36_vk_qsa_part || p36_vk_qsa_part->bytes < part_need) {
-                if (p36_vk_qsa_part) p36_vk_tensor_free_unlocked(p36_vk_qsa_part);
-                p36_vk_qsa_part = p36_vk_tensor_alloc_dl_unlocked(part_need);
-            }
-            ok = (p36_vk_qsa_part != NULL);
-            if (ok) {
-                struct {
-                    uint32_t pos0, n_head, n_head_kv, head_dim, qg_stride;
-                    uint32_t n_spans, span_keys, k_type, v_type, k_row_bytes, v_row_bytes, pad;
-                    uint32_t bound, ring, sink, pad2;
-                } apc = {
-                    pos0, n_head, n_head_kv, head_dim, qg_stride,
-                    n_spans, span_keys, k_cache_type, v_cache_type,
-                    k_cache_row_bytes, v_cache_row_bytes, 0u,
-                    seal ? seal[0] : 0u, seal ? seal[1] : 0u, seal ? seal[2] : 0u, 0u
-                };
-                const p36_gpu_tensor *ab[6] = { attn_q, attn_qg, k_cache, v_cache, sel_blk, p36_vk_qsa_part };
-                if (seal)
-                    ok = p36_vk_run_unlocked("qsa_attn_dec_gqa8_seal", &p36_vk_qsa_attn_dec_gqa8_seal,
-                                             ab, &apc, sizeof(apc), n_head_kv, n_tok, n_spans);
-                else
-                    ok = p36_vk_run_unlocked(use_gqa8 ? "qsa_attn_dec_gqa8" : "qsa_attn_dec",
-                                             use_gqa8 ? &p36_vk_qsa_attn_dec_gqa8 : &p36_vk_qsa_attn_sparse,
-                                             ab, &apc, 48u,
-                                             use_gqa8 ? n_head_kv : n_head, n_tok, n_spans);
-            }
-            if (ok) {
-                /* attn_combine folds ceil(n_sel_tok / span_keys) spans for every token.  Use
-                 * the last token's count: all tokens here have n_sel_tok in [1821, 2051]
-                 * (pos0 + n_tok > 2048, n_tok <= 16), i.e. 8 spans, as their M=1 step would,
-                 * and a span past a token's own keys is an exact no-op (m = -FLT_MAX, l = 0). */
-                const uint32_t p_last     = pos0 + n_tok - 1u;
-                const uint32_t n_full_blk = (p_last + 1u) >> 2u;
-                const uint32_t n_sel_blk  = n_full_blk < 512u ? n_full_blk : 512u;
-                const uint32_t n_sel_tok  = (n_sel_blk << 2u) + ((p_last + 1u) & 3u);
-                struct {
-                    uint32_t pos0, n_head, head_dim, n_spans, qg_stride, has_sinks, span_keys, tok0;
-                } cpc = {
-                    pos0, n_head, head_dim, n_spans, qg_stride, n_sel_tok << 1u, span_keys, 0u
-                };
-                const p36_gpu_tensor *cb[4] = { p36_vk_qsa_part, attn_qg, p36_vk_qsa_part, attn_out };
-                ok = p36_vk_run_unlocked("qsa_attn_comb", &p36_vk.attn_combine, cb, &cpc, sizeof(cpc),
-                                         n_head, n_tok, 1u);
-            }
-        } else if (head_dim == 256u && n_head == n_head_kv * 8u) {
+/* Step 3: Sparse attention over top-512 blocks + incomplete tail (0..3 tokens).
+ * When paged is true, sel_blk has stride 513 (slot indices + tail slot at [512])
+ * and k_cache/v_cache are physical LRU pools; GQA-8 + head_dim=256 is required. */
+static int p36_vk_qsa_attn_unlocked(p36_gpu_tensor *attn_out,
+                                    const p36_gpu_tensor *attn_q,
+                                    const p36_gpu_tensor *attn_qg,
+                                    const p36_gpu_tensor *k_cache,
+                                    const p36_gpu_tensor *v_cache,
+                                    const p36_gpu_tensor *sel_blk,
+                                    uint32_t pos0, uint32_t n_tok,
+                                    uint32_t n_head, uint32_t n_head_kv, uint32_t head_dim,
+                                    uint32_t k_cache_type, uint32_t v_cache_type,
+                                    uint32_t k_cache_row_bytes, uint32_t v_cache_row_bytes,
+                                    uint32_t split_k, const uint32_t *seal, bool paged) {
+    if (paged && seal) return 0;
+    const bool use_gqa8 = (head_dim == 256u && n_head == n_head_kv * 8u);
+    if (paged && !use_gqa8) return 0;
+
+    int ok = 1;
+    const uint32_t qg_stride = n_head * head_dim * 2u;
+    /* Split-K decode path, also taken by small speculative-verify batches (split_k):
+     * the single-pass kernel below gives one workgroup per (kv head, token), i.e. only
+     * 8 workgroups for a 4-token verify, and cost 30 ms vs 11.5 ms per step at 24K.
+     * Per token this is the exact M=1 decode math (same spans, same combine order). */
+    const uint32_t split_tok_cap = 16u; /* = P36_MTP_MAX_DRAFT */
+    if (n_tok == 1u || (split_k && n_tok <= split_tok_cap)) {
+        /* GQA-8 shares each K/V tile across all 8 Q heads (8x fewer KV reads); 16 spans
+         * fills 32 WGs (256 wave32s) at M=1 and 128 WGs at M=4 verify (PS-15). */
+        const uint32_t n_spans = use_gqa8 ? 16u : 8u;
+        const uint32_t span_keys = (((2051u + n_spans - 1u) / n_spans) + 3u) & ~3u;
+        /* Sized for the largest verify batch at first use: never reallocated while an
+         * earlier layer's dispatch in the open command buffer still reads it. */
+        const uint64_t part_need = (uint64_t)split_tok_cap * n_head * n_spans * (head_dim + 2u) * sizeof(float);
+        if (!p36_vk_qsa_part || p36_vk_qsa_part->bytes < part_need) {
+            if (p36_vk_qsa_part) p36_vk_tensor_free_unlocked(p36_vk_qsa_part);
+            p36_vk_qsa_part = p36_vk_tensor_alloc_dl_unlocked(part_need);
+        }
+        ok = (p36_vk_qsa_part != NULL);
+        if (ok) {
             struct {
                 uint32_t pos0, n_head, n_head_kv, head_dim, qg_stride;
                 uint32_t n_spans, span_keys, k_type, v_type, k_row_bytes, v_row_bytes, pad;
                 uint32_t bound, ring, sink, pad2;
             } apc = {
                 pos0, n_head, n_head_kv, head_dim, qg_stride,
-                1u, 0u, k_cache_type, v_cache_type,
+                n_spans, span_keys, k_cache_type, v_cache_type,
                 k_cache_row_bytes, v_cache_row_bytes, 0u,
                 seal ? seal[0] : 0u, seal ? seal[1] : 0u, seal ? seal[2] : 0u, 0u
             };
-            const p36_gpu_tensor *ab[6] = { attn_q, attn_qg, k_cache, v_cache, sel_blk, attn_out };
+            const p36_gpu_tensor *ab[6] = { attn_q, attn_qg, k_cache, v_cache, sel_blk, p36_vk_qsa_part };
             if (seal)
-                ok = p36_vk_run_unlocked("qsa_attn_pf_gqa8_seal", &p36_vk_qsa_attn_pf_gqa8_seal, ab, &apc,
-                                         sizeof(apc), n_head_kv, n_tok, 1u);
+                ok = p36_vk_run_unlocked("qsa_attn_dec_gqa8_seal", &p36_vk_qsa_attn_dec_gqa8_seal,
+                                         ab, &apc, sizeof(apc), n_head_kv, n_tok, n_spans);
+            else if (paged)
+                ok = p36_vk_run_unlocked("qsa_attn_dec_gqa8_paged", &p36_vk_qsa_attn_dec_gqa8_paged,
+                                         ab, &apc, 48u, n_head_kv, n_tok, n_spans);
             else
-                ok = p36_vk_run_unlocked("qsa_attn_pf_gqa8", &p36_vk_qsa_attn_pf_gqa8, ab, &apc, 48u,
-                                         n_head_kv, n_tok, 1u);
-        } else {
+                ok = p36_vk_run_unlocked(use_gqa8 ? "qsa_attn_dec_gqa8" : "qsa_attn_dec",
+                                         use_gqa8 ? &p36_vk_qsa_attn_dec_gqa8 : &p36_vk_qsa_attn_sparse,
+                                         ab, &apc, 48u,
+                                         use_gqa8 ? n_head_kv : n_head, n_tok, n_spans);
+        }
+        if (ok) {
+            /* attn_combine folds ceil(n_sel_tok / span_keys) spans for every token.  Use
+             * the last token's count: all tokens here have n_sel_tok in [1821, 2051]
+             * (pos0 + n_tok > 2048, n_tok <= 16), i.e. 8 spans, as their M=1 step would,
+             * and a span past a token's own keys is an exact no-op (m = -FLT_MAX, l = 0). */
+            const uint32_t p_last     = pos0 + n_tok - 1u;
+            const uint32_t n_full_blk = (p_last + 1u) >> 2u;
+            const uint32_t n_sel_blk  = n_full_blk < 512u ? n_full_blk : 512u;
+            const uint32_t n_sel_tok  = (n_sel_blk << 2u) + ((p_last + 1u) & 3u);
             struct {
-                uint32_t pos0, n_head, n_head_kv, head_dim, qg_stride;
-                uint32_t n_spans, span_keys, k_type, v_type, k_row_bytes, v_row_bytes, pad;
-            } apc = {
-                pos0, n_head, n_head_kv, head_dim, qg_stride,
-                1u, 0u, k_cache_type, v_cache_type,
-                k_cache_row_bytes, v_cache_row_bytes, 0u
+                uint32_t pos0, n_head, head_dim, n_spans, qg_stride, has_sinks, span_keys, tok0;
+            } cpc = {
+                pos0, n_head, head_dim, n_spans, qg_stride, n_sel_tok << 1u, span_keys, 0u
             };
-            const p36_gpu_tensor *ab[6] = { attn_q, attn_qg, k_cache, v_cache, sel_blk, attn_out };
-            ok = p36_vk_run_unlocked("qsa_attn_pf", &p36_vk_qsa_attn_sparse, ab, &apc, sizeof(apc),
+            const p36_gpu_tensor *cb[4] = { p36_vk_qsa_part, attn_qg, p36_vk_qsa_part, attn_out };
+            ok = p36_vk_run_unlocked("qsa_attn_comb", &p36_vk.attn_combine, cb, &cpc, sizeof(cpc),
                                      n_head, n_tok, 1u);
         }
+    } else if (use_gqa8) {
+        struct {
+            uint32_t pos0, n_head, n_head_kv, head_dim, qg_stride;
+            uint32_t n_spans, span_keys, k_type, v_type, k_row_bytes, v_row_bytes, pad;
+            uint32_t bound, ring, sink, pad2;
+        } apc = {
+            pos0, n_head, n_head_kv, head_dim, qg_stride,
+            1u, 0u, k_cache_type, v_cache_type,
+            k_cache_row_bytes, v_cache_row_bytes, 0u,
+            seal ? seal[0] : 0u, seal ? seal[1] : 0u, seal ? seal[2] : 0u, 0u
+        };
+        const p36_gpu_tensor *ab[6] = { attn_q, attn_qg, k_cache, v_cache, sel_blk, attn_out };
+        if (seal)
+            ok = p36_vk_run_unlocked("qsa_attn_pf_gqa8_seal", &p36_vk_qsa_attn_pf_gqa8_seal, ab, &apc,
+                                     sizeof(apc), n_head_kv, n_tok, 1u);
+        else if (paged)
+            ok = p36_vk_run_unlocked("qsa_attn_pf_gqa8_paged", &p36_vk_qsa_attn_pf_gqa8_paged, ab, &apc,
+                                     48u, n_head_kv, n_tok, 1u);
+        else
+            ok = p36_vk_run_unlocked("qsa_attn_pf_gqa8", &p36_vk_qsa_attn_pf_gqa8, ab, &apc, 48u,
+                                     n_head_kv, n_tok, 1u);
+    } else {
+        struct {
+            uint32_t pos0, n_head, n_head_kv, head_dim, qg_stride;
+            uint32_t n_spans, span_keys, k_type, v_type, k_row_bytes, v_row_bytes, pad;
+        } apc = {
+            pos0, n_head, n_head_kv, head_dim, qg_stride,
+            1u, 0u, k_cache_type, v_cache_type,
+            k_cache_row_bytes, v_cache_row_bytes, 0u
+        };
+        const p36_gpu_tensor *ab[6] = { attn_q, attn_qg, k_cache, v_cache, sel_blk, attn_out };
+        ok = p36_vk_run_unlocked("qsa_attn_pf", &p36_vk_qsa_attn_sparse, ab, &apc, sizeof(apc),
+                                 n_head, n_tok, 1u);
+    }
+    return ok;
+}
+
+int p36_gpu_qsa_select_blocks_tensor(p36_gpu_tensor *scores_buf,
+                                     p36_gpu_tensor *sel_blk,
+                                     const p36_gpu_tensor *idx_q,
+                                     const p36_gpu_tensor *kpool_q8,
+                                     const p36_gpu_tensor *kpool_sc,
+                                     uint32_t pos0, uint32_t n_tok,
+                                     uint32_t max_blocks) {
+    if (!n_tok || !scores_buf || !sel_blk || !idx_q || !kpool_q8 || !kpool_sc) return 0;
+    const uint32_t n_blocks_all = (pos0 + n_tok) >> 2u;
+    if (n_blocks_all > max_blocks) return 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk_q4_ready_unlocked();
+    if (ok) {
+        ok = p36_vk_qsa_select_blocks_unlocked(scores_buf, sel_blk, idx_q, kpool_q8, kpool_sc,
+                                               pos0, n_tok, max_blocks);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_qsa_attn_paged_tensor(p36_gpu_tensor *attn_out,
+                                  const p36_gpu_tensor *attn_q,
+                                  const p36_gpu_tensor *attn_qg,
+                                  const p36_gpu_tensor *k_pool,
+                                  const p36_gpu_tensor *v_pool,
+                                  const p36_gpu_tensor *slot_blk,
+                                  uint32_t pos0, uint32_t n_tok,
+                                  uint32_t n_head, uint32_t n_head_kv, uint32_t head_dim,
+                                  uint32_t k_cache_type, uint32_t v_cache_type,
+                                  uint32_t k_cache_row_bytes, uint32_t v_cache_row_bytes,
+                                  uint32_t split_k) {
+    if (!n_tok || !attn_out || !attn_q || !attn_qg || !k_pool || !v_pool || !slot_blk) return 0;
+    if (!(head_dim == 256u && n_head == n_head_kv * 8u)) return 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk_q4_ready_unlocked();
+    if (ok) {
+        ok = p36_vk_qsa_attn_unlocked(attn_out, attn_q, attn_qg, k_pool, v_pool, slot_blk,
+                                      pos0, n_tok, n_head, n_head_kv, head_dim,
+                                      k_cache_type, v_cache_type,
+                                      k_cache_row_bytes, v_cache_row_bytes,
+                                      split_k, NULL, true);
+    }
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_qsa_select_and_attn_tensor(p36_gpu_tensor *attn_out,
+                                       p36_gpu_tensor *scores_buf,
+                                       p36_gpu_tensor *sel_blk,
+                                       const p36_gpu_tensor *idx_q,
+                                       const p36_gpu_tensor *kpool_q8,
+                                       const p36_gpu_tensor *kpool_sc,
+                                       const p36_gpu_tensor *attn_q,
+                                       const p36_gpu_tensor *attn_qg,
+                                       const p36_gpu_tensor *k_cache,
+                                       const p36_gpu_tensor *v_cache,
+                                       uint32_t pos0, uint32_t n_tok,
+                                       uint32_t max_blocks,
+                                       uint32_t n_head, uint32_t n_head_kv, uint32_t head_dim,
+                                       uint32_t k_cache_type, uint32_t v_cache_type,
+                                       uint32_t k_cache_row_bytes, uint32_t v_cache_row_bytes,
+                                       uint32_t split_k, const uint32_t *seal) {
+    if (!n_tok || !attn_out || !scores_buf || !sel_blk || !idx_q || !kpool_q8 || !kpool_sc) return 0;
+    /* SealKV (seal = {bound, ring, sink}): only the GQA-8 kernels have a SealKV build. */
+    if (seal && !(head_dim == 256u && n_head == n_head_kv * 8u)) return 0;
+    const uint32_t n_blocks_all = (pos0 + n_tok) >> 2u;
+    if (n_blocks_all > max_blocks) return 0;
+    pthread_mutex_lock(&p36_vk_mu);
+    int ok = p36_vk_q4_ready_unlocked();
+    if (ok) {
+        ok = p36_vk_qsa_select_blocks_unlocked(scores_buf, sel_blk, idx_q, kpool_q8, kpool_sc,
+                                               pos0, n_tok, max_blocks);
+    }
+    if (ok) {
+        ok = p36_vk_qsa_attn_unlocked(attn_out, attn_q, attn_qg, k_cache, v_cache, sel_blk,
+                                      pos0, n_tok, n_head, n_head_kv, head_dim,
+                                      k_cache_type, v_cache_type,
+                                      k_cache_row_bytes, v_cache_row_bytes,
+                                      split_k, seal, false);
     }
     pthread_mutex_unlock(&p36_vk_mu);
     return ok;

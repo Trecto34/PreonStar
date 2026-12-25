@@ -504,6 +504,7 @@ int p36_qwen4_stage_rewind(p36_engine *e, p36_session *s, uint32_t il_start, uin
         ok = p36_vulkan_spec_commit_partial_range(s, keep_n, il_start, il_end);
     } else {
         ok = p36_vulkan_spec_frontier_restore_range(rt, il_start, il_end);
+        if (ok && rt->mflashkv) p36_mflashkv_truncate(rt->mflashkv, s->spec_tail_start);
         s->gpu_top2_valid = false;
         s->logits_host_valid = false;
         s->logits_stale = true;
@@ -523,7 +524,7 @@ int p36_qwen4_stage_mtp_fill(p36_session *s, int on) {
     p36_vulkan_runtime *rt = s ? (p36_vulkan_runtime *)s->runtime : NULL;
     if (!rt || !s->engine || s->engine->variant != P36_VARIANT_QWEN4EXP) return -EINVAL;
     const int prev = rt->mtp_enabled ? 1 : 0;
-    if (on && !rt->mtp_full.k) return -ENOTSUP;
+    if (on && !rt->mtp_full.k && !rt->mtp_full.paged) return -ENOTSUP;
     rt->mtp_enabled = on != 0;
     return prev;
 }
@@ -545,6 +546,7 @@ int p36_qwen4_stage_abort_verify(p36_engine *e, p36_session *s, uint32_t il_star
         p36_session_invalidate(s);
         Q4S_FAIL(-EIO, "qwen4 stage_abort_verify: snapshot restore failed, session invalidated");
     }
+    if (rt->mflashkv) p36_mflashkv_truncate(rt->mflashkv, s->spec_tail_start);
     if (il_end == P36_N_LAYER) s->logits_stale = true;   /* the verify overwrote rt->logits */
 done:
     return ret;

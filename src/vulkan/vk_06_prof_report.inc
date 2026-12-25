@@ -811,6 +811,28 @@ int p36_gpu_end_commands(void) {
     return 1;
 }
 
+int p36_gpu_submit_async(void) {
+    pthread_mutex_lock(&p36_vk_mu);
+    if (!p36_vk.ready || p36_vk_device_lost) {
+        pthread_mutex_unlock(&p36_vk_mu);
+        return 0;
+    }
+    const int ok = p36_vk_batch_recording ? p36_vk_submit_eager_unlocked() : 1;
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
+int p36_gpu_flush(void) {
+    pthread_mutex_lock(&p36_vk_mu);
+    if (!p36_vk.ready || p36_vk_device_lost) {
+        pthread_mutex_unlock(&p36_vk_mu);
+        return 0;
+    }
+    const int ok = p36_vk_flush_reason_unlocked("submit_wait_mflashkv");
+    pthread_mutex_unlock(&p36_vk_mu);
+    return ok;
+}
+
 int p36_gpu_synchronize(void) {
     if (!p36_vk.ready) return 1;
     pthread_mutex_lock(&p36_vk_mu);

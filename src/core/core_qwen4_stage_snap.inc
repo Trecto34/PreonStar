@@ -40,6 +40,10 @@ static int q4w_check(p36_session *s, uint32_t lo, uint32_t hi, p36_vulkan_runtim
         if (err && errlen) snprintf(err, errlen, "qwen4 stage ckpt: not with a SealKV KV cache");
         return -ENOTSUP;
     }
+    if (s->runtime && ((const p36_vulkan_runtime *)s->runtime)->mflashkv != NULL) {
+        if (err && errlen) snprintf(err, errlen, "qwen4 stage ckpt: not with --nvme-kv-ram-mib");
+        return -ENOTSUP;
+    }
     return q4s_check(s->engine, s, lo, hi, rt_out, err, errlen);
 }
 
@@ -224,7 +228,7 @@ static int q4w_snapshot(p36_engine *e, p36_session *s, uint32_t il_start, uint32
     sl->gen = rt->q4_snap_gen;
     sl->tok_hash = q4w_tok_hash(s, pos);
     sl->logits_valid = with_logits;
-    sl->mtp_end = (last && rt->mtp_full.k) ? (s->q4_mtp_end < pos ? s->q4_mtp_end : pos) : 0u;   /* card #280 */
+    sl->mtp_end = (last && (rt->mtp_full.k || rt->mtp_full.paged)) ? (s->q4_mtp_end < pos ? s->q4_mtp_end : pos) : 0u;   /* card #280 */
     sl->valid = true;
     if (getenv("P36_SNAP_PROF"))
         fprintf(stderr, "p36 q4 snap [%u,%u) id=%u pos=%u bytes=%llu mtp_end=%u\n", il_start, il_end, snap_id, pos,
@@ -282,6 +286,7 @@ static int q4w_rollback(p36_engine *e, p36_session *s, uint32_t il_start, uint32
     }
     s->checkpoint.len = (int)pos;
     s->checkpoint_valid = true;
+    if (rt->mflashkv) p36_mflashkv_truncate(rt->mflashkv, pos);
     q4w_after_restore(s, rt);
     s->logits_stale = !(il_end == P36_N_LAYER && sl->logits_valid);
     /* card #280: the snapshot's MTP KV watermark.  The MTP KV rows below it are not copied (same rule as the KV: rows
@@ -419,6 +424,10 @@ uint64_t p36_qwen4_stage_save_bytes(p36_session *s, uint32_t il_start, uint32_t 
 /* One walker for write and read, in the order of p36_q4snap_fmt.h.  Read mode: *remaining counts down. */
 static int q4w_body(p36_vulkan_runtime *rt, const p36_q4sc_hdr *h, bool write, FILE *fp,
                     uint64_t *remaining, char *err, size_t errlen) {
+    if (!rt || rt->mflashkv) {
+        p36_payload_set_err(err, errlen, "qwen4 stage ckpt: not with --nvme-kv-ram-mib");
+        return 1;
+    }
     const uint32_t rows = h->rows, from = h->kv_from;
     const uint32_t nblk = p36_q4sc_nblk(rows, rt->qsa_max_blocks), b0 = from / 4u;
     const uint32_t nb = nblk > b0 ? nblk - b0 : 0u;

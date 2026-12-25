@@ -152,6 +152,8 @@ typedef struct {
     float harmonic_ema_alpha;     /* <= 0 = auto (0.08) */
     int harmonic_hard_latch;      /* 0 = auto (2048), < 0 = disabled, > 0 = explicit steps */
     bool harmonic_share_cache;    /* --harmonic-share-cache: share 24-layer KV/conv across passes */
+    uint64_t nvme_kv_ram_mib;     /* --nvme-kv-ram-mib: paged NVMe KV RAM LRU pool budget in MiB (0 = off) */
+    const char *nvme_kv_path;     /* --nvme-kv-path: optional NVMe backing file path (NULL = auto temp file) */
 } p36_engine_options;
 
 typedef struct {

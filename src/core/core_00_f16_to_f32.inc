@@ -313,6 +313,7 @@ static p36_shape g_p36_shape = {
 #define P36_CPU_SCRATCH_FLOATS      (P36_N_SSM_CONV * P36_N_SSM_CONV_DIM)
 
 #ifndef P36_NO_GPU
+#include "p36_mflashkv.h"
 #include "p36_streaming_hotlist.inc"
 #endif
 
@@ -811,6 +812,8 @@ struct p36_engine {
     float mtp_expert_weights_scale;
     p36_kv_cache_type cache_type_k;
     p36_kv_cache_type cache_type_v;
+    uint64_t nvme_kv_ram_mib;
+    char *nvme_kv_path;
     char *directional_steering_file;
     float *directional_steering_dirs;
 #ifndef P36_NO_GPU
@@ -1068,6 +1071,8 @@ typedef struct {
     uint32_t k_row_bytes;
     uint32_t v_row_bytes;
     uint32_t ring;          /* SealKV only: ring rows (p36_sealkv_ring); 0 otherwise */
+    bool paged;
+    uint32_t mflash_layer;
     p36_gpu_tensor *k;
     p36_gpu_tensor *v;
 } p36_vulkan_full_attn_cache;
@@ -1221,6 +1226,14 @@ typedef struct {
     /* Stage snapshot slots; a runtime reset bumps q4_snap_gen and so invalidates them */
     p36_q4_snap_slot q4_snap[P36_Q4_SNAP_SLOTS];
     uint32_t q4_snap_gen;
+    /* MFlashKV paged NVMe KV engine (NULL when off) */
+    p36_mflashkv *mflashkv;
+    p36_gpu_tensor *mflashkv_k_pool;
+    p36_gpu_tensor *mflashkv_v_pool;
+    p36_gpu_tensor *mflashkv_k_stage;
+    p36_gpu_tensor *mflashkv_v_stage;
+    p36_gpu_tensor *mflashkv_slot_blk;
+    uint32_t mflashkv_n_layers;
 } p36_vulkan_runtime;
 #endif
 

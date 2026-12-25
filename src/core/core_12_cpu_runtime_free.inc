@@ -351,6 +351,7 @@ static bool p36_vulkan_runtime_reset(p36_vulkan_runtime *rt) {
     rt->q4_mtp_fh_valid = false;
     rt->q4_mtp_fh_topk_valid = false;
     rt->q4_mtp_fh_want_topk = false;
+    if (rt->mflashkv) p36_mflashkv_reset(rt->mflashkv);
     return true;
 }
 
@@ -440,6 +441,19 @@ static void p36_vulkan_runtime_free(p36_vulkan_runtime *rt) {
         p36_gpu_tensor_free(rt->qsa_spec_qk_rows[il]);
     }
     free(rt->q4_mtp_vocab_cats);
+    if (rt->mflashkv) {
+        const char *st_env = getenv("P36_NVME_KV_STATS");
+        if (st_env && st_env[0] && st_env[0] != '0') {
+            p36_mflashkv_print_stats(rt->mflashkv, stderr);
+        }
+        p36_mflashkv_destroy(rt->mflashkv);
+        rt->mflashkv = NULL;
+    }
+    p36_gpu_tensor_free(rt->mflashkv_k_pool);
+    p36_gpu_tensor_free(rt->mflashkv_v_pool);
+    p36_gpu_tensor_free(rt->mflashkv_k_stage);
+    p36_gpu_tensor_free(rt->mflashkv_v_stage);
+    p36_gpu_tensor_free(rt->mflashkv_slot_blk);
     free(rt);
 }
 
@@ -558,7 +572,9 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
                                                      p36_kv_cache_type cache_type_k,
                                                      p36_kv_cache_type cache_type_v,
                                                      uint32_t layer_lo,
-                                                     uint32_t layer_hi) {
+                                                     uint32_t layer_hi,
+                                                     uint64_t nvme_kv_ram_mib,
+                                                     const char *nvme_kv_path) {
     p36_vulkan_runtime *rt;
     uint64_t state_dim;
     uint64_t hist_rows;
@@ -579,6 +595,26 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
      * a verify (p36_qwen4_stage_commit) runs on each stage, MTP head or not. */
     if (layer_lo != 0u || !last_stage) enable_spec = true;
     const bool sealkv = p36_kv_is_sealkv(cache_type_k) || p36_kv_is_sealkv(cache_type_v);
+    const bool nvme_kv_active = (nvme_kv_ram_mib > 0u);
+    if (nvme_kv_active) {
+        const char *qd = getenv("P36_QSA_DISABLE");
+        const char *why = NULL;
+        if (sealkv) why = "cannot be combined with SealKV KV caches";
+        else if (g_p36_shape.variant != P36_VARIANT_QWEN4EXP) why = "only Qwen4 (qwen4exp) models";
+        else if (quality) why = "not with --quality (needs the QSA attention kernels)";
+        else if (ssd_streaming) why = "not with SSD streaming";
+        else if (layer_lo != 0u || layer_hi != P36_N_LAYER) why = "not with pipeline stage layer slicing";
+        else if (P36_N_HEAD_DIM != 256u || P36_N_VALUE_DIM != 256u || P36_N_HEAD != P36_N_HEAD_KV * 8u)
+            why = "needs head_dim 256 and GQA-8";
+        else if (qd && qd[0] == '1') why = "needs QSA (unset P36_QSA_DISABLE)";
+        else if ((cache_type_k != P36_KV_CACHE_F16 && cache_type_k != P36_KV_CACHE_Q8_0 && cache_type_k != P36_KV_CACHE_Q4_0) ||
+                 (cache_type_v != P36_KV_CACHE_F16 && cache_type_v != P36_KV_CACHE_Q8_0 && cache_type_v != P36_KV_CACHE_Q4_0))
+            why = "supports only f16, q8_0, and q4_0 KV cache types";
+        if (why) {
+            fprintf(stderr, "p36: --nvme-kv-ram-mib %s\n", why);
+            return NULL;
+        }
+    }
     if (sealkv) {
         const char *qd = getenv("P36_QSA_DISABLE");
         const char *why = NULL;
@@ -802,8 +838,8 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
         }
 
         const char *qsa_dis = getenv("P36_QSA_DISABLE");
-        /* SealKV layers always run the QSA kernels (they select every block below 2048 keys). */
-        if ((ctx_size > 2048 || sealkv) && (!qsa_dis || qsa_dis[0] != '1')) {
+        /* SealKV and MFlashKV always run the QSA kernels (they select every block below 2048 keys). */
+        if ((ctx_size > 2048 || sealkv || nvme_kv_active) && (!qsa_dis || qsa_dis[0] != '1')) {
             const uint32_t max_blk = ((uint32_t)ctx_size + 3u) >> 2u;
             const uint32_t sc_rows = prefill_cap < 64u ? prefill_cap : 64u;
             rt->qsa_max_blocks = max_blk;
@@ -844,15 +880,65 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
     rt->topk64 = p36_gpu_tensor_alloc(64u * (sizeof(int32_t) + sizeof(float)));
     rt->minp_pack = p36_gpu_tensor_alloc(P36_GPU_MINP_BYTES(P36_N_VOCAB));
     if (!rt->logits || !rt->top2[0] || !rt->top2[1] || !rt->topk8 || !rt->minp_pack) goto fail;
+    uint32_t n_mflash_layers = 0u;
+    const bool mtp_paged = nvme_kv_active && enable_mtp &&
+                           mtp_k_row_bytes == k_row_bytes &&
+                           mtp_v_row_bytes == v_row_bytes;
+    uint32_t mflash_pool_slots = 0u;
+    if (nvme_kv_active) {
+        for (uint32_t il = layer_lo; il < layer_hi; il++) {
+            if (p36_layer_is_full_attention(il)) n_mflash_layers++;
+        }
+        if (mtp_paged) n_mflash_layers++;
+        if (n_mflash_layers == 0u || n_mflash_layers > P36_MFKV_MAX_LAYERS) {
+            fprintf(stderr, "p36: --nvme-kv-ram-mib unsupported full-attention layer count %u\n", n_mflash_layers);
+            goto fail;
+        }
+        const uint32_t max_blk = ((uint32_t)ctx_size + 3u) >> 2u;
+        const uint32_t req_mib = nvme_kv_ram_mib > UINT32_MAX ? UINT32_MAX : (uint32_t)nvme_kv_ram_mib;
+        mflash_pool_slots = p36_mflashkv_slots_for_mib(req_mib, k_row_bytes, v_row_bytes, n_mflash_layers);
+        p36_mflashkv_config mcfg = {
+            .n_layers = n_mflash_layers,
+            .max_blocks_per_layer = max_blk,
+            .k_row_bytes = k_row_bytes,
+            .v_row_bytes = v_row_bytes,
+            .pool_slots = mflash_pool_slots,
+            .backing_path = nvme_kv_path,
+            .use_o_direct = true,
+        };
+        rt->mflashkv = p36_mflashkv_create(&mcfg);
+        if (!rt->mflashkv) {
+            fprintf(stderr, "p36: --nvme-kv-ram-mib failed to initialize MFlashKV paged NVMe KV engine\n");
+            goto fail;
+        }
+        rt->mflashkv_n_layers = n_mflash_layers;
+        rt->mflashkv_k_pool = p36_gpu_tensor_alloc_uninitialized((uint64_t)mflash_pool_slots * 4u * k_row_bytes);
+        rt->mflashkv_v_pool = p36_gpu_tensor_alloc_uninitialized((uint64_t)mflash_pool_slots * 4u * v_row_bytes);
+        rt->mflashkv_k_stage = p36_gpu_tensor_alloc_uninitialized((uint64_t)prefill_cap * k_row_bytes);
+        rt->mflashkv_v_stage = p36_gpu_tensor_alloc_uninitialized((uint64_t)prefill_cap * v_row_bytes);
+        rt->mflashkv_slot_blk = p36_gpu_tensor_alloc((uint64_t)prefill_cap * P36_MFKV_SLOT_STRIDE * sizeof(uint32_t));
+        if (!rt->mflashkv_k_pool || !rt->mflashkv_v_pool ||
+            !rt->mflashkv_k_stage || !rt->mflashkv_v_stage ||
+            !rt->mflashkv_slot_blk) {
+            goto fail;
+        }
+    }
     if (enable_mtp) {
-        rt->mtp_full.cap = kv_cap;
         rt->mtp_full.type_k = mtp_type_k;
         rt->mtp_full.type_v = mtp_type_v;
         rt->mtp_full.k_row_bytes = mtp_k_row_bytes;
         rt->mtp_full.v_row_bytes = mtp_v_row_bytes;
-        rt->mtp_full.k = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * mtp_k_row_bytes);
-        rt->mtp_full.v = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * mtp_v_row_bytes);
-        if (!rt->mtp_full.k || !rt->mtp_full.v) goto fail;
+        if (mtp_paged) {
+            rt->mtp_full.cap = (uint32_t)ctx_size;
+            rt->mtp_full.paged = true;
+            rt->mtp_full.k = NULL;
+            rt->mtp_full.v = NULL;
+        } else {
+            rt->mtp_full.cap = kv_cap;
+            rt->mtp_full.k = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * mtp_k_row_bytes);
+            rt->mtp_full.v = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * mtp_v_row_bytes);
+            if (!rt->mtp_full.k || !rt->mtp_full.v) goto fail;
+        }
         P36_GPU_ALLOC_MTP_F32(mtp_tok_embd, P36_N_EMBD);
         P36_GPU_ALLOC_MTP_F32(mtp_e_norm, P36_N_EMBD);
         P36_GPU_ALLOC_MTP_F32(mtp_h_norm, P36_N_EMBD);
@@ -868,15 +954,22 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
         rt->spec_pack = p36_gpu_tensor_alloc(P36_GPU_SPEC_PACK_BYTES(P36_MTP_MAX_DRAFT));
         if (!rt->spec_logits || !rt->spec_tops || !rt->spec_pack) goto fail;
     }
+    uint32_t compact_idx = 0u;
     for (uint32_t il = layer_lo; il < layer_hi; il++) {
         if (p36_layer_is_full_attention(il)) {
-            rt->full[il].cap = kv_cap;
             rt->full[il].type_k = cache_type_k;
             rt->full[il].type_v = cache_type_v;
             rt->full[il].k_row_bytes = k_row_bytes;
             rt->full[il].v_row_bytes = v_row_bytes;
-            if (sealkv) {
+            if (nvme_kv_active) {
+                rt->full[il].cap = (uint32_t)ctx_size;
+                rt->full[il].paged = true;
+                rt->full[il].mflash_layer = compact_idx++;
+                rt->full[il].k = NULL;
+                rt->full[il].v = NULL;
+            } else if (sealkv) {
                 const uint32_t ring = p36_sealkv_ring(prefill_cap);
+                rt->full[il].cap = kv_cap;
                 rt->full[il].ring = ring;
                 rt->full[il].k = p36_gpu_tensor_alloc_uninitialized(p36_sealkv_bytes(cache_type_k, ring, kv_cap));
                 rt->full[il].v = p36_gpu_tensor_alloc_uninitialized(p36_sealkv_bytes(cache_type_v, ring, kv_cap));
@@ -884,10 +977,11 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
                     !p36_sealkv_write_header(rt->full[il].k, il) ||
                     !p36_sealkv_write_header(rt->full[il].v, il)) goto fail;
             } else {
+                rt->full[il].cap = kv_cap;
                 rt->full[il].k = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * k_row_bytes);
                 rt->full[il].v = p36_gpu_tensor_alloc_uninitialized((uint64_t)kv_cap * v_row_bytes);
             }
-            if (!rt->full[il].k || !rt->full[il].v) goto fail;
+            if (!nvme_kv_active && (!rt->full[il].k || !rt->full[il].v)) goto fail;
         } else {
             rt->recurrent[il].conv = p36_gpu_tensor_alloc(hist_rows * P36_N_SSM_CONV_DIM * sizeof(float));
             rt->recurrent[il].state = p36_gpu_tensor_alloc(
@@ -906,7 +1000,21 @@ static p36_vulkan_runtime *p36_vulkan_runtime_create(int ctx_size,
             }
         }
     }
+    if (mtp_paged) {
+        rt->mtp_full.mflash_layer = compact_idx++;
+    }
     if (!p36_vulkan_runtime_reset(rt)) goto fail;
+    if (nvme_kv_active) {
+        p36_mflashkv_stats mst;
+        p36_mflashkv_get_stats(rt->mflashkv, &mst);
+        const double pool_mib = ((double)mflash_pool_slots * 4.0 *
+                                 ((double)k_row_bytes + (double)v_row_bytes)) / (1024.0 * 1024.0);
+        fprintf(stderr,
+                "p36: MFlashKV paged NVMe KV enabled: %u slots (%.1f MiB RAM pool, %u layers, ctx %d, page %u B, io_uring=%d o_direct=%d)\n",
+                mflash_pool_slots, pool_mib, n_mflash_layers, ctx_size,
+                p36_mflashkv_page_bytes(rt->mflashkv),
+                mst.using_io_uring ? 1 : 0, mst.using_o_direct ? 1 : 0);
+    }
 #undef P36_GPU_ALLOC_F32
 #undef P36_GPU_ALLOC_SCRATCH_F32
 #undef P36_GPU_ALLOC_U32
@@ -960,14 +1068,14 @@ static bool p36_vulkan_runtime_reserve_kv(p36_vulkan_runtime *rt,
         uint32_t cap;
         if (!p36_layer_is_full_attention(il)) continue;
         c = &rt->full[il];
-        if (need <= c->cap) continue;
+        if (c->paged || need <= c->cap) continue;
         cap = p36_kv_next_cap(c->cap, need, limit);
         if (!cap) return false;
         /* Tight heap: retry with the exact need instead of the 1.25x step. */
         if (!p36_vulkan_cache_reserve(c, cap, rows) &&
             (need == cap || !p36_vulkan_cache_reserve(c, need, rows))) return false;
     }
-    if (rt->mtp_enabled && need > rt->mtp_full.cap) {
+    if (rt->mtp_enabled && !rt->mtp_full.paged && need > rt->mtp_full.cap) {
         uint32_t cap = p36_kv_next_cap(rt->mtp_full.cap, need, limit);
         if (!cap || !p36_vulkan_cache_reserve(&rt->mtp_full, cap, rows)) return false;
     }

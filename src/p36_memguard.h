@@ -327,6 +327,7 @@ typedef struct {
     uint64_t spike_cushion_bytes;
     uint64_t safety_headroom_bytes;
     uint64_t ram_kv_pool_bytes;   /* --ram-kv-pool-mib: pinned prefix-KV snapshots */
+    uint64_t nvme_kv_ram_bytes;   /* --nvme-kv-ram-mib: paged NVMe KV RAM LRU pool */
     p36_mem_ctx_fn ctx_fn;
     void *ctx_ud;
 } p36_mem_plan_input;
@@ -349,6 +350,7 @@ typedef struct {
     uint64_t total_ctx_bytes;
     uint64_t total_estimated_bytes;
     uint64_t ram_kv_pool_bytes;
+    uint64_t nvme_kv_ram_bytes;
     uint64_t guard_bytes;
     uint64_t spike_cushion_bytes;
     uint64_t safety_headroom_bytes;
@@ -932,12 +934,13 @@ static inline uint64_t p36_mg_ink_kv_row_bytes(void) {
     return 8ULL * 80ULL;
 }
 
-static inline p36_mem_ctx_est p36_mem_estimate_ctx_arch(p36_mem_arch_kind arch,
-                                                        bool is_cpu,
-                                                        int ctx_size,
-                                                        uint32_t prefill_chunk,
-                                                        p36_mem_kv_type ctk,
-                                                        p36_mem_kv_type ctv) {
+static inline p36_mem_ctx_est p36_mem_estimate_ctx_arch_ex(p36_mem_arch_kind arch,
+                                                           bool is_cpu,
+                                                           int ctx_size,
+                                                           uint32_t prefill_chunk,
+                                                           p36_mem_kv_type ctk,
+                                                           p36_mem_kv_type ctv,
+                                                           uint64_t nvme_kv_ram_bytes) {
     p36_mem_ctx_est m;
     memset(&m, 0, sizeof(m));
     if (ctx_size <= 0) return m;
@@ -1016,10 +1019,13 @@ static inline p36_mem_ctx_est p36_mem_estimate_ctx_arch(p36_mem_arch_kind arch,
 
     const bool sealkv = (ctk == P36_MEM_KV_SEALKV4 || ctk == P36_MEM_KV_SEALKV2) &&
                         (ctv == P36_MEM_KV_SEALKV4 || ctv == P36_MEM_KV_SEALKV2);
+    const bool nvme_kv = (nvme_kv_ram_bytes > 0ULL) && !dense27 && !sealkv;
     uint64_t k_row = p36_mg_kv_row_bytes(ctk, (uint32_t)(n_hkv * n_hd));
     uint64_t v_row = p36_mg_kv_row_bytes(ctv, (uint32_t)(n_hkv * n_vd));
     m.raw_bytes = full_layers * (uint64_t)ctx_size * (k_row + v_row);
-    if (sealkv) {
+    if (nvme_kv) {
+        m.raw_bytes = nvme_kv_ram_bytes;
+    } else if (sealkv) {
         m.raw_bytes = full_layers * (p36_mg_sealkv_bytes(ctk, cap, (uint32_t)ctx_size) +
                                      p36_mg_sealkv_bytes(ctv, cap, (uint32_t)ctx_size));
     }
@@ -1038,12 +1044,15 @@ static inline p36_mem_ctx_est p36_mem_estimate_ctx_arch(p36_mem_arch_kind arch,
     }
     sb += (uint64_t)cap * (n_ff_shared * 2ULL + (dense27 ? 0ULL : n_expert + n_expert_used * 2ULL + n_embd + 1ULL)) * sizeof(float);
     sb += n_vocab * sizeof(float);
-    if (!dense27 && (ctx_size > 2048 || sealkv)) {
+    if (!dense27 && (ctx_size > 2048 || sealkv || nvme_kv)) {
         /* Fused attention skips the scores matrix; QSA keeps kpool (132 B/block) + qsa_scores. */
         uint64_t max_blk = ((uint64_t)ctx_size + 3ULL) >> 2;
         uint64_t sc_rows = cap < 64ULL ? (uint64_t)cap : 64ULL;
         sb += full_layers * max_blk * (128ULL + sizeof(float)) +
               sc_rows * max_blk * sizeof(float);
+        if (nvme_kv) {
+            sb += (uint64_t)cap * (k_row + v_row) + (uint64_t)cap * 513ULL * sizeof(uint32_t);
+        }
     } else {
         /* Decode split-K partial buffer (bounded by small decode batch, not prefill_cap). */
         sb += n_head * (((uint64_t)ctx_size + 8191ULL) / 8192ULL) * (n_hd + 2ULL) * sizeof(float);
@@ -1051,6 +1060,15 @@ static inline p36_mem_ctx_est p36_mem_estimate_ctx_arch(p36_mem_arch_kind arch,
     m.scratch_bytes = sb;
     m.total_bytes = m.raw_bytes + m.compressed_bytes + m.scratch_bytes;
     return m;
+}
+
+static inline p36_mem_ctx_est p36_mem_estimate_ctx_arch(p36_mem_arch_kind arch,
+                                                        bool is_cpu,
+                                                        int ctx_size,
+                                                        uint32_t prefill_chunk,
+                                                        p36_mem_kv_type ctk,
+                                                        p36_mem_kv_type ctv) {
+    return p36_mem_estimate_ctx_arch_ex(arch, is_cpu, ctx_size, prefill_chunk, ctk, ctv, 0ULL);
 }
 
 static inline const char *p36_mem_ink_kv_name(void) {
@@ -1104,14 +1122,18 @@ static inline p36_mem_mtp_est p36_mem_estimate_mtp_ctx(const p36_mem_plan_input 
 
     const bool sealkv = (in->cache_type_k == P36_MEM_KV_SEALKV4 || in->cache_type_k == P36_MEM_KV_SEALKV2) &&
                         (in->cache_type_v == P36_MEM_KV_SEALKV4 || in->cache_type_v == P36_MEM_KV_SEALKV2);
+    const bool nvme_kv = (in->nvme_kv_ram_bytes > 0ULL) && !sealkv &&
+                         (plan->model.arch == P36_MEM_ARCH_QWEN35_MOE ||
+                          plan->model.arch == P36_MEM_ARCH_UNKNOWN);
     m.type_k = sealkv ? P36_MEM_KV_Q8_0 : in->cache_type_k;
     m.type_v = sealkv ? P36_MEM_KV_Q4_0 : in->cache_type_v;
     const uint64_t n_hkv = (plan->model.arch == P36_MEM_ARCH_QWEN27B) ? 4ULL : 2ULL;
     const uint64_t k_row = p36_mg_kv_row_bytes(m.type_k, (uint32_t)(n_hkv * 256ULL));
     const uint64_t v_row = p36_mg_kv_row_bytes(m.type_v, (uint32_t)(n_hkv * 256ULL));
     m.active = true;
-    m.kv_raw_bytes = (uint64_t)ctx_size * (k_row + v_row);
-    if (plan->model.arch == P36_MEM_ARCH_QWEN35_MOE && (ctx_size > 2048 || sealkv)) {
+    m.kv_raw_bytes = nvme_kv ? 0ULL : (uint64_t)ctx_size * (k_row + v_row);
+    if ((plan->model.arch == P36_MEM_ARCH_QWEN35_MOE || plan->model.arch == P36_MEM_ARCH_UNKNOWN) &&
+        (ctx_size > 2048 || sealkv || nvme_kv)) {
         uint64_t max_blk = ((uint64_t)ctx_size + 3ULL) >> 2;
         m.qsa_kpool_bytes = max_blk * (128ULL + sizeof(float));
     }
@@ -1134,8 +1156,9 @@ static inline p36_mem_ctx_est p36_mg_eval_ctx(const p36_mem_plan_input *in,
     if (in->ctx_fn && (arch == P36_MEM_ARCH_UNKNOWN || arch == P36_MEM_ARCH_QWEN35_MOE)) {
         return in->ctx_fn(ctx_size, in->ctx_ud);
     }
-    return p36_mem_estimate_ctx_arch(arch, in->is_cpu, ctx_size, in->prefill_chunk,
-                                     in->cache_type_k, in->cache_type_v);
+    return p36_mem_estimate_ctx_arch_ex(arch, in->is_cpu, ctx_size, in->prefill_chunk,
+                                        in->cache_type_k, in->cache_type_v,
+                                        in->nvme_kv_ram_bytes);
 }
 
 static inline uint64_t p36_mg_eval_slot_total(const p36_mem_plan_input *in,
@@ -1205,6 +1228,7 @@ static inline bool p36_mem_build_plan(const p36_mem_plan_input *in,
     }
 
     out->ram_kv_pool_bytes = in->ram_kv_pool_bytes;
+    out->nvme_kv_ram_bytes = in->nvme_kv_ram_bytes;
     uint64_t non_ctx = out->model.gpu_weight_bytes + out->vision_budget_bytes +
                        out->mtp_bytes + out->ram_kv_pool_bytes;
 
@@ -1446,6 +1470,10 @@ static inline void p36_mem_print_plan(FILE *fp, const p36_mem_plan_input *in, co
     if (p->ram_kv_pool_bytes > 0) {
         fprintf(fp, "  ram kv pool   : %.2f MiB pinned prefix-KV snapshots (--ram-kv-pool-mib, shared across slots)\n",
                 (double)p->ram_kv_pool_bytes / mib);
+    }
+    if (p->nvme_kv_ram_bytes > 0) {
+        fprintf(fp, "  nvme kv pool  : %.2f MiB/slot RAM LRU pool (--nvme-kv-ram-mib, paged NVMe backing)\n",
+                (double)p->nvme_kv_ram_bytes / mib);
     }
     fprintf(fp, "  total est.    : %.2f GiB (%.0f MiB)\n",
             (double)p->total_estimated_bytes / gib,

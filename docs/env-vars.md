@@ -17,15 +17,15 @@ variables in launchers).
 
 | Category | Count |
 |---|---:|
-| [1. User-facing / Runtime Config](#1-user-facing--runtime-config) | 35 |
-| [2. Performance & Kernel Tuning](#2-performance--kernel-tuning) | 159 |
-| [3. Diagnostics / Profiling / Fault Injection](#3-diagnostics--profiling--fault-injection) | 59 |
+| [1. User-facing / Runtime Config](#1-user-facing--runtime-config) | 38 |
+| [2. Performance & Kernel Tuning](#2-performance--kernel-tuning) | 160 |
+| [3. Diagnostics / Profiling / Fault Injection](#3-diagnostics--profiling--fault-injection) | 60 |
 | [4. Distributed (`p36-stage` / `--pool-connect` / `--qpool`)](#4-distributed-p36-stage----pool-connect----qpool) | 34 |
 | [5. Test / Internal](#5-test--internal) | 12 |
 | [6. Apparently Dead / Unused / Shadowed](#6-apparently-dead--unused--shadowed) | 4 |
-| **Total unique `getenv()` names** | **304** |
+| **Total unique `getenv()` names** | **309** |
 
-*Counting note (reconciled Wave 7+): 304 = every distinct env name read in `src/`, including 4 OS vars (`HOME`, `PATH`, `TMPDIR`, `XDG_CACHE_HOME`). The CI guard `scripts/check_env_vars.py` tracks the **300** non-OS names — 286 via direct literal calls plus 14 that only appear as ternary/identifier/snprintf-constructed arguments (12× `P36_VK_ACC_*` from the `p36_vk_acc_tab[]` keys in `src/vulkan/p36_vk_acc.h`, and `P36_SERVER_PREFILL_QUANTUM` / `P36_SERVER_MIXED_PREFILL_QUANTUM` from the ternary in `src/server/server_15_trace_event.inc`) — and fails if any of the 300 is missing here.*
+*Counting note (reconciled Wave 7+): 309 = every distinct env name read in `src/`, including 4 OS vars (`HOME`, `PATH`, `TMPDIR`, `XDG_CACHE_HOME`). The CI guard `scripts/check_env_vars.py` tracks the **305** non-OS names — 291 via direct literal calls plus 14 that only appear as ternary/identifier/snprintf-constructed arguments (12× `P36_VK_ACC_*` from the `p36_vk_acc_tab[]` keys in `src/vulkan/p36_vk_acc.h`, and `P36_SERVER_PREFILL_QUANTUM` / `P36_SERVER_MIXED_PREFILL_QUANTUM` from the ternary in `src/server/server_15_trace_event.inc`) — and fails if any of the 305 is missing here.*
 
 ---
 
@@ -67,6 +67,9 @@ variables in launchers).
 | `P36_BCQ_ALLOW_MISSING_PLE` | off | `=1` allows loading a BCQ directory with missing/undersized `ple_ngram.bin` (warns; severe quality loss) | `p36_bcq_ple_check.h:33` |
 | `P36_VISION_RESIDENT` | `auto` | Vision weight placement: `auto`, `0` (force GPU-streamed staged), `1` (force GPU-resident with fallback) | `core_08_*:304` |
 | `P36_MEM_GUARD_MIB` | `256` | Host `MemAvailable` floor in MiB below which `p36-server` rejects inference `POST` routes with HTTP `503` (`0` disables; `--mem-guard-mib` overrides) | `p36_memguard.h:158`, `p36_config.h:1203` |
+| `P36_NVME_KV_RAM_MIB` | `0` (off) | Shared RAM SLRU pool budget in MiB for MFlashKV paged NVMe KV cache (Qwen4 Vulkan; `--nvme-kv-ram-mib` overrides) | `core_04_*:133`, `core_17_*:997`, `server_19_*:45` |
+| `P36_NVME_KV_PATH` | auto temp file | Backing file path for spilled MFlashKV 4-token blocks (`--nvme-kv-path` overrides) | `core_17_*:1007` |
+| `P36_NVME_KV_POLICY` | `slru` | MFlashKV eviction policy: `slru` (75% Protected / 25% Probation) or `lru` | `p36_mflashkv.c:816` |
 | `P36_WEB_ALLOW_PRIVATE` | off | `=1` disables `p36-agent` `visit_page` SSRF blocking of private, loopback, and link-local/metadata addresses (local dev only) | `p36_web.c:1812` |
 
 ### Inkling-2-Mini KV cache & Adaptive-Harmonic sidecar
@@ -105,7 +108,8 @@ variables in launchers).
 | `P36_HC_COMBINE_NORM` | on | `=0` disables fused `qwen4_hc_combine_norm` shader | `core_15_02_*:744` |
 | `P36_Q4_SESSION_BATCH` | on | `=0` disables Qwen4 multi-session native batched decode | `core_15_04_*:580` |
 | `P36_Q4_BATCH_GGUF` | off | `=1` enables Qwen4 native batched decode on GGUF (default off for non-bitwise GDN/shared-FFN order) | `core_15_04_*:585` |
-| `P36_QSA_DISABLE` | off | `=1` disables QSA sparse attention on Qwen4 (incompatible with SealKV) | `core_12_*:583,804` |
+| `P36_QSA_DISABLE` | off | `=1` disables QSA sparse attention on Qwen4 (incompatible with SealKV and MFlashKV) | `core_12_*:583,804` |
+| `P36_NVME_KV_NO_OVERLAP` | off | `=1` disables concurrent GPU Q/K/V + CPU SLRU/NVMe read overlap in MFlashKV | `core_15_02_*:529` |
 | `P36_VK_SESSION_BATCH` | on | `=0` forces ordered single-session decode instead of native batched decode | `core_18_*:953` |
 
 ### Inkling-2-Mini Layout & Batching
@@ -316,6 +320,7 @@ variables in launchers).
 | `P36_MTP_TIMING` | off | Any non-NULL value prints per-cycle MTP draft/snapshot/verify timing | `core_19_*:959,1147`, `p36_stage_qwen4.inc:466` |
 | `P36_LOOKUP_TIME` | off | Any non-NULL value logs prompt-lookup verify & rewind timing | `core_15_05_*:224`, `core_19_*:1539,1547` |
 | `P36_PAYLOAD_PROF` | off | Any non-NULL value logs disk KV payload save/load timing | `core_19_*:1693` |
+| `P36_NVME_KV_STATS` | off | `=1` prints MFlashKV hit/miss, eviction, and NVMe read/write bandwidth stats on reset/teardown | `p36_mflashkv.c:916`, `core_12_*:445` |
 | `P36_LOAD_PROF` | off | `=1` (opt-in) prints model load phase timing breakdown | opt-in |
 | `P36_VISION_CACHE_MAX_MIB` | `192` | Reusable vision image-embedding cache budget in whole MiB (1..4096; invalid values fall back to 192). Counts the encoded image copy + fp32 embedding only | `server_10_*:344,392` |
 | `P36_VISION_TIME` | off | Any non-NULL value logs ViT encoding phase breakdown | `core_08_*:1119,1431`, `server_10_*:550` |

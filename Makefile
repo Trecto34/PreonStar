@@ -42,6 +42,11 @@ GPU_CFLAGS += -DP36_VERSION='"$(P36_VERSION)"'
 VULKAN_CFLAGS ?=
 LDLIBS ?= -lm -pthread
 GPU_LDLIBS := $(LDLIBS) -ldl -lvulkan
+HAVE_LIBURING := $(shell printf '#include <liburing.h>\nint main(void){return 0;}\n' | $(CC) -x c - -luring -o /dev/null 2>/dev/null && echo 1 || echo 0)
+ifeq ($(HAVE_LIBURING),1)
+GPU_CFLAGS += -DP36_HAVE_LIBURING=1
+GPU_LDLIBS += -luring
+endif
 VULKAN_SHADERS := \
 	vulkan/gdn_front.spv \
 	vulkan/matmul_f16.spv \
@@ -438,6 +443,8 @@ VULKAN_SHADERS := \
 	vulkan/qsa_attn_dec_gqa8.spv \
 	vulkan/qsa_attn_pf_gqa8_seal.spv \
 	vulkan/qsa_attn_dec_gqa8_seal.spv \
+	vulkan/qsa_attn_pf_gqa8_paged.spv \
+	vulkan/qsa_attn_dec_gqa8_paged.spv \
 	vulkan/sealkv_store.spv \
 	vulkan/sealkv_seal4.spv \
 	vulkan/sealkv_seal2.spv \
@@ -741,6 +748,12 @@ vulkan/qsa_attn_pf_gqa8_seal.spv: vulkan/qsa_attn_pf_gqa8.comp
 
 vulkan/qsa_attn_dec_gqa8_seal.spv: vulkan/qsa_attn_pf_gqa8.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=1 -DQSA_SEALKV=1 -o $@ $<
+
+vulkan/qsa_attn_pf_gqa8_paged.spv: vulkan/qsa_attn_pf_gqa8.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=0 -DQSA_PAGED=1 -o $@ $<
+
+vulkan/qsa_attn_dec_gqa8_paged.spv: vulkan/qsa_attn_pf_gqa8.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=1 -DQSA_PAGED=1 -o $@ $<
 
 vulkan/sealkv_store.spv: vulkan/sealkv_store.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -o $@ $<
@@ -1345,7 +1358,7 @@ vulkan/attn_decode_fa_f16_gqa8.spv: vulkan/attn_decode_fa.comp
 
 # Vulkan is the default backend. CORE_OBJS holds the GPU engine; CPU_CORE_OBJS
 # is the -DP36_NO_GPU reference build selected by `make cpu`.
-CORE_OBJS := p36_gpu_core.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o p36_expertprof.o
+CORE_OBJS := p36_gpu_core.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o p36_expertprof.o p36_mflashkv.o
 CPU_CORE_OBJS := p36_cpu.o p36_image.o p36_power_hint.o p36_expertprof.o
 
 # Fragment lists. These are prerequisites so that editing a fragment rebuilds the
@@ -1357,7 +1370,7 @@ EVAL_INCS := $(wildcard src/eval/*.inc)
 AGENT_INCS := $(wildcard src/agent/*.inc)
 VK_INCS := $(wildcard src/vulkan/*.inc)
 
-.PHONY: dist llama-compat test-llama-compat install test-rpc test-distributed test-state-machine test-quality test-cli all help cpu gpu vulkan vulkan-generic vulkan-bc250 p36-quality-score test test-qwen27b-vulkan-parity test-qwen27b-llama-parity test-quick test-all test-unit test-vulkan test-streaming test-mtp test-model test-session-batch test-server-live test-server-batching test-release release-build-check benchmark-gate benchmark-session-batch benchmark-qwen27b benchmark-qwen27b-gate benchmark-qwen27b-vulkan benchmark-qwen27b-llama test-reference test-reference-local test-vectors-local reference-openrouter test-llama test-llama-long test-llama-batch test-llama-all clean
+.PHONY: dist llama-compat test-llama-compat install test-rpc test-distributed test-state-machine test-mflashkv test-quality test-cli all help cpu gpu vulkan vulkan-generic vulkan-bc250 p36-quality-score test test-qwen27b-vulkan-parity test-qwen27b-llama-parity test-quick test-all test-unit test-vulkan test-streaming test-mtp test-model test-session-batch test-server-live test-server-batching test-release release-build-check benchmark-gate benchmark-session-batch benchmark-qwen27b benchmark-qwen27b-gate benchmark-qwen27b-vulkan benchmark-qwen27b-llama test-reference test-reference-local test-vectors-local reference-openrouter test-llama test-llama-long test-llama-batch test-llama-all clean
 
 all: p36 p36-server p36-bench p36-agent p36-eval p36_test p36-stage
 
@@ -1398,6 +1411,9 @@ p36_power_hint.o: src/p36_power_hint.c src/p36_power_hint.h
 
 p36_expertprof.o: src/p36_expertprof.c src/p36_expertprof.h
 	$(CC) $(CFLAGS) -c -o $@ src/p36_expertprof.c
+
+p36_mflashkv.o: src/p36_mflashkv.c src/p36_mflashkv.h
+	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36_mflashkv.c
 
 p36: p36_cli.o p36_ssd.o p36_prompt_prefix.o linenoise.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ p36_cli.o p36_ssd.o p36_prompt_prefix.o linenoise.o $(CORE_OBJS) $(GPU_LDLIBS)
@@ -1615,12 +1631,12 @@ $(IQ1M_MMQ_TEST): tests/test_dense_iq1m_mmq.o p36_ssd.o p36_prompt_prefix.o $(CO
 STATE_MACHINE_TEST := tests/test_state_machine
 VK_STATE_TEST := tests/test_vk_state
 
-$(STATE_MACHINE_TEST): tests/test_state_machine.c src/p36.c src/p36.h src/p36_gpu.h $(CORE_INCS) p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o src/p36_expertprof.c
-	$(CC) $(GPU_CFLAGS) -o $@ tests/test_state_machine.c p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o src/p36_expertprof.c $(GPU_LDLIBS)
+$(STATE_MACHINE_TEST): tests/test_state_machine.c src/p36.c src/p36.h src/p36_gpu.h $(CORE_INCS) p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o p36_mflashkv.o src/p36_expertprof.c
+	$(CC) $(GPU_CFLAGS) -o $@ tests/test_state_machine.c p36_ssd.o p36_prompt_prefix.o p36_vulkan.o p36_image.o p36_rpc.o p36_ckpt.o p36_power_hint.o p36_mflashkv.o src/p36_expertprof.c $(GPU_LDLIBS)
 
 # Opens a Vulkan device for one 16-byte dispatch; skips itself when none exists.
-$(VK_STATE_TEST): tests/test_vk_state.c src/p36_vulkan.c src/p36_gpu.h $(VK_INCS) p36_ssd.o p36_gpu_core.o p36_image.o p36_expertprof.o
-	$(CC) $(GPU_CFLAGS) -o $@ tests/test_vk_state.c p36_ssd.o p36_gpu_core.o p36_image.o p36_prompt_prefix.o p36_expertprof.o $(GPU_LDLIBS)
+$(VK_STATE_TEST): tests/test_vk_state.c src/p36_vulkan.c src/p36_gpu.h $(VK_INCS) p36_ssd.o p36_gpu_core.o p36_image.o p36_expertprof.o p36_mflashkv.o
+	$(CC) $(GPU_CFLAGS) -o $@ tests/test_vk_state.c p36_ssd.o p36_gpu_core.o p36_image.o p36_prompt_prefix.o p36_expertprof.o p36_mflashkv.o $(GPU_LDLIBS)
 
 test-state-machine: $(STATE_MACHINE_TEST) $(VK_STATE_TEST)
 	./$(STATE_MACHINE_TEST)
@@ -1642,7 +1658,7 @@ cpu: p36_cli_cpu.o linenoise_cpu.o p36_server_cpu.o rax_cpu.o p36_bench_cpu.o p3
 	$(CC) $(CPU_CFLAGS) -o p36_test p36_test_cpu.o rax_cpu.o p36_ssd_cpu.o p36_prompt_prefix.o $(CPU_CORE_OBJS) $(LDLIBS)
 
 # --- GPU (default) objects ---
-p36_gpu_core.o: src/p36.c src/p36.h src/p36_payload_vision.h src/p36_qstage_proto.h src/p36_qstage_sample.h src/p36_rpc.h src/p36_image.h src/p36_gpu.h src/p36_quant.h src/p36_ssd.h src/p36_iq_tables.h src/p36_iq3s_grid_values.inc src/p36_streaming_hotlist.inc $(CORE_INCS)
+p36_gpu_core.o: src/p36.c src/p36.h src/p36_payload_vision.h src/p36_qstage_proto.h src/p36_qstage_sample.h src/p36_rpc.h src/p36_image.h src/p36_gpu.h src/p36_quant.h src/p36_ssd.h src/p36_iq_tables.h src/p36_iq3s_grid_values.inc src/p36_streaming_hotlist.inc src/p36_mflashkv.h $(CORE_INCS)
 	$(CC) $(GPU_CFLAGS) -c -o $@ src/p36.c
 
 p36_vulkan.o: src/p36_vulkan.c src/p36_gpu.h src/p36_quant.h src/p36_iq2_tables_vulkan.inc src/p36_iq_tables.h src/p36_iq3s_grid_values.inc $(VULKAN_SHADERS) $(VK_INCS) src/vulkan/p36_q8k_stage.h src/vulkan/p36_vk_acc.h src/vulkan/p36_vk_pipeline_cache.h
@@ -1983,6 +1999,12 @@ tests/test_autoplan: tests/test_autoplan.c src/p36_autoplan.h src/p36_memguard.h
 tests/test_ramkv: tests/test_ramkv.c src/p36_ramkv.h
 	$(CC) $(CPU_CFLAGS) -o $@ tests/test_ramkv.c
 
+tests/test_mflashkv: tests/test_mflashkv.c src/p36_mflashkv.c src/p36_mflashkv.h
+	$(CC) $(GPU_CFLAGS) -o $@ tests/test_mflashkv.c src/p36_mflashkv.c $(GPU_LDLIBS)
+
+test-mflashkv: tests/test_mflashkv
+	./tests/test_mflashkv
+
 tests/test_config_toml: tests/test_config_toml.c src/p36_config.h
 	$(CC) $(CPU_CFLAGS) -o $@ tests/test_config_toml.c $(LDLIBS)
 
@@ -2284,7 +2306,7 @@ dist: $(INSTALL_BINS) $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS)
 	cd dist && sha256sum $(DIST_NAME).tar.gz > $(DIST_NAME).tar.gz.sha256
 
 clean:
-	rm -f p36 p36-server compat/llama-server tests/test_llama_compat p36-perplexity p36-stage tests/test_rpc_boundary_codec tests/test_rpc_transport tests/test_ckpt_store tests/test_ckpt_rep tests/test_inkling2_stage_split tests/test_inkling2_stage_split.o tests/test_ckpt_stage tests/test_ckpt_stage.o tests/test_qwen4_stage_split tests/test_qwen4_stage_split.o tests/test_qs_pick tests/test_qs_sample tests/test_qs_batch tests/test_qwen4_stage_batch tests/test_qwen4_stage_batch.o tests/test_q4snap_fmt tests/test_qwen4_stage_snap tests/test_qwen4_stage_snap.o p36-bench p36-agent p36-eval p36_test p36_reference_test p36_llama_test p36_agent_test $(SAMPLING_TEST) tests/test_sampling.o tests/test_prompt_prefix tests/test_quality_api tests/test_json_mode tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_vision_resident tests/test_bcq_ple_check tests/test_ple_hint tests/test_inkling2_batch_kernels tests/test_inkling2_batch_kernels.o tools/gguf-tools/quality-testing/score_openrouter tools/gguf-tools/quality-testing/score_openrouter.o *.o $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS) tests/test_qs_json tests/test_mtp_load tests/test_vk_pipeline_cache tests/test_config_toml tests/test_memguard tests/test_expertprof tests/test_autoplan tests/test_ramkv tests/test_kvstore_vision tests/test_payload_vision tests/test_json_schema
+	rm -f p36 p36-server compat/llama-server tests/test_llama_compat p36-perplexity p36-stage tests/test_rpc_boundary_codec tests/test_rpc_transport tests/test_ckpt_store tests/test_ckpt_rep tests/test_inkling2_stage_split tests/test_inkling2_stage_split.o tests/test_ckpt_stage tests/test_ckpt_stage.o tests/test_qwen4_stage_split tests/test_qwen4_stage_split.o tests/test_qs_pick tests/test_qs_sample tests/test_qs_batch tests/test_qwen4_stage_batch tests/test_qwen4_stage_batch.o tests/test_q4snap_fmt tests/test_qwen4_stage_snap tests/test_qwen4_stage_snap.o p36-bench p36-agent p36-eval p36_test p36_reference_test p36_llama_test p36_agent_test $(SAMPLING_TEST) tests/test_sampling.o tests/test_prompt_prefix tests/test_quality_api tests/test_json_mode tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_vision_resident tests/test_bcq_ple_check tests/test_ple_hint tests/test_inkling2_batch_kernels tests/test_inkling2_batch_kernels.o tools/gguf-tools/quality-testing/score_openrouter tools/gguf-tools/quality-testing/score_openrouter.o *.o $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS) tests/test_qs_json tests/test_mtp_load tests/test_vk_pipeline_cache tests/test_config_toml tests/test_memguard tests/test_expertprof tests/test_autoplan tests/test_ramkv tests/test_mflashkv tests/test_kvstore_vision tests/test_payload_vision tests/test_json_schema
 	rm -rf $(ASAN_DIR) $(TSAN_DIR) $(FUZZ_SMOKE_DIR)
 
 p36_prompt_prefix.o: src/p36_prompt_prefix.c src/p36_prompt_prefix.h src/p36.h

@@ -98,7 +98,8 @@ board and a few model families, with kernels tuned for each.
 
 - **Qwen4-35B-A3B** (native Vulkan **BCQ** directory format and GGUF) with
   GatedDeltaNet + QSA sparse attention, FlashHead, MTP speculative decoding,
-  and vision. Also **Qwen3.6-35B-A3B** (35B total, ~3B active), dense
+  [SealKV](docs/sealkv.md) compressed KV, [MFlashKV](docs/mflashkv.md) paged
+  NVMe KV, and vision. Also **Qwen3.6-35B-A3B** (35B total, ~3B active), dense
   **Qwen3.8-27B**, and **Inkling-2-Mini** (`inkling2_loop`, 24 physical and 48
   looped logical layers), resident or streamed from disk.
 - An interactive CLI, an HTTP server with OpenAI and Anthropic wire formats, a
@@ -230,6 +231,8 @@ These flags cover most use. The rest are in
 | `--image-max-tokens N` | Server image token cap, 1..16384 (one token = 32x32 px, default 4096). Larger images are downscaled. A request can lower it with `image_max_tokens` |
 | `--mtp-draft N` | Qwen4 MTP speculative draft depth (recommended: `5` with `--mtp-margin 1.0`) |
 | `--ssd-streaming` | Stream experts from disk instead of keeping them resident |
+| `--nvme-kv-ram-mib N` | RAM SLRU cache budget (MiB) for paged NVMe KV cache ([MFlashKV](docs/mflashkv.md), Qwen4 Vulkan) |
+| `--nvme-kv-path PATH` | Backing file path for paged NVMe KV cache (default: auto temp file) |
 | `-ctk` / `-ctv` | Qwen KV cache types: `f16`, `q8_0`, `q4_0` (GPU default `q8_0` / `q4_0`); `sealkv4` / `sealkv2` for the compressed [SealKV](docs/sealkv.md) cache (Qwen4, Vulkan, set both flags). Inkling-2 defaults to affine `Q4_1` KV (`P36_INK_KV_Q8=1` or `P36_INK_KV_F16=1` to override) |
 | `--backend` | `vulkan` or `cpu` |
 | `P36_POWER_HINT` (env) | BC-250 CPU power hint: `auto` (default), `off`, `listener` or `sysfs`. `listener` sends UDP `ACTIVE <inst> <seq>` / `IDLE <inst>` to 127.0.0.1:47800 (`P36_POWER_HINT_PORT`). `sysfs` sets the cpufreq governor to `performance` while busy and restores it after `P36_POWER_HINT_IDLE_S` (default 60) seconds idle. `auto` uses the listener if one is bound, else does nothing. Governors are only written with an explicit `sysfs` |
@@ -454,6 +457,7 @@ default KV types). Add `+234 MiB` extra scratch if you use `chunk=2048` on Inkli
 | Qwen4-35B-A3B BCQ (v3.0, MTP + Vision, `Q8`/`Q4` KV) | ~12.71 GiB | **~32K–48K** | ~96K–110K | `Q4`/`Q4` KV: ~48K–64K safe / ~140K–155K max |
 | Qwen4-35B-A3B BCQ-M (MTP off, [SealKV](docs/sealkv.md) K4V2: `-ctk sealkv4 -ctv sealkv2`) | 12.43 GiB | **~160K** *(160.6K needle PASS, 392 MiB free)* | ~175K *(174.5K needle PASS, 291 MiB free)* | Same pack: `Q8`/`Q4` KV does not hold 131K; `Q4`/`Q4` holds 131K but not 160K |
 | Qwen4-35B-A3B BCQ-M (MTP off, [SealKV](docs/sealkv.md) K2V2: `-ctk sealkv2 -ctv sealkv2`) | 12.43 GiB | **~214K** *(214.5K needle PASS, 339 MiB free)* | ~250K *(251.5K needle PASS, 256 MiB free)* | MTP on: 131K fits (`p36-bench`, 283 MiB free); K4V2 + MTP at 131K does not |
+| Qwen4-35B-A3B BCQ-M ([MFlashKV](docs/mflashkv.md) `--nvme-kv-ram-mib 256`, lossless `Q8`/`Q4`) | 12.43 GiB | **262K+ tested** *(711 MiB free @ 262K, 472 / 40.8 t/s)* | **1M** *(10.0 GiB NVMe file)* | 131K + MTP-5 fits (`635.2 / 61.9 t/s`, 411 MiB free) |
 | Inkling-2-Mini `NanoPlus-V2.1` (`Q4_1` KV) | 10.23 GiB | **~320K** *(~13.6 GiB total)* | ~380K | `--batched-session 4`: **~64K–80K** per slot |
 | Inkling-2-Mini `MiniPlus-R2` (`Q4_1` KV) | 12.39 GiB | **~128K** *(~13.9 GiB total, 64K tested)* | ~160K | `--batched-session 4`: **~16K–24K** per slot |
 | Inkling-2-Mini `MiniPlus-V2.1` (`Q4_1` KV) | 12.09 GiB | **~128K–144K** | ~176K | `--batched-session 4`: **~24K–32K** per slot |
@@ -467,6 +471,11 @@ The BCQ-M SealKV rows were measured on 2026-12-18 with filled-context `p36-serve
 (`tests/sealkv/ceiling.sh`, 250 MiB memory guard). SealKV costs some quality (eval6 KL drift 0.012 for K4V2 and
 0.017 for K2V2 against the default cache, close to `Q4`/`Q4`) and 0-9 % of prefill speed. Disk KV checkpoints
 (`--kv-disk-dir`, `--kv-system-checkpoint`) and session marks work with SealKV (format v4). Details: [docs/sealkv.md](docs/sealkv.md).
+
+The BCQ-M [MFlashKV](docs/mflashkv.md) row was measured on 2026-12-25 (`q8_0`/`q4_0`, `--prefill-chunk 512`,
+SSSTC CL1-4D256 NVMe SSD, `io_uring` + `O_DIRECT`). It is bit-exact (`max_diff = 0.000000e+00`) against
+non-paged QSA across all 10 full-attention layers and keeps >700 MiB free at 262K (or 411 MiB free at 131K
+with MTP-5). Details: [docs/mflashkv.md](docs/mflashkv.md).
 
 Overriding Inkling-2-Mini KV to `P36_INK_KV_Q8=1` (`17 KiB/tok` + `85 MiB` SWA)
 or `P36_INK_KV_F16=1` (`32 KiB/tok` + `160 MiB` SWA) reduces `MiniPlus-R2`
@@ -558,6 +567,7 @@ shaped this way and what each module owns.
 - [docs/README.md](docs/README.md): index of everything below.
 - [Configuration](docs/configuration.md) and [preonstar.example.toml](docs/preonstar.example.toml): all flags, TOML profiles, the KV cache, migrating from q36.
 - [SealKV](docs/sealkv.md): compressed KV cache (2-4 bits) for long Qwen4 context.
+- [MFlashKV](docs/mflashkv.md): paged NVMe sparse KV cache for lossless 131K–1M Qwen4 context.
 - [Server](docs/server.md) and [Agent](docs/agent.md): the two long-running programs.
 - [Backends](docs/backends.md): Vulkan and CPU requirements.
 - [Benchmarks](docs/benchmarks.md): how to measure and report results, including perplexity and KL divergence.
