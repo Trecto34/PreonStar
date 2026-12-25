@@ -146,6 +146,10 @@ static void usage(FILE *fp) {
         "      Keep the first N routed layers fully resident.\n"
         "  --ssd-streaming-preload-experts N\n"
         "      Preload the first N experts into the SSD streaming cache.\n"
+        "  --nvme-kv-ram-mib N\n"
+        "      RAM LRU cache budget (MiB) for paged NVMe KV cache.\n"
+        "  --nvme-kv-path PATH\n"
+        "      Backing file path for paged NVMe KV cache.\n"
         "  --simulate-used-memory SIZEGB\n"
         "      Reduce automatic SSD cache planning by pretending SIZEGB is already used.\n"
         "  --prefill-chunk N\n"
@@ -1744,6 +1748,11 @@ static cli_config parse_options(int argc, char **argv) {
                 exit(2);
             }
             c.engine.ssd_streaming_preload_experts = (uint32_t)v;
+        } else if (!strcmp(arg, "--nvme-kv-ram-mib")) {
+            c.engine.nvme_kv_ram_mib = (uint64_t)parse_nonnegative_int(
+                need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--nvme-kv-path")) {
+            c.engine.nvme_kv_path = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--simulate-used-memory")) {
             if (!p36_parse_gib_arg(need_arg(&i, argc, argv, arg),
                                    &c.engine.simulate_used_memory_bytes)) {

@@ -40,6 +40,21 @@ static p36_mem_plan_input server_make_plan_input(const server_config *cfg,
     cud->prefill_chunk = cfg->engine.prefill_chunk;
     cud->cache_type_k = cfg->engine.cache_type_k;
     cud->cache_type_v = cfg->engine.cache_type_v;
+    uint64_t nvme_mib = cfg->engine.nvme_kv_ram_mib;
+    if (nvme_mib == 0) {
+        const char *env = getenv("P36_NVME_KV_RAM_MIB");
+        if (env && env[0]) {
+            char *end = NULL;
+            errno = 0;
+            unsigned long long v = strtoull(env, &end, 10);
+            if (errno == 0 && end != env && *end == '\0' && env[0] != '-') {
+                nvme_mib = (uint64_t)v;
+            }
+        }
+    }
+    uint64_t nvme_bytes = (nvme_mib > UINT64_MAX / 1048576ULL)
+                              ? UINT64_MAX
+                              : nvme_mib * 1048576ULL;
     p36_mem_plan_input pin = {
         .model_path = cfg->engine.model_path,
         .vision_path = cfg->engine.vision_path,
@@ -56,6 +71,7 @@ static p36_mem_plan_input server_make_plan_input(const server_config *cfg,
         .mtp_draft_tokens = cfg->engine.mtp_draft_tokens,
         .guard_bytes = p36_mem_guard_resolve_bytes(cfg->mem_guard_mib),
         .ram_kv_pool_bytes = cfg->ram_kv_pool_mib * 1048576ULL,
+        .nvme_kv_ram_bytes = nvme_bytes,
         /* Only invoke the engine's estimator on CPU; on Vulkan it opens a device to probe gfx1013. */
         .ctx_fn = (cfg->engine.backend == P36_BACKEND_CPU) ? server_plan_ctx_cb : NULL,
         .ctx_ud = cud,

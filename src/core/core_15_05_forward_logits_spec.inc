@@ -341,6 +341,9 @@ static bool p36_vulkan_spec_commit_partial_range(p36_session *s, uint32_t commit
                 rt->spec_recur_gb[il], rt->recur_proj,
                 P36_N_SSM_DT_RANK, P36_N_SSM_STATE, commit_n)) return false;
     }
+    if (rt->mflashkv && lo == 0u && hi == P36_N_LAYER) {
+        p36_mflashkv_truncate(rt->mflashkv, s->spec_tail_start + commit_n);
+    }
     if (!head) {
         s->gpu_top2_valid = false;
         s->logits_host_valid = false;
@@ -397,6 +400,9 @@ static bool p36_vulkan_spec_rewind(p36_session *s, uint32_t keep_n) {
      * last kept token.  Its logits are gone, so mark them stale (p36_session_sync then
      * refuses to reuse the state for an identical prompt). */
     if (!rt || !p36_vulkan_spec_frontier_restore(rt)) return false;
+    if (rt->mflashkv) {
+        p36_mflashkv_truncate(rt->mflashkv, s->spec_tail_start);
+    }
     if (g_p36_qwen4.mtp_bcq_ready && rt->mtp_enabled &&
         rt->qsa_kraw_tail[P36_N_LAYER] && rt->qsa_spec_kraw_tail[P36_N_LAYER]) {
         if (!p36_gpu_tensor_copy(rt->qsa_kraw_tail[P36_N_LAYER], 0,

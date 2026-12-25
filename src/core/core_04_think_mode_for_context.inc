@@ -69,6 +69,7 @@ static uint32_t g_p36_qwen4_stage_lo, g_p36_qwen4_stage_hi;
 static uint32_t g_p36_ink_n_logical = 48u;
 static bool     g_p36_ink_harmonic_active = false;
 static bool     g_p36_ink_share_cache = false;
+static uint64_t g_p36_nvme_kv_ram_mib = 0u;
 
 p36_context_memory p36_context_memory_estimate_configured(
         p36_backend backend,
@@ -127,8 +128,21 @@ p36_context_memory p36_context_memory_estimate_configured(
                                                     P36_N_HEAD_KV * P36_N_HEAD_DIM);
             uint64_t v_row = p36_kv_cache_row_bytes(cache_type_v,
                                                     P36_N_HEAD_KV * P36_N_VALUE_DIM);
+            uint64_t nvme_kv_mib = g_p36_nvme_kv_ram_mib;
+            if (nvme_kv_mib == 0u) {
+                const char *env = getenv("P36_NVME_KV_RAM_MIB");
+                if (env && env[0]) {
+                    char *end = NULL;
+                    unsigned long long v = strtoull(env, &end, 10);
+                    if (end != env && v > 0ull) nvme_kv_mib = (uint64_t)v;
+                }
+            }
+            const bool sealkv = p36_kv_is_sealkv(cache_type_k) && p36_kv_is_sealkv(cache_type_v);
+            const bool nvme_kv = nvme_kv_mib > 0u && !sealkv && g_p36_shape.variant == P36_VARIANT_QWEN4EXP;
             m.raw_bytes = full_layers * (uint64_t)ctx_size * (k_row + v_row);
-            if (p36_kv_is_sealkv(cache_type_k) && p36_kv_is_sealkv(cache_type_v)) {
+            if (nvme_kv) {
+                m.raw_bytes = nvme_kv_mib * (1024ull * 1024ull);
+            } else if (sealkv) {
                 const uint32_t ring = p36_sealkv_ring(m.prefill_cap);
                 m.raw_bytes = full_layers * (p36_sealkv_bytes(cache_type_k, ring, (uint32_t)ctx_size) +
                                              p36_sealkv_bytes(cache_type_v, ring, (uint32_t)ctx_size));

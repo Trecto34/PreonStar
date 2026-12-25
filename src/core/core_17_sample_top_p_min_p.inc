@@ -992,6 +992,22 @@ int p36_engine_open(p36_engine **out, const p36_engine_options *opt) {
     e->planned_sessions = opt->session_count > 0 ? (uint32_t)opt->session_count : 1;
     e->cache_type_k = opt->cache_type_k;
     e->cache_type_v = opt->cache_type_v;
+    e->nvme_kv_ram_mib = opt->nvme_kv_ram_mib;
+    if (e->nvme_kv_ram_mib == 0u) {
+        const char *env = getenv("P36_NVME_KV_RAM_MIB");
+        if (env && env[0]) {
+            char *end = NULL;
+            unsigned long long v = strtoull(env, &end, 10);
+            if (end != env && v > 0ull) e->nvme_kv_ram_mib = (uint64_t)v;
+        }
+    }
+    if (opt->nvme_kv_path && opt->nvme_kv_path[0]) {
+        e->nvme_kv_path = p36_strdup(opt->nvme_kv_path);
+    } else {
+        const char *env = getenv("P36_NVME_KV_PATH");
+        if (env && env[0]) e->nvme_kv_path = p36_strdup(env);
+    }
+    g_p36_nvme_kv_ram_mib = p36_backend_uses_graph(opt->backend) ? e->nvme_kv_ram_mib : 0u;
     e->power_percent = opt->power_percent > 0 ? opt->power_percent : 100;
     e->quality = opt->quality;
     {
@@ -1432,6 +1448,8 @@ void p36_engine_close(p36_engine *e) {
         p36_qwen4_engine_range(e, &lo, &hi);
         if (p36_qwen4_range_has(lo, hi, P36_Q4_PLE_LAYER)) model_close(&g_p36_qwen4.ple_model);
     }
+    g_p36_nvme_kv_ram_mib = 0u;
+    free(e->nvme_kv_path);
     free(e->directional_steering_file);
     free(e->chat_template);
     free(e->ink_hparams);
@@ -1842,7 +1860,9 @@ int p36_session_create(p36_session **out, p36_engine *e, int ctx_size) {
                                                e->ssd_streaming,
                                                e->cache_type_k,
                                                e->cache_type_v,
-                                               layer_lo, layer_hi);
+                                               layer_lo, layer_hi,
+                                               e->nvme_kv_ram_mib,
+                                               e->nvme_kv_path);
         if (s->runtime) {
             ((p36_vulkan_runtime *)s->runtime)->clover_block_size =
                 e->clover_block_size ? e->clover_block_size : 32u;

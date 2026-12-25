@@ -591,6 +591,7 @@ static bool p36_qwen4_batch_rows_supported_ex(p36_session **ss, int count, p36_e
         p36_session *s = ss[i];
         p36_vulkan_runtime *rt = s ? (p36_vulkan_runtime *)s->runtime : NULL;
         if (!s || s->engine != e || s->vision_state || !s->checkpoint_valid || !rt ||
+            rt->mflashkv != NULL ||
             rt->prefill_cap < (uint32_t)count ||
             rt->layer_lo > lo || rt->layer_hi < hi ||
             (rt->mtp_enabled && !fill_ok) || rt->clover_preview || rt->qsa_split_verify || rt->attn_kv_only ||

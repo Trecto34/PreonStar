@@ -51,24 +51,28 @@ static int p36_spec_commit_tokens(p36_session *s, const int *verify, int verify_
             p36_session_invalidate(s);
             return -1;
         }
-    } else if (!p36_vulkan_spec_commit_partial(s, (uint32_t)commit_n)) {
-        if (!p36_vulkan_spec_frontier_restore(rt)) {
-            if (err && errlen)
-                snprintf(err, errlen, "spec rollback failed at pos %u", start_pos);
-            p36_session_invalidate(s);
-            return -1;
-        }
-        /* Replay the accepted prefix as one batch; refreshes s->logits
-         * and last_h from the last accepted row. */
-        bool replay;
-        p36_gpu_set_micro_batch(true);
-        replay = p36_forward_tokens_vulkan(s, verify, (uint32_t)commit_n, start_pos, true);
-        p36_gpu_set_micro_batch(false);
-        if (!replay) {
-            if (err && errlen)
-                snprintf(err, errlen, "spec accepted-prefix replay failed at pos %u", start_pos);
-            p36_session_invalidate(s);
-            return -1;
+    } else {
+        s->spec_tail_start = start_pos;
+        if (!p36_vulkan_spec_commit_partial(s, (uint32_t)commit_n)) {
+            if (!p36_vulkan_spec_frontier_restore(rt)) {
+                if (err && errlen)
+                    snprintf(err, errlen, "spec rollback failed at pos %u", start_pos);
+                p36_session_invalidate(s);
+                return -1;
+            }
+            if (rt->mflashkv) p36_mflashkv_truncate(rt->mflashkv, start_pos);
+            /* Replay the accepted prefix as one batch; refreshes s->logits
+             * and last_h from the last accepted row. */
+            bool replay;
+            p36_gpu_set_micro_batch(true);
+            replay = p36_forward_tokens_vulkan(s, verify, (uint32_t)commit_n, start_pos, true);
+            p36_gpu_set_micro_batch(false);
+            if (!replay) {
+                if (err && errlen)
+                    snprintf(err, errlen, "spec accepted-prefix replay failed at pos %u", start_pos);
+                p36_session_invalidate(s);
+                return -1;
+            }
         }
     }
 
@@ -101,22 +105,26 @@ static int p36_spec_commit_pending_n(p36_session *s, const int *verify, int veri
             p36_session_invalidate(s);
             return -1;
         }
-    } else if (!p36_vulkan_spec_commit_partial(s, (uint32_t)commit_n)) {
-        if (!p36_vulkan_spec_frontier_restore(rt)) {
-            if (err && errlen)
-                snprintf(err, errlen, "spec rollback failed at pos %u", start_pos);
-            p36_session_invalidate(s);
-            return -1;
-        }
-        bool replay;
-        p36_gpu_set_micro_batch(true);
-        replay = p36_forward_tokens_vulkan(s, verify, (uint32_t)commit_n, start_pos, true);
-        p36_gpu_set_micro_batch(false);
-        if (!replay) {
-            if (err && errlen)
-                snprintf(err, errlen, "spec accepted-prefix replay failed at pos %u", start_pos);
-            p36_session_invalidate(s);
-            return -1;
+    } else {
+        s->spec_tail_start = start_pos;
+        if (!p36_vulkan_spec_commit_partial(s, (uint32_t)commit_n)) {
+            if (!p36_vulkan_spec_frontier_restore(rt)) {
+                if (err && errlen)
+                    snprintf(err, errlen, "spec rollback failed at pos %u", start_pos);
+                p36_session_invalidate(s);
+                return -1;
+            }
+            if (rt->mflashkv) p36_mflashkv_truncate(rt->mflashkv, start_pos);
+            bool replay;
+            p36_gpu_set_micro_batch(true);
+            replay = p36_forward_tokens_vulkan(s, verify, (uint32_t)commit_n, start_pos, true);
+            p36_gpu_set_micro_batch(false);
+            if (!replay) {
+                if (err && errlen)
+                    snprintf(err, errlen, "spec accepted-prefix replay failed at pos %u", start_pos);
+                p36_session_invalidate(s);
+                return -1;
+            }
         }
     }
     for (int i = 0; i < commit_n; i++) {
@@ -893,6 +901,7 @@ static int p36_session_eval_lookup(p36_session *s, int first_token, int max_toke
     if (!p36_vulkan_spec_frontier_snapshot(rt)) return 1;
     if (!p36_vulkan_verify_suffix_tops(s, verify, (uint32_t)verify_n, start_pos, row_tops)) {
         if (!p36_vulkan_spec_frontier_restore(rt)) p36_session_invalidate(s);
+        else if (rt->mflashkv) p36_mflashkv_truncate(rt->mflashkv, start_pos);
         if (err && errlen) snprintf(err, errlen, "lookup verifier failed at pos %u", start_pos);
         return -1;
     }
@@ -1345,6 +1354,7 @@ static int p36_spec_verify_phase(p36_session *s, int eos_token,
                               params, &c->pt, c->draft_dists, c->stochastic,
                               &v_commit, &bonus_tok, &have_bonus)) {
             if (!p36_vulkan_spec_frontier_restore(rt)) p36_session_invalidate(s);
+            else if (rt->mflashkv) p36_mflashkv_truncate(rt->mflashkv, c->start_pos);
             p36_spec_cycle_release(s, c);
             if (err && errlen) snprintf(err, errlen, "MTP target verifier failed at pos %u", c->start_pos);
             return -1;
@@ -1830,7 +1840,7 @@ static bool p36_payload_has_q4(const p36_session *s) {
 }
 
 static uint32_t p36_q4_payload_flags(const p36_vulkan_runtime *rt) {
-    return (rt->qsa_max_blocks ? 1u : 0u) | (rt->mtp_full.k ? 2u : 0u) |
+    return (rt->qsa_max_blocks ? 1u : 0u) | ((rt->mtp_full.k || rt->mtp_full.paged) ? 2u : 0u) |
            (rt->last_h_raw ? 4u : 0u) | (rt->qsa_kpool_q8[P36_N_LAYER] ? 8u : 0u);
 }
 
@@ -1873,6 +1883,10 @@ static int p36_q4_payload_walk(p36_session *s, uint32_t rows, int mode, FILE *fp
         part[np].t = rt->qsa_kpool_q8[il];  part[np++].n = (uint64_t)nblk * 128u;
         part[np].t = rt->qsa_kpool_sc[il];  part[np++].n = (uint64_t)nblk * sizeof(float);
         part[np].t = rt->qsa_kraw_tail[il]; part[np++].n = 4u * 128u * sizeof(float);
+    }
+    if (rt->mtp_full.paged || rt->mflashkv) {
+        p36_payload_set_err(err, errlen, "paged NVMe KV checkpoints are not supported");
+        return 1;
     }
     if (rt->mtp_full.k) {
         if (rt->mtp_full.cap < rows) {
@@ -1933,6 +1947,10 @@ static uint64_t p36_session_payload_bytes_body(p36_session *s) {
     for (uint32_t il = 0; il < P36_N_LAYER; il++) {
         if (p36_layer_is_full_attention(il)) {
 #ifndef P36_NO_GPU
+            if (s->engine && p36_engine_uses_vulkan_runtime(s->engine) && s->runtime) {
+                const p36_vulkan_runtime *rt = (const p36_vulkan_runtime *)s->runtime;
+                if (rt->mflashkv || rt->full[il].paged) return 0;
+            }
             if (p36_kv_is_sealkv(s->engine->cache_type_k)) {
                 const p36_vulkan_full_attn_cache *c = &((p36_vulkan_runtime *)s->runtime)->full[il];
                 bytes += 2u * sizeof(uint32_t) + p36_sealkv_bytes(c->type_k, c->ring, rows) +
@@ -2162,6 +2180,10 @@ static int p36_session_save_payload_body(p36_session *s, FILE *fp, char *err, si
 #else
     p36_vulkan_runtime *rt = (p36_vulkan_runtime *)s->runtime;
     if (!rt) return p36_unsupported_runtime(err, errlen);
+    if (rt->mflashkv) {
+        p36_payload_set_err(err, errlen, "session payload save is not supported with --nvme-kv-ram-mib");
+        return 1;
+    }
     if (s->logits_host_valid) {
         if (p36_payload_write_bytes(fp, s->logits,
                                     (uint64_t)P36_N_VOCAB * sizeof(float),
@@ -2200,7 +2222,7 @@ static int p36_session_save_payload_body(p36_session *s, FILE *fp, char *err, si
     for (uint32_t il = 0; il < P36_N_LAYER; il++) {
         if (p36_layer_is_full_attention(il)) {
             p36_vulkan_full_attn_cache *c = &rt->full[il];
-            if (!c->k || !c->v || c->cap < rows) {
+            if (c->paged || !c->k || !c->v || c->cap < rows) {
                 p36_payload_set_err(err, errlen, "Vulkan KV cache is shorter than checkpoint");
                 return 1;
             }
@@ -2442,6 +2464,11 @@ static int p36_session_load_payload_impl(p36_session *s, FILE *fp, uint64_t payl
         p36_payload_set_err(err, errlen, "KV checkpoint SealKV ring differs (another prefill chunk size)");
         return 1;
     }
+    if (s->engine->backend != P36_BACKEND_CPU && s->runtime &&
+        ((const p36_vulkan_runtime *)s->runtime)->mflashkv != NULL) {
+        p36_payload_set_err(err, errlen, "session payload load is not supported with --nvme-kv-ram-mib");
+        return 1;
+    }
 #endif
 
     /* From here the live state is overwritten: drop vision spans, rope_delta and
@@ -2528,7 +2555,7 @@ static int p36_session_load_payload_impl(p36_session *s, FILE *fp, uint64_t payl
                     uint32_t rows = 0;
                     p36_vulkan_full_attn_cache *c = &rt->full[il];
                     if (p36_payload_read_u32(fp, &rows, &remaining, err, errlen) != 0) return 1;
-                    if (rows != n_tokens || rows > c->cap) {
+                    if (c->paged || !c->k || !c->v || rows != n_tokens || rows > c->cap) {
                         p36_payload_set_err(err, errlen, "KV checkpoint full-attention length mismatch");
                         return 1;
                     }

@@ -48,6 +48,8 @@ typedef struct {
     uint32_t ssd_streaming_full_layers;
     uint64_t ssd_streaming_cache_bytes;
     uint32_t ssd_streaming_preload_experts;
+    uint64_t nvme_kv_ram_mib;
+    const char *nvme_kv_path;
     p36_kv_cache_type cache_type_k;
     p36_kv_cache_type cache_type_v;
     bool ssd_streaming;
@@ -123,6 +125,8 @@ static void usage(FILE *fp) {
         "                         Keep the first N routed layers resident.\n"
         "  --ssd-streaming-preload-experts N\n"
         "                         Preload the first N expert slots.\n"
+        "  --nvme-kv-ram-mib N    RAM LRU cache budget (MiB) for paged NVMe KV cache.\n"
+        "  --nvme-kv-path PATH    Backing file path for paged NVMe KV cache.\n"
         "\n"
         "Sweep:\n"
         "  --ctx-start N          First measured frontier. Default: 2048\n"
@@ -371,6 +375,10 @@ static bench_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--ssd-streaming-preload-experts")) {
             int v = parse_int(need_arg(&i, argc, argv, arg), arg);
             c.ssd_streaming_preload_experts = (uint32_t)v;
+        } else if (!strcmp(arg, "--nvme-kv-ram-mib")) {
+            c.nvme_kv_ram_mib = (uint64_t)parse_int(need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--nvme-kv-path")) {
+            c.nvme_kv_path = need_arg(&i, argc, argv, arg);
         } else {
             fprintf(stderr, "p36-bench: unknown option: %s\n", arg);
             usage(stderr);
@@ -574,6 +582,8 @@ int main(int argc, char **argv) {
         .ssd_streaming_preload_experts = cfg.ssd_streaming_preload_experts,
         .ssd_streaming = cfg.ssd_streaming,
         .ssd_streaming_cold = cfg.ssd_streaming_cold,
+        .nvme_kv_ram_mib = cfg.nvme_kv_ram_mib,
+        .nvme_kv_path = cfg.nvme_kv_path,
         .cache_type_k = cfg.cache_type_k,
         .cache_type_v = cfg.cache_type_v,
         .warm_weights = cfg.warm_weights,

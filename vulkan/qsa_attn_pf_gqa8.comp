@@ -19,6 +19,16 @@
 #ifndef QSA_SEALKV
 #define QSA_SEALKV 0
 #endif
+/* QSA_PAGED=1 builds the paged-KV variant (qsa_attn_{pf,dec}_gqa8_paged.spv):
+ * sel_blk has stride 513 uints per token where [0..n_sel_blk-1] are physical LRU
+ * slot indices and [512] is the physical LRU slot index for the incomplete tail
+ * block (k_idx >= blk_toks).  Mutually exclusive with QSA_SEALKV. */
+#ifndef QSA_PAGED
+#define QSA_PAGED 0
+#endif
+#if QSA_PAGED && QSA_SEALKV
+#error "QSA_PAGED and QSA_SEALKV are mutually exclusive"
+#endif
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
@@ -290,15 +300,25 @@ void main(void) {
     const uint st_blk  = st_seg >> 1u; /* 0..7 (32-dim quant block) */
     const uint st_half = st_seg & 1u;  /* 0..1 (half of 32-dim block) */
     const uint sidx    = st_key * 64u + st_seg * 4u;
+#if QSA_PAGED
+    const uint sel_base = tok * 513u;
+#else
     const uint sel_base = tok * 512u;
+#endif
 
     for (uint k_off = k_start; k_off < k_end; k_off += BK) {
         const uint tile_keys = min(BK, k_end - k_off);
         if (st_key < tile_keys) {
             const uint k_idx = k_off + st_key;
+#if QSA_PAGED
+            const uint key = (k_idx < blk_toks)
+                ? ((sel_blk[sel_base + (k_idx >> 2u)] << 2u) + (k_idx & 3u))
+                : ((sel_blk[sel_base + 512u] << 2u) + (k_idx - blk_toks));
+#else
             const uint key = (k_idx < blk_toks)
                 ? ((sel_blk[sel_base + (k_idx >> 2u)] << 2u) + (k_idx & 3u))
                 : ((n_full_blk << 2u) + (k_idx - blk_toks));
+#endif
 #if QSA_SEALKV
             seal_stage(true,  pc.k_type == 3u ? 4u : 2u, key, kvh, st_seg, sidx);
             seal_stage(false, pc.v_type == 3u ? 4u : 2u, key, kvh, st_seg, sidx);

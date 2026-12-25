@@ -655,6 +655,11 @@ static server_config parse_options(int argc, char **argv) {
         } else if (!strcmp(arg, "--ssd-streaming-preload-experts")) {
             c.engine.ssd_streaming_preload_experts = (uint32_t)
                 parse_int_arg(need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--nvme-kv-ram-mib")) {
+            c.engine.nvme_kv_ram_mib = (uint64_t)parse_nonneg_int_arg(
+                need_arg(&i, argc, argv, arg), arg);
+        } else if (!strcmp(arg, "--nvme-kv-path")) {
+            c.engine.nvme_kv_path = need_arg(&i, argc, argv, arg);
         } else if (!strcmp(arg, "--simulate-used-memory")) {
             if (!p36_parse_gib_arg(need_arg(&i, argc, argv, arg),
                                    &c.engine.simulate_used_memory_bytes)) {

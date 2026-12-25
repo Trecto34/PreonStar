@@ -54,6 +54,10 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                                        rope_pos0, n_tok, positions, quality)) return false;
     {
         const char *env = getenv("P36_VK_NORM_ROPE_KV");
+        p36_gpu_tensor *dst_k = cache->paged ? rt->mflashkv_k_stage : cache->k;
+        p36_gpu_tensor *dst_v = cache->paged ? rt->mflashkv_v_stage : cache->v;
+        const uint32_t dst_pos0 = cache->paged ? 0u : pos0;
+        const uint32_t dst_cap = cache->paged ? rt->prefill_cap : cache->cap;
         bool fused_kv = !positions && !quality &&
                         (!env || !env[0] || env[0] != '0') &&
                         cache->type_k == 0u && cache->type_v == 0u &&
@@ -61,10 +65,10 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                         cache->v_row_bytes == P36_N_HEAD_KV * P36_N_VALUE_DIM * sizeof(uint16_t);
         if (fused_kv) {
             if (!p36_gpu_rms_norm_rope_qwen_kv_store_tensor_at(
-                    cache->k, cache->v, k, v,
+                    dst_k, dst_v, k, v,
                     m->map, m->size, l->attn_k_norm->abs_offset,
                     P36_N_HEAD_DIM, P36_N_HEAD_KV,
-                    pos0, rope_pos0, n_tok, cache->cap, P36_RMS_EPS)) {
+                    dst_pos0, rope_pos0, n_tok, dst_cap, P36_RMS_EPS)) {
                 return false;
             }
         } else if (!positions && !quality &&
@@ -75,10 +79,10 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                    (P36_N_HEAD_DIM % 32u) == 0u &&
                    (P36_N_VALUE_DIM % 32u) == 0u &&
                    p36_gpu_rms_norm_rope_qwen_kv_store_quant_tensor_at(
-                       cache->k, cache->v, k, v,
+                       dst_k, dst_v, k, v,
                        m->map, m->size, l->attn_k_norm->abs_offset,
                        P36_N_HEAD_DIM, P36_N_HEAD_KV,
-                       pos0, rope_pos0, n_tok, cache->cap, P36_RMS_EPS,
+                       dst_pos0, rope_pos0, n_tok, dst_cap, P36_RMS_EPS,
                        cache->k_row_bytes, cache->v_row_bytes)) {
             /* Fused quantized KV store succeeded */
         } else {
@@ -100,9 +104,9 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                 /* SealKV: rotated f16 rows into the sink/ring; blocks are sealed after attention */
                 if (!p36_gpu_sealkv_store_tensor(cache->k, cache->v, k, v, pos0, n_tok,
                                                  P36_SEALKV_SINK, cache->ring)) return false;
-            } else if (!p36_gpu_attn_kv_store_tensor(cache->k, cache->v,
+            } else if (!p36_gpu_attn_kv_store_tensor(dst_k, dst_v,
                                               k, v,
-                                              pos0, n_tok, cache->cap,
+                                              dst_pos0, n_tok, dst_cap,
                                               P36_N_HEAD_KV * P36_N_HEAD_DIM,
                                               P36_N_HEAD_KV * P36_N_VALUE_DIM,
                                               cache->type_k,
@@ -131,6 +135,10 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
         qrope_p = &qrope;
     }
     bool attn_ok = true;
+    if (cache->paged && !qsa_active && !kv_only) {
+        fprintf(stderr, "p36: MFlashKV paged KV needs the QSA attention path (layer %u)\n", il);
+        return false;
+    }
     if (sealkv && !qsa_active && !kv_only) {
         fprintf(stderr, "p36: SealKV needs the QSA attention path (layer %u: quality, clover preview "
                         "or a missing indexer weight)\n", il);
@@ -140,8 +148,8 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
     const uint32_t seal_pc[3] = { p36_sealkv_bound(pos0), cache->ring, P36_SEALKV_SINK };
     if (qsa_active) {
         const p36_qwen4_layer *ql = &g_p36_qwen4.layer[il];
-        /* SealKV always takes the QSA kernels: below 2048 keys qsa_topk keeps every block. */
-        const bool qsa_need_sparse = (pos0 + n_tok > 2048u) || sealkv;
+        /* SealKV and MFlashKV always take the QSA kernels: below 2048 keys qsa_topk keeps every block. */
+        const bool qsa_need_sparse = (pos0 + n_tok > 2048u) || sealkv || cache->paged;
         const p36_gpu_tensor *q_in = rt->qsa_qk;
         const p36_gpu_tensor *k_in = rt->qsa_qk;
         uint32_t q_stride = 640u, k_stride = 640u, k_off = 512u;
@@ -176,7 +184,90 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                           (qsa_need_sparse && !kv_only) ? 1u : 0u, P36_RMS_EPS, qrope_p) != 0;
         }
         if (kv_only) {
-            /* pooled index keys and kraw_tail are updated: done */
+            /* pooled index keys and kraw_tail are updated: commit staged KV rows if paged */
+            if (attn_ok && cache->paged) {
+                const uint8_t *k_stage_ptr = (const uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_k_stage);
+                const uint8_t *v_stage_ptr = (const uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_v_stage);
+                uint8_t *k_pool_ptr = (uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_k_pool);
+                uint8_t *v_pool_ptr = (uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_v_pool);
+                if (!k_stage_ptr || !v_stage_ptr || !k_pool_ptr || !v_pool_ptr ||
+                    !p36_mflashkv_commit_rows(rt->mflashkv, cache->mflash_layer, pos0, n_tok,
+                                              k_stage_ptr, v_stage_ptr, k_pool_ptr, v_pool_ptr)) {
+                    attn_ok = false;
+                }
+            }
+        } else if (attn_ok && qsa_need_sparse && cache->paged) {
+            attn_ok = p36_gpu_qsa_select_blocks_tensor(
+                          rt->qsa_scores, rt->qsa_sel_blk,
+                          rt->qsa_q, rt->qsa_kpool_q8[il], rt->qsa_kpool_sc[il],
+                          pos0, n_tok, rt->qsa_max_blocks) != 0;
+            if (attn_ok) {
+                const uint32_t *sel_ptr = (const uint32_t *)p36_gpu_tensor_contents(rt->qsa_sel_blk);
+                const uint8_t *k_stage_ptr = (const uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_k_stage);
+                const uint8_t *v_stage_ptr = (const uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_v_stage);
+                uint8_t *k_pool_ptr = (uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_k_pool);
+                uint8_t *v_pool_ptr = (uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_v_pool);
+                uint32_t *slot_blk_ptr = (uint32_t *)p36_gpu_tensor_contents(rt->mflashkv_slot_blk);
+                if (!sel_ptr || !k_stage_ptr || !v_stage_ptr || !k_pool_ptr || !v_pool_ptr || !slot_blk_ptr ||
+                    !p36_mflashkv_commit_rows(rt->mflashkv, cache->mflash_layer, pos0, n_tok,
+                                              k_stage_ptr, v_stage_ptr, k_pool_ptr, v_pool_ptr)) {
+                    attn_ok = false;
+                } else {
+                    uint32_t t0 = 0u;
+                    while (t0 < n_tok && attn_ok) {
+                        uint32_t sub = n_tok - t0;
+                        if (sub > 64u) sub = 64u;
+                        if (t0 > 0u && !p36_gpu_synchronize()) {
+                            attn_ok = false;
+                            break;
+                        }
+                        while (!p36_mflashkv_prepare_batch(rt->mflashkv, cache->mflash_layer,
+                                                           pos0 + t0, sub,
+                                                           sel_ptr + (size_t)t0 * 512u,
+                                                           slot_blk_ptr, k_pool_ptr, v_pool_ptr)) {
+                            if (sub <= 1u) {
+                                attn_ok = false;
+                                break;
+                            }
+                            sub >>= 1u;
+                        }
+                        if (!attn_ok) break;
+                        if (t0 == 0u && sub == n_tok) {
+                            attn_ok = p36_gpu_qsa_attn_paged_tensor(
+                                          attn_out, q, qg,
+                                          rt->mflashkv_k_pool, rt->mflashkv_v_pool, rt->mflashkv_slot_blk,
+                                          pos0, sub,
+                                          P36_N_HEAD, P36_N_HEAD_KV, P36_N_HEAD_DIM,
+                                          cache->type_k, cache->type_v,
+                                          cache->k_row_bytes, cache->v_row_bytes,
+                                          rt->qsa_split_verify ? 1u : 0u) != 0;
+                        } else {
+                            const uint64_t q_row_bytes = (uint64_t)P36_N_HEAD * P36_N_HEAD_DIM * sizeof(float);
+                            const uint64_t qg_row_bytes = (uint64_t)P36_N_HEAD * P36_N_HEAD_DIM * 2u * sizeof(float);
+                            const uint64_t out_row_bytes = (uint64_t)P36_N_HEAD * P36_N_HEAD_DIM * sizeof(float);
+                            p36_gpu_tensor *q_v = p36_gpu_tensor_view(q, (uint64_t)t0 * q_row_bytes, (uint64_t)sub * q_row_bytes);
+                            p36_gpu_tensor *qg_v = p36_gpu_tensor_view(qg, (uint64_t)t0 * qg_row_bytes, (uint64_t)sub * qg_row_bytes);
+                            p36_gpu_tensor *out_v = p36_gpu_tensor_view(attn_out, (uint64_t)t0 * out_row_bytes, (uint64_t)sub * out_row_bytes);
+                            if (!q_v || !qg_v || !out_v) {
+                                attn_ok = false;
+                            } else {
+                                attn_ok = p36_gpu_qsa_attn_paged_tensor(
+                                              out_v, q_v, qg_v,
+                                              rt->mflashkv_k_pool, rt->mflashkv_v_pool, rt->mflashkv_slot_blk,
+                                              pos0 + t0, sub,
+                                              P36_N_HEAD, P36_N_HEAD_KV, P36_N_HEAD_DIM,
+                                              cache->type_k, cache->type_v,
+                                              cache->k_row_bytes, cache->v_row_bytes,
+                                              rt->qsa_split_verify ? 1u : 0u) != 0;
+                            }
+                            p36_gpu_tensor_free(out_v);
+                            p36_gpu_tensor_free(qg_v);
+                            p36_gpu_tensor_free(q_v);
+                        }
+                        t0 += sub;
+                    }
+                }
+            }
         } else if (attn_ok && qsa_need_sparse) {
             attn_ok = p36_gpu_qsa_select_and_attn_tensor(
                           attn_out, rt->qsa_scores, rt->qsa_sel_blk,
@@ -197,6 +288,16 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
                                                  P36_N_HEAD, P36_N_HEAD_KV, P36_N_HEAD_DIM,
                                                  cache->type_k, cache->type_v,
                                                  cache->k_row_bytes, cache->v_row_bytes) != 0;
+        }
+    } else if (cache->paged && kv_only) {
+        const uint8_t *k_stage_ptr = (const uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_k_stage);
+        const uint8_t *v_stage_ptr = (const uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_v_stage);
+        uint8_t *k_pool_ptr = (uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_k_pool);
+        uint8_t *v_pool_ptr = (uint8_t *)p36_gpu_tensor_contents(rt->mflashkv_v_pool);
+        if (!k_stage_ptr || !v_stage_ptr || !k_pool_ptr || !v_pool_ptr ||
+            !p36_mflashkv_commit_rows(rt->mflashkv, cache->mflash_layer, pos0, n_tok,
+                                      k_stage_ptr, v_stage_ptr, k_pool_ptr, v_pool_ptr)) {
+            attn_ok = false;
         }
     } else if (!kv_only) {
         attn_ok = p36_gpu_attn_decode_tensor(attn_out,

@@ -177,6 +177,8 @@ static void print_model_runtime(FILE *fp, const help_colors *c,
     opt(fp, c, "--ssd-streaming-cache-experts N|NGB", "Routed expert cache as a count or GiB budget.");
     opt(fp, c, "--ssd-streaming-full-layers N", "Keep the first N routed layers fully resident.");
     opt(fp, c, "--ssd-streaming-preload-experts N", "Explicitly preload the first N routed expert slots.");
+    opt(fp, c, "--nvme-kv-ram-mib N", "RAM LRU cache budget (MiB) for paged NVMe KV cache.");
+    opt(fp, c, "--nvme-kv-path PATH", "Backing file path for paged NVMe KV cache.");
     opt(fp, c, "--simulate-used-memory NGB", "Diagnostic: lock N GiB before model load to simulate a smaller-memory machine.");
     opt(fp, c, "--prefill-chunk N",
         "GPU graph prefill chunk size. Default: auto; resident GPU resolves to 1024.");
