@@ -7,9 +7,9 @@
   runs with a BC-250 Vulkan worker (MTP, two sessions, images).
 - **SealKV with `--cuda`.** `-ctk sealkv4|sealkv2 -ctv sealkv4|sealkv2` now also runs on the CUDA backend and with `--cuda --qpool`.
   The CUDA caches are bit-identical to the Vulkan caches in `tests/test_sealkv_path_parity`. All pool nodes must use the same types.
-- **Faster short prompts and small prefill batches on Vulkan.** The dense prefill kernels have a second row tile (32 rows) for
-  matrices with up to 5,120 rows. On the BC-250, a 48-token batch takes about 115 ms (before: 166 ms), a 256-token batch 279 ms
-  (before: 333 ms) and a 1,024-token batch 889 ms (before: 929 ms). GPUs with cooperative matrices do not use it.
+- **Faster short prompts on Vulkan.** The dense prefill kernels have a second row tile (32 rows) for batches of up to 256 tokens and
+  matrices with up to 5,120 rows. On the BC-250, a 48-token batch takes about 136 ms (before: 164 ms) and a 256-token batch about
+  318 ms (before: 338 ms). The output is identical. Longer batches and GPUs with cooperative matrices do not use it.
 - **Faster MTP verify with `--cuda`.** The q8r and q6r decode kernels compute several rows with one read of the input. On an RTX 3080
   a q8r 8192x2048 product of 4 tokens takes 37 us (before: 81 us). The output is bit-identical.
 - `scripts/download_model.sh qwen4-bcq` now downloads the BCQ v4 pack Qwen4-35B-A3B-BCQ-M into `gguf/Qwen4-35B-A3B-BCQ-M`. Before, it
