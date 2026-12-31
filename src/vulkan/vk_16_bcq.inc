@@ -65,6 +65,10 @@ typedef struct p36_vk_bcq_arena_block {
     struct p36_vk_bcq_arena_block *next;
 } p36_vk_bcq_arena_block;
 
+/* Row tile of the dense prefill GEMMs: 32 rows in 64 threads, or 128 rows in 256 threads. On the BC-250 the small tile
+ * is faster up to N = 5120 for each batch size (48 tokens: 166 -> 115 ms per batch), and slower for N = 8192. */
+static bool p36_vk_bcq_small_tile(uint32_t N) { return !p36_vk.have_coopmat && N <= 5120u; }
+
 static struct {
     bool kernels_inited;
     p36_vk_kernel wht32;
@@ -91,7 +95,7 @@ static struct {
     p36_vk_kernel dense_q6r_m4;
     p36_vk_kernel dense_q6r_m8;
     p36_vk_kernel dense_q6r_m16;
-    p36_vk_kernel dense_q6r_mm;
+    p36_vk_kernel dense_q6r_mm, dense_q6r_mm_s;
     p36_vk_kernel dense_q6r_f32;
     p36_vk_kernel dense_q6r_f32_w64;
     p36_vk_kernel dense_q8r;
@@ -103,7 +107,7 @@ static struct {
     p36_vk_kernel dense_q8r_f32_m4;
     p36_vk_kernel dense_q8r_f32_m8;
     p36_vk_kernel dense_q8r_f32_m16;
-    p36_vk_kernel dense_q8r_mm;
+    p36_vk_kernel dense_q8r_mm, dense_q8r_mm_s;
     p36_vk_kernel dense_q8r_perm_m1;
     p36_vk_kernel dense_q8r_perm_act_m1;
     p36_vk_kernel dense_q8r_perm_m2;
@@ -243,6 +247,8 @@ static void p36_vk_bcq_init_kernels_unlocked(void) {
     p36_vk_bcq.dense_q8r_f32_m2     = P36_VK_KERNEL("vulkan/bcq_dense_q8r_f32_m2.spv",     3, 28, 1u << 2);
     p36_vk_bcq.dense_q8r_f32_m4     = P36_VK_KERNEL("vulkan/bcq_dense_q8r_f32_m4.spv",     3, 28, 1u << 2);
     p36_vk_bcq.dense_q8r_f32_m8     = P36_VK_KERNEL("vulkan/bcq_dense_q8r_f32_m8.spv",     3, 28, 1u << 2);
+    p36_vk_bcq.dense_q8r_mm_s       = P36_VK_KERNEL("vulkan/bcq_dense_q8r_mm_s.spv", 3, 28, 1u << 2);
+    p36_vk_bcq.dense_q6r_mm_s       = P36_VK_KERNEL("vulkan/bcq_dense_q6r_mm_s.spv", 4, 32, 1u << 2);
     p36_vk_bcq.dense_q8r_f32_m16    = P36_VK_KERNEL("vulkan/bcq_dense_q8r_f32_m16.spv",    3, 28, 1u << 2);
     p36_vk_bcq.dense_q8r_mm         = P36_VK_KERNEL(p36_vk.have_coopmat ? "vulkan/bcq_dense_q8r_mm_cm.spv" : "vulkan/bcq_dense_q8r_mm.spv", 3, 28, 1u << 2);
     p36_vk_bcq.dense_q8r_perm_m1    = P36_VK_KERNEL("vulkan/bcq_dense_q8r_perm_m1.spv",    4, 32, 1u << 2);
@@ -439,6 +445,8 @@ static void p36_vk_bcq_cleanup_unlocked(void) {
     p36_vk_kernel_destroy(&p36_vk_bcq.dense_q8r_f32_m8);
     p36_vk_kernel_destroy(&p36_vk_bcq.dense_q8r_f32_m16);
     p36_vk_kernel_destroy(&p36_vk_bcq.dense_q8r_mm);
+    p36_vk_kernel_destroy(&p36_vk_bcq.dense_q8r_mm_s);
+    p36_vk_kernel_destroy(&p36_vk_bcq.dense_q6r_mm_s);
     p36_vk_kernel_destroy(&p36_vk_bcq.dense_q8r_perm_m1);
     p36_vk_kernel_destroy(&p36_vk_bcq.dense_q8r_perm_m2);
     p36_vk_kernel_destroy(&p36_vk_bcq.dense_q8r_perm_m4);
@@ -1309,13 +1317,14 @@ static int p36_gpu_bcq_dense_one(p36_gpu_tensor *out, const p36_gpu_tensor *x,
             return ok;
         }
         if (d->codec_id == 8u && M >= 16u && d->N >= 32u && (d->K & 127u) == 0u) {
+            const bool small = p36_vk_bcq_small_tile(d->N);
             struct { uint32_t base_w, N, K, M, sc_off_w, lpr, flags; } dpc = {
                 0u, d->N, d->K, M, d->sc_off_w, 32u, 0u
             };
             const p36_gpu_tensor *db[3] = { d->buf, x, out };
             p36_vk_prof_next_bytes = d->buf->bytes;
-            ok = p36_vk_run_unlocked("bcq_dense_q8r_mm", &p36_vk_bcq.dense_q8r_mm, db, &dpc, sizeof(dpc),
-                                     (d->N + 127u) >> 7u, (M + 63u) >> 6u, 1u);
+            ok = p36_vk_run_unlocked("bcq_dense_q8r_mm", small ? &p36_vk_bcq.dense_q8r_mm_s : &p36_vk_bcq.dense_q8r_mm, db, &dpc, sizeof(dpc),
+                                     small ? (d->N + 31u) >> 5u : (d->N + 127u) >> 7u, (M + 63u) >> 6u, 1u);
             pthread_mutex_unlock(&p36_vk_mu);
             return ok;
         }
@@ -1411,8 +1420,9 @@ static int p36_gpu_bcq_dense_one(p36_gpu_tensor *out, const p36_gpu_tensor *x,
             };
             const p36_gpu_tensor *db[4] = { d->buf, p36_vk_bcq.x16_buf, out, p36_vk_bcq.cb_gu };
             p36_vk_prof_next_bytes = d->buf->bytes;
-            ok = p36_vk_run_unlocked("bcq_dense_q6r_mm", &p36_vk_bcq.dense_q6r_mm, db, &dpc, sizeof(dpc),
-                                     (d->N + 127u) >> 7u, (M + 63u) >> 6u, 1u);
+            const bool small = p36_vk_bcq_small_tile(d->N);
+            ok = p36_vk_run_unlocked("bcq_dense_q6r_mm", small ? &p36_vk_bcq.dense_q6r_mm_s : &p36_vk_bcq.dense_q6r_mm, db, &dpc, sizeof(dpc),
+                                     small ? (d->N + 31u) >> 5u : (d->N + 127u) >> 7u, (M + 63u) >> 6u, 1u);
             pthread_mutex_unlock(&p36_vk_mu);
             return ok;
         }

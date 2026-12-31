@@ -10,7 +10,12 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_control_flow_attributes : require
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#ifdef SMALL_TILE   /* 32-row tile, 64 threads: 4x more workgroups, for batches that do not fill the GPU */
+#define WG 64
+#else
+#define WG 256
+#endif
+layout(local_size_x = WG, local_size_y = 1, local_size_z = 1) in;
 
 layout(std430, binding = 0) readonly buffer W4 { uvec4 w4[]; };
 layout(std430, binding = 0) readonly buffer W1 { uint  w1[]; };
@@ -31,7 +36,8 @@ layout(push_constant) uniform PC {
 #endif
 } pc;
 
-const uint BM = 128u;
+const uint BM = WG / 2u;
+const uint NB = 256u / WG;    /* X loads per thread */
 const uint BN = 64u;
 const uint BK = 32u;
 const uint KK = BK / 4u;       /* 8 f16vec4 per row */
@@ -78,25 +84,29 @@ void main(void) {
     const uint si_row = row_s * ng;
 
     /* Stage B: 32 token pairs x 8 vec4 = 256 threads (branchless global load) */
-    const uint st_tp = lid >> 3u;
     const uint st_kk = lid & 7u;
-    const uint tok_a = col0 + 2u * st_tp;
-    const uint tok_b = tok_a + 1u;
-    const bool ok_a = tok_a < pc.M;
-    const bool ok_b = tok_b < pc.M;
     const uint xstride = pc.K >> 2u;
-    uint xbase_a = (ok_a ? tok_a : 0u) * xstride + st_kk;
-    uint xbase_b = (ok_b ? tok_b : 0u) * xstride + st_kk;
-    const uint xstep_a = ok_a ? KK : 0u;
-    const uint xstep_b = ok_b ? KK : 0u;
     const uint b_kbase = st_kk * 4u;
+    uint st_tp[NB], xbase_a[NB], xbase_b[NB];
+    bool ok_a[NB], ok_b[NB];
+    [[unroll]] for (uint n = 0u; n < NB; n++) {
+        st_tp[n] = (lid >> 3u) + n * (WG / 8u);
+        const uint tok_a = col0 + 2u * st_tp[n];
+        ok_a[n] = tok_a < pc.M;
+        ok_b[n] = tok_a + 1u < pc.M;
+        xbase_a[n] = (ok_a[n] ? tok_a : 0u) * xstride + st_kk;
+        xbase_b[n] = (ok_b[n] ? tok_a + 1u : 0u) * xstride + st_kk;
+    }
 
     /* Prologue: issue kb=0 loads all at once before entering the loop */
     uvec4 w_cur = w4[w4_idx];
     const f16vec2 sp0 = unpackFloat2x16(w1[sc_base + (si_row >> 1u)]);
     float d_cur = row_ok ? float((si_row & 1u) == 0u ? sp0.x : sp0.y) : 0.0;
-    vec4 xa_cur = xv[xbase_a];
-    vec4 xb_cur = xv[xbase_b];
+    vec4 xa_cur[NB], xb_cur[NB];
+    [[unroll]] for (uint n = 0u; n < NB; n++) {
+        xa_cur[n] = xv[xbase_a[n]];
+        xb_cur[n] = xv[xbase_b[n]];
+    }
 
     for (uint kb = 0u; kb < blocks; kb++) {
         buf_a[a_dst0] = f16vec4(vec4(unpack8(int(w_cur.x))) * d_cur);
@@ -104,23 +114,27 @@ void main(void) {
         buf_a[a_dst2] = f16vec4(vec4(unpack8(int(w_cur.z))) * d_cur);
         buf_a[a_dst3] = f16vec4(vec4(unpack8(int(w_cur.w))) * d_cur);
 
-        const vec4 ma = ok_a ? xa_cur : vec4(0.0);
-        const vec4 mb = ok_b ? xb_cur : vec4(0.0);
-        buf_b[(b_kbase + 0u) * B_STRIDE + st_tp] = f16vec2(float16_t(ma.x), float16_t(mb.x));
-        buf_b[(b_kbase + 1u) * B_STRIDE + st_tp] = f16vec2(float16_t(ma.y), float16_t(mb.y));
-        buf_b[(b_kbase + 2u) * B_STRIDE + st_tp] = f16vec2(float16_t(ma.z), float16_t(mb.z));
-        buf_b[(b_kbase + 3u) * B_STRIDE + st_tp] = f16vec2(float16_t(ma.w), float16_t(mb.w));
+        [[unroll]] for (uint n = 0u; n < NB; n++) {
+            const vec4 ma = ok_a[n] ? xa_cur[n] : vec4(0.0);
+            const vec4 mb = ok_b[n] ? xb_cur[n] : vec4(0.0);
+            buf_b[(b_kbase + 0u) * B_STRIDE + st_tp[n]] = f16vec2(float16_t(ma.x), float16_t(mb.x));
+            buf_b[(b_kbase + 1u) * B_STRIDE + st_tp[n]] = f16vec2(float16_t(ma.y), float16_t(mb.y));
+            buf_b[(b_kbase + 2u) * B_STRIDE + st_tp[n]] = f16vec2(float16_t(ma.z), float16_t(mb.z));
+            buf_b[(b_kbase + 3u) * B_STRIDE + st_tp[n]] = f16vec2(float16_t(ma.w), float16_t(mb.w));
+        }
         barrier();
 
         /* Prefetch kb+1 W and X before the 512 FMAs so DRAM/L2 latency is hidden! */
         const uint kb_next = kb + 1u;
         if (kb_next < blocks) {
             w4_idx += 2u;
-            xbase_a += xstep_a;
-            xbase_b += xstep_b;
             w_cur = w4[w4_idx];
-            xa_cur = xv[xbase_a];
-            xb_cur = xv[xbase_b];
+            [[unroll]] for (uint n = 0u; n < NB; n++) {
+                xbase_a[n] += ok_a[n] ? KK : 0u;
+                xbase_b[n] += ok_b[n] ? KK : 0u;
+                xa_cur[n] = xv[xbase_a[n]];
+                xb_cur[n] = xv[xbase_b[n]];
+            }
             if ((kb_next & 3u) == 0u) {
                 const uint si = si_row + (kb_next >> 2u);
                 const f16vec2 sp = unpackFloat2x16(w1[sc_base + (si >> 1u)]);

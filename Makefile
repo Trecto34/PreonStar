@@ -497,6 +497,8 @@ VULKAN_SHADERS := \
 	vulkan/bcq_dense_q8r_f32_m8.spv \
 	vulkan/bcq_dense_q8r_f32_m16.spv \
 	vulkan/bcq_dense_q8r_mm.spv \
+	vulkan/bcq_dense_q8r_mm_s.spv \
+	vulkan/bcq_dense_q6r_mm_s.spv \
 	vulkan/bcq_dense_q8r_mm_cm.spv \
 	vulkan/bcq_dense_q8r_perm_m1.spv \
 	vulkan/bcq_dense_q8r_perm_act_m1.spv \
@@ -845,6 +847,10 @@ vulkan/qsa_attn_pf_gqa8.spv: vulkan/qsa_attn_pf_gqa8.comp
 
 vulkan/qsa_attn_dec_gqa8.spv: vulkan/qsa_attn_pf_gqa8.comp
 	$(GLSLC) --target-env=vulkan1.3 -O -DQSA_SPLIT_K=1 -o $@ $<
+
+# 32-row tiles of the dense prefill GEMMs, for small batches.
+vulkan/bcq_dense_%_mm_s.spv: vulkan/bcq_dense_%_mm.comp
+	$(GLSLC) --target-env=vulkan1.3 -O -DSMALL_TILE -o $@ $<
 
 # SealKV (-ctk sealkv4|sealkv2): attention over the sealed cache, row store, block seal.
 vulkan/qsa_attn_pf_gqa8_seal.spv: vulkan/qsa_attn_pf_gqa8.comp
