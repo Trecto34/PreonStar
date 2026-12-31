@@ -66,8 +66,8 @@ typedef struct p36_vk_bcq_arena_block {
 } p36_vk_bcq_arena_block;
 
 /* Row tile of the dense prefill GEMMs: 32 rows in 64 threads, or 128 rows in 256 threads. On the BC-250 the small tile
- * is faster up to N = 5120 for each batch size (48 tokens: 166 -> 115 ms per batch), and slower for N = 8192. */
-static bool p36_vk_bcq_small_tile(uint32_t N) { return !p36_vk.have_coopmat && N <= 5120u; }
+ * is faster for short batches (48 tokens: 165 -> 133 ms per batch, 256: 338 -> 318 ms) and about 1 % slower at 1024. */
+static bool p36_vk_bcq_small_tile(uint32_t N, uint32_t M) { return !p36_vk.have_coopmat && N <= 5120u && M <= 256u; }
 
 static struct {
     bool kernels_inited;
@@ -1317,7 +1317,7 @@ static int p36_gpu_bcq_dense_one(p36_gpu_tensor *out, const p36_gpu_tensor *x,
             return ok;
         }
         if (d->codec_id == 8u && M >= 16u && d->N >= 32u && (d->K & 127u) == 0u) {
-            const bool small = p36_vk_bcq_small_tile(d->N);
+            const bool small = p36_vk_bcq_small_tile(d->N, M);
             struct { uint32_t base_w, N, K, M, sc_off_w, lpr, flags; } dpc = {
                 0u, d->N, d->K, M, d->sc_off_w, 32u, 0u
             };
@@ -1420,7 +1420,7 @@ static int p36_gpu_bcq_dense_one(p36_gpu_tensor *out, const p36_gpu_tensor *x,
             };
             const p36_gpu_tensor *db[4] = { d->buf, p36_vk_bcq.x16_buf, out, p36_vk_bcq.cb_gu };
             p36_vk_prof_next_bytes = d->buf->bytes;
-            const bool small = p36_vk_bcq_small_tile(d->N);
+            const bool small = p36_vk_bcq_small_tile(d->N, M);
             ok = p36_vk_run_unlocked("bcq_dense_q6r_mm", small ? &p36_vk_bcq.dense_q6r_mm_s : &p36_vk_bcq.dense_q6r_mm, db, &dpc, sizeof(dpc),
                                      small ? (d->N + 31u) >> 5u : (d->N + 127u) >> 7u, (M + 63u) >> 6u, 1u);
             pthread_mutex_unlock(&p36_vk_mu);
