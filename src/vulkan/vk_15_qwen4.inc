@@ -541,11 +541,10 @@ static int p36_vk_qsa_attn_unlocked(p36_gpu_tensor *attn_out,
     if (paged && seal) return 0;
 #ifdef P36_HAVE_CUDA
     if (p36_cu_on()) {
-        if (seal) return 0; /* SealKV is Vulkan-only */
         int ok = p36_cu_qsa_attn((float *)p36_cu_ptr(attn_out), (const float *)p36_cu_ptr(attn_q),
                                  (const float *)p36_cu_ptr(attn_qg), p36_cu_ptr(k_cache), p36_cu_ptr(v_cache),
                                  (const uint32_t *)p36_cu_ptr(sel_blk), pos0, n_tok, n_head, n_head_kv, head_dim,
-                                 k_cache_type, v_cache_type, k_cache_row_bytes, v_cache_row_bytes, split_k, paged ? 1 : 0);
+                                 k_cache_type, v_cache_type, k_cache_row_bytes, v_cache_row_bytes, split_k, paged ? 1 : 0, seal);
         if (ok) p36_cu_mark_written(attn_out);
         return ok;
     }
@@ -745,6 +744,18 @@ int p36_gpu_sealkv_store_tensor(p36_gpu_tensor *k_cache, p36_gpu_tensor *v_cache
     struct { uint32_t pos0, n_tok, sink, ring; } pc = { pos0, n_tok, sink, ring };
     pthread_mutex_lock(&p36_vk_mu);
     int ok = p36_vk_q4_ready_unlocked();
+#ifdef P36_HAVE_CUDA
+    if (ok && p36_cu_on()) {
+        ok = p36_cu_sealkv_store(p36_cu_ptr(k_cache), p36_cu_ptr(v_cache), (const float *)p36_cu_ptr(k_in),
+                                 (const float *)p36_cu_ptr(v_in), pos0, n_tok, sink, ring);
+        if (ok) {
+            p36_cu_mark_written(k_cache);
+            p36_cu_mark_written(v_cache);
+        }
+        pthread_mutex_unlock(&p36_vk_mu);
+        return ok;
+    }
+#endif
     if (ok) {
         const p36_gpu_tensor *b[4] = { k_in, v_in, k_cache, v_cache };
         ok = p36_vk_run_unlocked("sealkv_store", &p36_vk_sealkv_store, b, &pc, sizeof(pc), n_tok, 2u, 2u);
@@ -763,6 +774,14 @@ int p36_gpu_sealkv_seal_tensor(p36_gpu_tensor *cache, uint32_t bits, uint32_t bl
     struct { uint32_t blk0, sink, ring, row_w, blk_w, blk_off; } pc = { blk0, sink, ring, row_w, blk_w, blk_off };
     pthread_mutex_lock(&p36_vk_mu);
     int ok = p36_vk_q4_ready_unlocked();
+#ifdef P36_HAVE_CUDA
+    if (ok && p36_cu_on()) {
+        ok = p36_cu_sealkv_seal(p36_cu_ptr(cache), bits, blk0, n_blk, sink, ring, row_w, blk_w, blk_off);
+        if (ok) p36_cu_mark_written(cache);
+        pthread_mutex_unlock(&p36_vk_mu);
+        return ok;
+    }
+#endif
     if (ok) {
         const p36_gpu_tensor *b[1] = { cache };
         ok = p36_vk_run_unlocked(bits == 4u ? "sealkv_seal4" : "sealkv_seal2",

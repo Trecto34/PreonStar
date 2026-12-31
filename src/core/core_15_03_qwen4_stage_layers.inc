@@ -444,7 +444,7 @@ static bool p36_qwen4_stage_rows(p36_session *s, const int *tokens,
                              n_tok >= 1u && n_tok <= 15u &&
                              !embeddings && !positions && p36_qwen4_block_is_text(s, pos0) &&
                              !e->quality && !rt->clover_preview && !rt->attn_kv_only &&
-                             !rt->mflashkv && !p36_kv_is_sealkv(e->cache_type_k) &&
+                             !rt->mflashkv && !getenv("P36_SEALKV_DUMP") &&
                              !getenv("P36_VK_DUMP_LAYER") && !getenv("P36_VK_SWEEP_LAYERS");
     if (cu_graph_ok) {
         const bool need_mtp_post = (hi == P36_N_LAYER) && !is_spec_verify && rt->mtp_enabled && q->mtp_bcq_ready;
@@ -483,6 +483,7 @@ static bool p36_qwen4_stage_rows(p36_session *s, const int *tokens,
         if (lrc == 0) {
             const bool cap = p36_gpu_cuda_graph_begin_capture(pos0, rope_pos0, n_tok) != 0;
             bool ok = true;
+            rt->sealkv_defer = true;
             if (lo == 0) {
                 ok = p36_gpu_copy_f32_tensor(rt->hidden, emb_stage, n_tok * P36_N_EMBD) &&
                      p36_gpu_qwen4_hc_combine_tensor(rt->q4_x, rt->hidden, NULL, n_tok);
@@ -517,6 +518,7 @@ static bool p36_qwen4_stage_rows(p36_session *s, const int *tokens,
             } else if (ok && pending_b) {
                 ok = p36_gpu_qwen4_hc_combine_tensor(rt->q4_x, pending_b, rt->q4_inj, n_tok);
             }
+            rt->sealkv_defer = false;
             if (cap) {
                 if (!p36_gpu_cuda_graph_end_capture(key_hi, key_lo, ok ? 0 : 1, out_a, out_b, out_c)) {
                     fprintf(stderr, "p36: qwen4 CUDA graph capture/launch failed at pos=%u\n", pos0);
@@ -528,6 +530,9 @@ static bool p36_qwen4_stage_rows(p36_session *s, const int *tokens,
                 return false;
             }
         }
+        for (uint32_t il = lo; p36_kv_is_sealkv(e->cache_type_k) && il < hi; il++)
+            if (e->weights.layer[il].kind == P36_LAYER_FULL_ATTN &&
+                !p36_vulkan_sealkv_seal(&rt->full[il], il, pos0, n_tok)) return false;
         if (hi < P36_N_LAYER || include_head) return true;
         /* Single-board / last-stage post-trunk MTP KV fill + output head mixer */
         if (lo > 0 && !p36_gpu_embed_tokens(&e->model, e->weights.token_embd, tokens, n_tok, emb_stage)) {

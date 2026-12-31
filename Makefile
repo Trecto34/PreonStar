@@ -1695,6 +1695,10 @@ tests/test_qwen4_kernels: tests/test_qwen4_kernels.o p36_ssd.o p36_prompt_prefix
 tests/test_bcq_moe_path_parity: tests/test_bcq_moe_path_parity.c src/p36_gpu.h p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
 	$(CC) $(GPU_CFLAGS) -o $@ $< p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
 
+# ./tests/test_sealkv_path_parity F && P36_CUDA_BACKEND=1 ./tests/test_sealkv_path_parity F cmp
+tests/test_sealkv_path_parity: tests/test_sealkv_path_parity.c src/p36_gpu.h p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS)
+	$(CC) $(GPU_CFLAGS) -o $@ $< p36_ssd.o p36_prompt_prefix.o $(CORE_OBJS) $(GPU_LDLIBS)
+
 # Qwen4 batched decode gate (model-backed, not part of check):
 # P36_TEST_MODEL=<qwen4 dir> P36_TEST_KV=q8_0,q8_0 ./tests/test_qwen4_batched_decode --np 2,3,4
 tests/test_qwen4_batched_decode.o: tests/test_qwen4_batched_decode.c src/p36.h
@@ -2481,7 +2485,7 @@ dist: $(INSTALL_BINS) $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS)
 
 clean:
 	rm -f p36 p36-server compat/llama-server tests/test_llama_compat p36-perplexity p36-stage tests/test_rpc_boundary_codec tests/test_rpc_transport tests/test_ckpt_store tests/test_ckpt_rep tests/test_inkling2_stage_split tests/test_inkling2_stage_split.o tests/test_ckpt_stage tests/test_ckpt_stage.o tests/test_qwen4_stage_split tests/test_qwen4_stage_split.o tests/test_qs_pick tests/test_qs_sample tests/test_qs_batch tests/test_qwen4_stage_batch tests/test_qwen4_stage_batch.o tests/test_q4snap_fmt tests/test_qwen4_stage_snap tests/test_qwen4_stage_snap.o p36-bench p36-agent p36-eval p36_test p36_reference_test p36_llama_test p36_agent_test $(SAMPLING_TEST) tests/test_sampling.o tests/test_prompt_prefix tests/test_quality_api tests/test_json_mode tests/test_q8k_stage tests/test_vk_acc tests/test_image_cap tests/test_vision_resident tests/test_vision_stream tests/test_bcq_ple_check tests/test_ple_hint tests/test_inkling2_batch_kernels tests/test_inkling2_batch_kernels.o tools/gguf-tools/quality-testing/score_openrouter tools/gguf-tools/quality-testing/score_openrouter.o *.o $(VULKAN_SHADERS) $(VULKAN_W32_SHADERS) tests/test_qs_json tests/test_mtp_load tests/test_vk_pipeline_cache tests/test_config_toml tests/test_memguard tests/test_expertprof tests/test_autoplan tests/test_ramkv tests/test_mflashkv tests/test_kvstore_vision tests/test_payload_vision tests/test_kv_payload_padding tests/test_json_schema tests/test_qwen4_verify_snapshot tests/test_server_decode $(STATE_MACHINE_TEST)
-	rm -f tests/test_qwen4_scratch tests/test_bcq_moe_path_parity
+	rm -f tests/test_qwen4_scratch tests/test_bcq_moe_path_parity tests/test_sealkv_path_parity
 	rm -f tests/test_qwen4_kv_reclaim tests/test_spec_pack tests/test_cuda
 	rm -rf $(ASAN_DIR) $(TSAN_DIR) $(FUZZ_SMOKE_DIR)
 

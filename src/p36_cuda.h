@@ -148,7 +148,12 @@ int p36_cu_qsa_attn(float *attn_out, const float *attn_q, const float *attn_qg,
                     const void *k_cache, const void *v_cache, const uint32_t *sel_blk,
                     uint32_t pos0, uint32_t n_tok, uint32_t n_head, uint32_t n_head_kv,
                     uint32_t head_dim, uint32_t k_type, uint32_t v_type,
-                    uint32_t k_row_bytes, uint32_t v_row_bytes, uint32_t split_k, int paged);
+                    uint32_t k_row_bytes, uint32_t v_row_bytes, uint32_t split_k, int paged,
+                    const uint32_t *seal); /* SealKV { bound, ring, sink }, or NULL */
+int p36_cu_sealkv_store(void *k_cache, void *v_cache, const float *k_in, const float *v_in,
+                        uint32_t pos0, uint32_t n_tok, uint32_t sink, uint32_t ring);
+int p36_cu_sealkv_seal(void *cache, uint32_t bits, uint32_t blk0, uint32_t n_blk, uint32_t sink,
+                       uint32_t ring, uint32_t row_w, uint32_t blk_w, uint32_t blk_off);
 int p36_cu_attn_dense(float *attn_out, const float *attn_q, const float *attn_qg,
                       const void *k_cache, const void *v_cache, const float *sinks,
                       uint32_t pos0, uint32_t n_tok, uint32_t n_head, uint32_t n_head_kv,

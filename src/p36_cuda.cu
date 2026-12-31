@@ -1496,11 +1496,252 @@ __device__ __forceinline__ float load_f16_byte(const uint32_t * __restrict__ buf
     return __half2float(__ushort_as_half(h));
 }
 
+/* ---- SealKV (vulkan/sealkv_store.comp, sealkv_seal.comp and the QSA_SEALKV part of qsa_attn_pf_gqa8.comp) ----
+ * The build uses --use_fast_math, so the seal math that must match the reference bit for bit uses the _rn intrinsics. */
+#define SEAL_HDR 1024u
+
+/* p36_sealkv_bound() of core_01, for graph replays, where only pos0 changes. */
+__device__ __forceinline__ uint32_t seal_bound_cu(uint32_t pos, uint32_t sink) {
+    return pos < sink + 256u ? sink : sink + ((pos - 256u - sink) & ~15u);
+}
+
+__device__ __forceinline__ float4 wht128_cu(float4 x, uint32_t lane) {
+    x = make_float4(x.x + x.y, x.x - x.y, x.z + x.w, x.z - x.w);
+    x = make_float4(x.x + x.z, x.y + x.w, x.x - x.z, x.y - x.w);
+    #pragma unroll
+    for (uint32_t m = 1u; m < 32u; m <<= 1u) {
+        const float sg = (lane & m) ? -1.0f : 1.0f;
+        x.x = fmaf(sg, x.x, __shfl_xor_sync(0xffffffffu, x.x, m));
+        x.y = fmaf(sg, x.y, __shfl_xor_sync(0xffffffffu, x.y, m));
+        x.z = fmaf(sg, x.z, __shfl_xor_sync(0xffffffffu, x.z, m));
+        x.w = fmaf(sg, x.w, __shfl_xor_sync(0xffffffffu, x.w, m));
+    }
+    const float n = 0.08838834764831845f;
+    return make_float4(x.x * n, x.y * n, x.z * n, x.w * n);
+}
+
+__device__ __forceinline__ float4 rht_mul_cu(float4 x, const uint32_t *kc, uint32_t kvh, uint32_t seg, uint32_t lane) {
+    const uint32_t w = __ldg(kc + 512u + (kvh * 2u + seg) * 4u + (lane >> 3u)) >> ((4u * lane) & 31u);
+    return make_float4((w & 1u) ? -x.x : x.x, (w & 2u) ? -x.y : x.y,
+                       (w & 4u) ? -x.z : x.z, (w & 8u) ? -x.w : x.w);
+}
+
+/* 16 dims of one row: st_seg = half * 8 + sixteenth. */
+template <uint32_t BITS>
+__device__ __forceinline__ void seal_stage_cu(const uint32_t * __restrict__ c, half2 *out, const half *cb,
+                                              uint32_t key, uint32_t kvh, uint32_t st_seg,
+                                              uint32_t bound, uint32_t ring, uint32_t sink) {
+    if (key < sink || key >= bound) {
+        const uint32_t slot = key < sink ? key : sink + (key - sink) % ring;
+        const uint32_t *w = c + SEAL_HDR + (uint64_t)slot * 256u + kvh * 128u + st_seg * 8u;
+        #pragma unroll
+        for (uint32_t i = 0u; i < 8u; i++) out[i] = unpack_h2(__ldg(w + i));
+        return;
+    }
+    const uint32_t row_w = 16u * BITS + 4u, rel = key - sink;
+    const uint32_t *blk = c + SEAL_HDR + (sink + ring) * 256u + (uint64_t)(rel >> 4u) * (16u * row_w + 68u);
+    const uint32_t *row = blk + (rel & 15u) * row_w, *rec = blk + 16u * row_w;
+    const uint32_t gs = kvh * 2u + (st_seg >> 3u), d0 = (st_seg & 7u) * 16u, nw = 4u * BITS;
+    const float scale = __uint_as_float(__ldg(row + 16u * BITS + gs));
+    const float mus = __uint_as_float(__ldg(rec + 64u + gs));
+    const uint32_t mw[2] = { __ldg(rec + gs * 16u + (d0 >> 3u)), __ldg(rec + gs * 16u + (d0 >> 3u) + 1u) };
+    const uint32_t *cw = row + gs * nw;
+    const uint32_t wi = (d0 * BITS) >> 5u;
+    const uint32_t W[3] = { __ldg(cw + wi), __ldg(cw + (wi + 1u) % nw), __ldg(cw + (wi + 2u) % nw) };
+    float v[16];
+    #pragma unroll
+    for (uint32_t i = 0u; i < 16u; i++) {
+        const uint32_t ob = i * BITS;
+        const uint32_t st = __funnelshift_r(W[ob >> 5u], W[(ob >> 5u) + 1u], ob & 31u) & 1023u;
+        const uint32_t nib = (mw[i >> 3u] >> (4u * (i & 7u))) & 15u;
+        v[i] = __half2float(cb[st]) * scale + mus * ((float)nib - 8.0f);
+    }
+    #pragma unroll
+    for (uint32_t i = 0u; i < 8u; i++) out[i] = __floats2half2_rn(v[2u * i], v[2u * i + 1u]);
+}
+
+__global__ void k_sealkv_store(const float * __restrict__ kin, const float * __restrict__ vin,
+                               uint32_t * __restrict__ kc, uint32_t * __restrict__ vc,
+                               uint32_t pos0, uint32_t sink, uint32_t ring,
+                               const p36_cu_step_args * __restrict__ step) {
+    if (step) pos0 = step->pos0;
+    __shared__ float sh[256];
+    const uint32_t lid = threadIdx.x, tok = blockIdx.x, kvh = blockIdx.y;
+    const float *src = (blockIdx.z ? vin : kin) + (uint64_t)(tok * 2u + kvh) * 256u;
+    uint32_t *c = blockIdx.z ? vc : kc;
+    #pragma unroll
+    for (uint32_t i = lid; i < 256u; i += 64u) sh[i] = src[i];
+    __syncthreads();
+    for (uint32_t h = 1u; h < 128u; h <<= 1u) {
+        #pragma unroll
+        for (uint32_t seg = 0u; seg < 2u; seg++) {
+            const uint32_t lo = seg * 128u + ((lid & ~(h - 1u)) << 1u) + (lid & (h - 1u));
+            const float a = sh[lo], b = sh[lo + h];
+            sh[lo] = a + b;
+            sh[lo + h] = a - b;
+        }
+        __syncthreads();
+    }
+    const uint32_t p = pos0 + tok;
+    const uint32_t slot = p < sink ? p : sink + (p - sink) % ring;
+    uint32_t *dst = c + SEAL_HDR + (uint64_t)slot * 256u + kvh * 128u;
+    const float norm = 0.08838834764831845f;
+    #pragma unroll
+    for (uint32_t w = lid; w < 128u; w += 64u) {
+        const uint32_t d0 = 2u * w, dd = d0 & 127u;
+        const uint32_t sw = c[512u + (kvh * 2u + (d0 >> 7u)) * 4u + (dd >> 5u)] >> (dd & 31u);
+        const half2 o = __floats2half2_rn(sh[d0] * ((sw & 1u) ? -norm : norm), sh[d0 + 1u] * ((sw & 2u) ? -norm : norm));
+        dst[w] = *reinterpret_cast<const uint32_t *>(&o);
+    }
+}
+
+__device__ __forceinline__ float bf16_round_cu(float x) {
+    uint32_t u = __float_as_uint(x);
+    return __uint_as_float((u + 0x7FFFu + ((u >> 16u) & 1u)) & 0xFFFF0000u);
+}
+
+__device__ __forceinline__ void seal_tree64(float *a, uint32_t lid) {
+    #pragma unroll
+    for (uint32_t n = 32u; n > 0u; n >>= 1u) {
+        if (lid < n) a[lid] = __fadd_rn(a[lid], a[lid + n]);
+        __syncthreads();
+    }
+}
+
+/* One block per (KV block, segment, row); the reduced trellis has 1024 >> NB states, one per thread. */
+template <uint32_t NB>
+__global__ void k_sealkv_seal(uint32_t * __restrict__ c, uint32_t blk0, uint32_t sink, uint32_t ring,
+                              uint32_t row_w, uint32_t blk_w, uint32_t blk_off) {
+    constexpr uint32_t NP = 1u << NB, NS = 1024u >> NB, PER = 32u / NB;
+    __shared__ float sh_mu[128], sh_r[128], sh_red[64];
+    __shared__ half sh_w[128], sh_cost[2][NS];
+    __shared__ uint32_t sh_ured[NS], sh_hist[(128u / PER) * NS], sh_u[128], sh_sel;
+    __shared__ uint8_t sh_sym[128];
+    const uint32_t lid = threadIdx.x, b = blk0 + blockIdx.x, gs = blockIdx.y, r = blockIdx.z;
+    auto hp = [&](uint32_t j, uint32_t d) {
+        const uint32_t w = c[SEAL_HDR + (sink + (16u * b + j) % ring) * 256u + gs * 64u + (d >> 1u)];
+        return __half2float(__ushort_as_half((uint16_t)((d & 1u) ? (w >> 16u) : (w & 0xffffu))));
+    };
+    /* block mean, pairwise tree */
+    for (uint32_t d = lid; d < 128u; d += NS) {
+        float a[8];
+        #pragma unroll
+        for (uint32_t i = 0u; i < 8u; i++) a[i] = __fadd_rn(hp(2u * i, d), hp(2u * i + 1u, d));
+        #pragma unroll
+        for (uint32_t n = 4u; n > 0u; n >>= 1u)
+            for (uint32_t i = 0u; i < n; i++) a[i] = __fadd_rn(a[2u * i], a[2u * i + 1u]);
+        sh_mu[d] = __fmul_rn(a[0], 0.0625f);
+    }
+    __syncthreads();
+    if (lid < 64u) sh_red[lid] = fmaxf(fabsf(sh_mu[lid]), fabsf(sh_mu[lid + 64u]));
+    __syncthreads();
+    #pragma unroll
+    for (uint32_t n = 32u; n > 0u; n >>= 1u) {
+        if (lid < n) sh_red[lid] = fmaxf(sh_red[lid], sh_red[lid + n]);
+        __syncthreads();
+    }
+    const float mus = bf16_round_cu(__fdiv_rn(sh_red[0], 7.0f));
+    __syncthreads();
+    for (uint32_t d = lid; d < 128u; d += NS) {
+        const float q = __fdiv_rn(sh_mu[d], fmaxf(mus, 1e-30f));
+        const float u = fminf(fmaxf(rintf(q) + 8.0f, 0.0f), 15.0f);
+        sh_u[d] = (uint32_t)u;
+        sh_r[d] = __fsub_rn(hp(r, d), __fmul_rn(mus, u - 8.0f));
+    }
+    __syncthreads();
+    /* std of the residual, normalised f16 row */
+    if (lid < 64u) sh_red[lid] = __fadd_rn(sh_r[lid], sh_r[lid + 64u]);
+    __syncthreads();
+    seal_tree64(sh_red, lid);
+    const float mean = __fmul_rn(sh_red[0], 0.0078125f);
+    __syncthreads();
+    if (lid < 64u) {
+        const float e0 = __fsub_rn(sh_r[lid], mean), e1 = __fsub_rn(sh_r[lid + 64u], mean);
+        sh_red[lid] = __fadd_rn(__fmul_rn(e0, e0), __fmul_rn(e1, e1));
+    }
+    __syncthreads();
+    seal_tree64(sh_red, lid);
+    const float sd = fmaxf(__fsqrt_rn(__fmul_rn(sh_red[0], 0.0078125f)), 1e-12f);
+    const float inv = __fdiv_rn(2.0f, sd);
+    for (uint32_t d = lid; d < 128u; d += NS) sh_w[d] = __float2half_rn(__fmul_rn(sh_r[d], inv));
+
+    /* two-pass tail-biting Viterbi */
+    half cbr[NP];
+    #pragma unroll
+    for (uint32_t p = 0u; p < NP; p++) {
+        const uint32_t idx = p * NS + lid, w = c[idx >> 1u];
+        cbr[p] = __ushort_as_half((uint16_t)((idx & 1u) ? (w >> 16u) : (w & 0xffffu)));
+    }
+    auto hist_at = [&](uint32_t t, uint32_t s) {
+        return (sh_hist[(t / PER) * NS + s] >> ((t % PER) * NB)) & (NP - 1u);
+    };
+    for (uint32_t pass = 0u; pass < 2u; pass++) {
+        __syncthreads();
+        sh_cost[0][lid] = __ushort_as_half((uint16_t)((pass == 0u || sh_sel == lid) ? 0u : 0x7c00u));
+        __syncthreads();
+        uint32_t hw = 0u;
+        for (uint32_t t = 0u; t < 128u; t++) {
+            const half x = sh_w[pass ? 127u - t : ((63u - t) & 127u)];
+            const uint32_t cur = t & 1u;
+            uint32_t best = 0xFFFFFFFFu;
+            #pragma unroll
+            for (uint32_t p = 0u; p < NP; p++) {
+                const half delta = __hsub(x, cbr[p]);
+                const half v = __hfma(delta, delta, sh_cost[cur][(p * NS + lid) >> NB]);
+                best = min(best, ((uint32_t)__half_as_ushort(v) << NB) | p);
+            }
+            sh_cost[cur ^ 1u][lid] = __ushort_as_half((uint16_t)(best >> NB));
+            hw |= (best & (NP - 1u)) << ((t % PER) * NB);
+            if (t % PER == PER - 1u) {
+                sh_hist[(t / PER) * NS + lid] = hw;
+                hw = 0u;
+            }
+            __syncthreads();
+        }
+        if (pass == 0u) {
+            sh_ured[lid] = (uint32_t)__half_as_ushort(sh_cost[0][lid]) * NS + lid;
+            __syncthreads();
+            for (uint32_t n = NS / 2u; n > 0u; n >>= 1u) {
+                if (lid < n) sh_ured[lid] = min(sh_ured[lid], sh_ured[lid + n]);
+                __syncthreads();
+            }
+            if (lid == 0u) {
+                uint32_t s = sh_ured[0] & (NS - 1u);
+                for (int t = 127; t >= 64; t--) s = (hist_at((uint32_t)t, s) * NS + s) >> NB;
+                sh_sel = s;
+            }
+        } else if (lid == 0u) {
+            uint32_t s = sh_sel;
+            for (uint32_t d = 0u; d < 128u; d++) {
+                sh_sym[d] = (uint8_t)(s & (NP - 1u));
+                s = (hist_at(127u - d, s) * NS + s) >> NB;
+            }
+        }
+    }
+    __syncthreads();
+
+    uint32_t *blk = c + blk_off + (uint64_t)b * blk_w, *row = blk + r * row_w, *rec = blk + 16u * row_w;
+    if (lid < 4u * NB) {
+        uint32_t w = 0u;
+        for (uint32_t e = 0u; e < PER; e++) w |= (uint32_t)sh_sym[lid * PER + e] << (e * NB);
+        row[gs * 4u * NB + lid] = w;
+    }
+    if (lid == 0u) row[16u * NB + gs] = __float_as_uint(bf16_round_cu(__fmul_rn(sd, 0.5f)));
+    if (r == 0u) {
+        if (lid < 16u) {
+            uint32_t w = 0u;
+            for (uint32_t e = 0u; e < 8u; e++) w |= sh_u[lid * 8u + e] << (4u * e);
+            rec[gs * 16u + lid] = w;
+        }
+        if (lid == 0u) rec[64u + gs] = __float_as_uint(mus);
+    }
+}
+
 /* Unified GQA-8 FlashAttention kernel (head_dim=256, n_head=8*n_head_kv):
  * Handles BOTH QSA sparse (SPARSE=true) and dense causal/bidir (SPARSE=false),
  * BOTH prefill single-pass (SPLIT_K=false) and split-K decode/verify (SPLIT_K=true),
- * and F16 / Q8_0 / Q4_0 KV caches. 8 warps = 8 Q heads per KV head, 16-key half2 tile in smem. */
-template <bool SPARSE, bool SPLIT_K, bool PAGED>
+ * and F16 / Q8_0 / Q4_0 KV caches, or SealKV (SEAL_K / SEAL_V bits, 0 = off). 8 warps = 8 Q heads per KV head, 16-key half2 tile in smem. */
+template <bool SPARSE, bool SPLIT_K, bool PAGED, uint32_t SEAL_K = 0u, uint32_t SEAL_V = 0u>
 __global__ void __launch_bounds__(256, 3)
 k_attn_gqa8(float * __restrict__ y, const float * __restrict__ q,
             const float * __restrict__ qg, const uint32_t * __restrict__ kc,
@@ -1509,9 +1750,11 @@ k_attn_gqa8(float * __restrict__ y, const float * __restrict__ q,
             uint32_t pos0, uint32_t n_tok, uint32_t n_head, uint32_t n_head_kv,
             uint32_t qg_stride, uint32_t n_spans, uint32_t span_keys,
             uint32_t k_type, uint32_t v_type, uint32_t k_row_bytes, uint32_t v_row_bytes,
-            int bidir, const p36_cu_step_args * __restrict__ step) {
+            int bidir, const p36_cu_step_args * __restrict__ step,
+            uint32_t bound, uint32_t ring, uint32_t sink) {
     if (step) {
         pos0 = step->pos0;
+        if (SEAL_K) bound = seal_bound_cu(pos0, sink);
         if (!SPARSE && SPLIT_K) span_keys = step->dense_span_keys;
     }
     const uint32_t BK = 16u, HD = 256u;
@@ -1553,6 +1796,14 @@ k_attn_gqa8(float * __restrict__ y, const float * __restrict__ q,
     float4 q1 = *reinterpret_cast<const float4 *>(q + q_base + d1);
     q0.x *= 0.0625f; q0.y *= 0.0625f; q0.z *= 0.0625f; q0.w *= 0.0625f;
     q1.x *= 0.0625f; q1.y *= 0.0625f; q1.z *= 0.0625f; q1.w *= 0.0625f;
+    __shared__ half sh_cb[SEAL_K ? 1024u : 1u];
+    if (SEAL_K) {
+        q0 = rht_mul_cu(wht128_cu(q0, lane), kc, kvh, 0u, lane);
+        q1 = rht_mul_cu(wht128_cu(q1, lane), kc, kvh, 1u, lane);
+        #pragma unroll
+        for (uint32_t i = lid; i < 512u; i += 256u) *reinterpret_cast<uint32_t *>(&sh_cb[2u * i]) = __ldg(kc + i);
+        __syncthreads();
+    }
     half2 qh0 = __floats2half2_rn(q0.x, q0.y), qh1 = __floats2half2_rn(q0.z, q0.w);
     half2 qh2 = __floats2half2_rn(q1.x, q1.y), qh3 = __floats2half2_rn(q1.z, q1.w);
 
@@ -1609,8 +1860,13 @@ k_attn_gqa8(float * __restrict__ y, const float * __restrict__ q,
                                              : ((n_full_blk << 2u) + (k_idx - blk_toks));
                 }
             }
-            stage_one(kc, sh_k, k_type, k_row_bytes, key);
-            stage_one(vc, sh_v, v_type, v_row_bytes, key);
+            if (SEAL_K) {
+                seal_stage_cu<SEAL_K ? SEAL_K : 4u>(kc, sh_k + sidx, sh_cb, key, kvh, st_seg, bound, ring, sink);
+                seal_stage_cu<SEAL_V ? SEAL_V : 2u>(vc, sh_v + sidx, sh_cb, key, kvh, st_seg, bound, ring, sink);
+            } else {
+                stage_one(kc, sh_k, k_type, k_row_bytes, key);
+                stage_one(vc, sh_v, v_type, v_row_bytes, key);
+            }
         } else {
             #pragma unroll
             for (uint32_t c = 0u; c < 8u; c++) {
@@ -1666,6 +1922,10 @@ k_attn_gqa8(float * __restrict__ y, const float * __restrict__ q,
         __syncthreads();
     }
 
+    if (SEAL_K) {
+        acc0 = wht128_cu(rht_mul_cu(acc0, kc, kvh, 0u, lane), lane);
+        acc1 = wht128_cu(rht_mul_cu(acc1, kc, kvh, 1u, lane), lane);
+    }
     if (SPLIT_K) {
         uint32_t pstride = HD + 2u;
         uint64_t pbase = ((uint64_t)(tok * n_head + h) * n_spans + span) * pstride;
@@ -3968,11 +4228,57 @@ extern "C" int p36_cu_qsa_select_blocks(float *scores_buf, uint32_t *sel_blk, co
     return 1;
 }
 
+/* KV types 3 = sealkv4, 4 = sealkv2 (p36_kv_cache_type). */
+template <bool SPLIT_K, uint32_t KB, uint32_t VB>
+static void seal_attn_launch(const float *q, const float *qg, const void *kc, const void *vc, const uint32_t *sel,
+                             float *y, uint32_t pos0, uint32_t n_tok, uint32_t n_head, uint32_t n_head_kv,
+                             uint32_t qg_stride, uint32_t n_spans, uint32_t span_keys,
+                             const uint32_t *seal, const p36_cu_step_args *st) {
+    k_attn_gqa8<true, SPLIT_K, false, KB, VB><<<dim3(n_head_kv, n_tok, n_spans), 256u, 0, g.stream>>>(
+        y, q, qg, (const uint32_t *)kc, (const uint32_t *)vc, sel, NULL, pos0, n_tok, n_head, n_head_kv,
+        qg_stride, n_spans, span_keys, 0u, 0u, 0u, 0u, 0, st, seal[0], seal[1], seal[2]);
+}
+
+template <bool SPLIT_K>
+static void seal_attn(const float *q, const float *qg, const void *kc, const void *vc, const uint32_t *sel,
+                      float *y, uint32_t pos0, uint32_t n_tok, uint32_t n_head, uint32_t n_head_kv,
+                      uint32_t qg_stride, uint32_t n_spans, uint32_t span_keys, uint32_t k_type, uint32_t v_type,
+                      const uint32_t *seal, const p36_cu_step_args *st) {
+    auto *fn = k_type == 3u ? (v_type == 3u ? seal_attn_launch<SPLIT_K, 4u, 4u> : seal_attn_launch<SPLIT_K, 4u, 2u>)
+                            : (v_type == 3u ? seal_attn_launch<SPLIT_K, 2u, 4u> : seal_attn_launch<SPLIT_K, 2u, 2u>);
+    fn(q, qg, kc, vc, sel, y, pos0, n_tok, n_head, n_head_kv, qg_stride, n_spans, span_keys, seal, st);
+}
+
+extern "C" int p36_cu_sealkv_store(void *k_cache, void *v_cache, const float *k_in, const float *v_in,
+                                   uint32_t pos0, uint32_t n_tok, uint32_t sink, uint32_t ring) {
+    SET_DEV();
+    prof_begin();
+    k_sealkv_store<<<dim3(n_tok, 2u, 2u), 64u, 0, g.stream>>>(
+        k_in, v_in, (uint32_t *)k_cache, (uint32_t *)v_cache, pos0, sink, ring, g.capturing ? g.d_step : NULL);
+    CHK(cudaGetLastError());
+    prof_end(P_QSA);
+    return 1;
+}
+
+extern "C" int p36_cu_sealkv_seal(void *cache, uint32_t bits, uint32_t blk0, uint32_t n_blk, uint32_t sink,
+                                  uint32_t ring, uint32_t row_w, uint32_t blk_w, uint32_t blk_off) {
+    SET_DEV();
+    prof_begin();
+    if (bits == 4u)
+        k_sealkv_seal<4u><<<dim3(n_blk, 4u, 16u), 64u, 0, g.stream>>>((uint32_t *)cache, blk0, sink, ring, row_w, blk_w, blk_off);
+    else
+        k_sealkv_seal<2u><<<dim3(n_blk, 4u, 16u), 256u, 0, g.stream>>>((uint32_t *)cache, blk0, sink, ring, row_w, blk_w, blk_off);
+    CHK(cudaGetLastError());
+    prof_end(P_QSA);
+    return 1;
+}
+
 extern "C" int p36_cu_qsa_attn(float *attn_out, const float *attn_q, const float *attn_qg,
                                const void *k_cache, const void *v_cache, const uint32_t *sel_blk,
                                uint32_t pos0, uint32_t n_tok, uint32_t n_head, uint32_t n_head_kv,
                                uint32_t head_dim, uint32_t k_type, uint32_t v_type,
-                               uint32_t k_row_bytes, uint32_t v_row_bytes, uint32_t split_k, int paged) {
+                               uint32_t k_row_bytes, uint32_t v_row_bytes, uint32_t split_k, int paged,
+                               const uint32_t *seal) {
     if (head_dim != 256u || n_head != n_head_kv * 8u) return 0;
     SET_DEV();
     prof_begin();
@@ -3984,16 +4290,19 @@ extern "C" int p36_cu_qsa_attn(float *attn_out, const float *attn_q, const float
         const uint32_t span_keys = (((2051u + n_spans - 1u) / n_spans) + 3u) & ~3u;
         const uint64_t need = (uint64_t)split_tok_cap * n_head * n_spans * (head_dim + 2u) * sizeof(float);
         if (!ensure_bytes((void **)&g.attn_part, &g.attn_part_bytes, need)) return 0;
-        if (paged)
+        if (seal)
+            seal_attn<true>(attn_q, attn_qg, k_cache, v_cache, sel_blk, g.attn_part, pos0, n_tok, n_head, n_head_kv,
+                            qg_stride, n_spans, span_keys, k_type, v_type, seal, st);
+        else if (paged)
             k_attn_gqa8<true, true, true><<<dim3(n_head_kv, n_tok, n_spans), 256u, 0, g.stream>>>(
                 g.attn_part, attn_q, attn_qg, (const uint32_t *)k_cache, (const uint32_t *)v_cache,
                 sel_blk, NULL, pos0, n_tok, n_head, n_head_kv, qg_stride, n_spans, span_keys,
-                k_type, v_type, k_row_bytes, v_row_bytes, 0, st);
+                k_type, v_type, k_row_bytes, v_row_bytes, 0, st, 0u, 0u, 0u);
         else
             k_attn_gqa8<true, true, false><<<dim3(n_head_kv, n_tok, n_spans), 256u, 0, g.stream>>>(
                 g.attn_part, attn_q, attn_qg, (const uint32_t *)k_cache, (const uint32_t *)v_cache,
                 sel_blk, NULL, pos0, n_tok, n_head, n_head_kv, qg_stride, n_spans, span_keys,
-                k_type, v_type, k_row_bytes, v_row_bytes, 0, st);
+                k_type, v_type, k_row_bytes, v_row_bytes, 0, st, 0u, 0u, 0u);
         uint32_t p_last = pos0 + n_tok - 1u;
         uint32_t n_full = (p_last + 1u) >> 2u;
         uint32_t n_sel = n_full < 512u ? n_full : 512u;
@@ -4002,16 +4311,19 @@ extern "C" int p36_cu_qsa_attn(float *attn_out, const float *attn_q, const float
             g.attn_part, attn_qg, NULL, attn_out, pos0, n_head, head_dim, n_spans,
             qg_stride, st ? 0xFFFFFFFEu : (n_sel_tok << 1u), span_keys, st);
     } else {
-        if (paged)
+        if (seal)
+            seal_attn<false>(attn_q, attn_qg, k_cache, v_cache, sel_blk, attn_out, pos0, n_tok, n_head, n_head_kv,
+                             qg_stride, 1u, 0u, k_type, v_type, seal, st);
+        else if (paged)
             k_attn_gqa8<true, false, true><<<dim3(n_head_kv, n_tok), 256u, 0, g.stream>>>(
                 attn_out, attn_q, attn_qg, (const uint32_t *)k_cache, (const uint32_t *)v_cache,
                 sel_blk, NULL, pos0, n_tok, n_head, n_head_kv, qg_stride, 1u, 0u,
-                k_type, v_type, k_row_bytes, v_row_bytes, 0, st);
+                k_type, v_type, k_row_bytes, v_row_bytes, 0, st, 0u, 0u, 0u);
         else
             k_attn_gqa8<true, false, false><<<dim3(n_head_kv, n_tok), 256u, 0, g.stream>>>(
                 attn_out, attn_q, attn_qg, (const uint32_t *)k_cache, (const uint32_t *)v_cache,
                 sel_blk, NULL, pos0, n_tok, n_head, n_head_kv, qg_stride, 1u, 0u,
-                k_type, v_type, k_row_bytes, v_row_bytes, 0, st);
+                k_type, v_type, k_row_bytes, v_row_bytes, 0, st, 0u, 0u, 0u);
     }
     CHK(cudaGetLastError());
     prof_end(P_QSA);
@@ -4037,7 +4349,7 @@ extern "C" int p36_cu_attn_dense(float *attn_out, const float *attn_q, const flo
         k_attn_gqa8<false, true, false><<<dim3(n_head_kv, n_tok, n_spans), 256u, 0, g.stream>>>(
             g.attn_part, attn_q, attn_qg, (const uint32_t *)k_cache, (const uint32_t *)v_cache,
             NULL, sinks, pos0, n_tok, n_head, n_head_kv, qg_stride, n_spans, span_keys,
-            k_type, v_type, k_row_bytes, v_row_bytes, bidir, st);
+            k_type, v_type, k_row_bytes, v_row_bytes, bidir, st, 0u, 0u, 0u);
         uint32_t has_sinks = (sinks ? 1u : 0u) | (bidir ? (kv_max << 1u) : 0u);
         k_attn_combine<<<dim3(n_head, n_tok), 256u, 0, g.stream>>>(
             g.attn_part, attn_qg, sinks, attn_out, pos0, n_head, head_dim, n_spans,
@@ -4046,7 +4358,7 @@ extern "C" int p36_cu_attn_dense(float *attn_out, const float *attn_q, const flo
         k_attn_gqa8<false, false, false><<<dim3(n_head_kv, n_tok), 256u, 0, g.stream>>>(
             attn_out, attn_q, attn_qg, (const uint32_t *)k_cache, (const uint32_t *)v_cache,
             NULL, sinks, pos0, n_tok, n_head, n_head_kv, qg_stride, 1u, 0u,
-            k_type, v_type, k_row_bytes, v_row_bytes, bidir, st);
+            k_type, v_type, k_row_bytes, v_row_bytes, bidir, st, 0u, 0u, 0u);
     }
     CHK(cudaGetLastError());
     prof_end(P_ATTN);

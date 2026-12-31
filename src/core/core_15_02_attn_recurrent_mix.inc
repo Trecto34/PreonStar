@@ -116,6 +116,28 @@ static bool p36_vulkan_store_kv_rows_dst(const p36_model *m,
                                         cache->v_row_bytes) != 0;
 }
 
+/* SealKV: seal the blocks that left the window during a forward: [bound(pos0), bound(pos0 + n_tok)). */
+static bool p36_vulkan_sealkv_seal(p36_vulkan_full_attn_cache *cache, uint32_t il, uint32_t pos0, uint32_t n_tok) {
+    const uint32_t b0 = p36_sealkv_bound(pos0), b1 = p36_sealkv_bound(pos0 + n_tok);
+    if (b1 > b0) {
+        const uint32_t blk0 = (b0 - P36_SEALKV_SINK) / P36_SEALKV_BLOCK;
+        const uint32_t nblk = (b1 - b0) / P36_SEALKV_BLOCK;
+        const uint32_t blk_off = p36_sealkv_blk_off(cache->ring);
+        if (!p36_gpu_sealkv_seal_tensor(cache->k, p36_sealkv_bits(cache->type_k), blk0, nblk,
+                                        P36_SEALKV_SINK, cache->ring,
+                                        p36_sealkv_row_words(cache->type_k),
+                                        p36_sealkv_blk_words(cache->type_k), blk_off) ||
+            !p36_gpu_sealkv_seal_tensor(cache->v, p36_sealkv_bits(cache->type_v), blk0, nblk,
+                                        P36_SEALKV_SINK, cache->ring,
+                                        p36_sealkv_row_words(cache->type_v),
+                                        p36_sealkv_blk_words(cache->type_v), blk_off)) {
+            fprintf(stderr, "p36: SealKV seal failed at layer=%u blocks=[%u,%u)\n", il, blk0, blk0 + nblk);
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Norm + RoPE + KV store (or staged MFlashKV / SealKV store) for K and V projections. */
 static bool p36_vulkan_store_kv_rows(p36_vulkan_runtime *rt,
                                      const p36_model *m,
@@ -413,24 +435,7 @@ static bool p36_full_attn_core_vulkan(p36_vulkan_runtime *rt,
         return false;
     }
     if (sealkv) {
-        /* Seal the blocks that left the window during this forward: [bound(pos0), bound(end)). */
-        const uint32_t b0 = p36_sealkv_bound(pos0), b1 = p36_sealkv_bound(pos0 + n_tok);
-        if (b1 > b0) {
-            const uint32_t blk0 = (b0 - P36_SEALKV_SINK) / P36_SEALKV_BLOCK;
-            const uint32_t nblk = (b1 - b0) / P36_SEALKV_BLOCK;
-            const uint32_t blk_off = p36_sealkv_blk_off(cache->ring);
-            if (!p36_gpu_sealkv_seal_tensor(cache->k, p36_sealkv_bits(cache->type_k), blk0, nblk,
-                                            P36_SEALKV_SINK, cache->ring,
-                                            p36_sealkv_row_words(cache->type_k),
-                                            p36_sealkv_blk_words(cache->type_k), blk_off) ||
-                !p36_gpu_sealkv_seal_tensor(cache->v, p36_sealkv_bits(cache->type_v), blk0, nblk,
-                                            P36_SEALKV_SINK, cache->ring,
-                                            p36_sealkv_row_words(cache->type_v),
-                                            p36_sealkv_blk_words(cache->type_v), blk_off)) {
-                fprintf(stderr, "p36: SealKV seal failed at layer=%u blocks=[%u,%u)\n", il, blk0, blk0 + nblk);
-                return false;
-            }
-        }
+        if (!rt->sealkv_defer && !p36_vulkan_sealkv_seal(cache, il, pos0, n_tok)) return false;
         /* Diagnostic (P36_SEALKV_DUMP, parity vs tests/sealkv/sealkv_ref.py): the whole cache
          * tensors of each layer after the first chunk. */
         const char *dpos = getenv("P36_SEALKV_DUMP_POS");   /* also q, gate, output at that pos0 */
