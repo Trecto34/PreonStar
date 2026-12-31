@@ -1,6 +1,7 @@
 # SealKV: compressed KV cache for long context
 
-SealKV is an optional KV cache format for Qwen4 models on the Vulkan backend.
+SealKV is an optional KV cache format for Qwen4 models on the Vulkan and
+`--cuda` backends, also with `--qpool`.
 It stores sealed keys and values in 2 to 4 bits per value. It approximately
 halves the KV memory per token, compared with the default `q8_0`/`q4_0` cache.
 Use it when you need more context than the default cache allows.
