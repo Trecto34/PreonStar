@@ -18,6 +18,8 @@
   default `bcq.json` does not use it. After the download, the script prints the command that gets it.
 - `p36-server --plan`, `--ctx auto` and `--auto` now count the shards in the `experts/` and `layers/` folders of a BCQ pack. Before,
   they left out about 10 GiB of weights, so the maximum safe `--ctx` was too high. An explicit `--ctx` still starts as before.
+- The current `unsloth/Qwen4-35B-A3B-GGUF` files load (`expected 881 tensors, got 911`). They have the draft head inside as block 40,
+  which is not used and not loaded into GPU memory, and `ple_conv1d` as F16, which the loader now converts to BF16.
 
 ## v2026.12.30 — BCQ v4 packs, CUDA vision, and `--qpool` images and caching (#76, #77)
 
