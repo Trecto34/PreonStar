@@ -87,8 +87,9 @@ void main(void) {
     const uint a_swz = (r_lo >> 2u) & 7u;
     const uint a_dst_a0 = r_lo * KK + ((kk_a + 0u) ^ a_swz);
     const uint a_dst_a1 = r_lo * KK + ((kk_a + 1u) ^ a_swz);
-    const uint a_dst_b0 = a_dst_a0 + BM / 2u * KK;
-    const uint a_dst_b1 = a_dst_a1 + BM / 2u * KK;
+    const uint b_swz = ((r_lo + BM / 2u) >> 2u) & 7u;   /* == a_swz only for the 128-row tile */
+    const uint a_dst_b0 = (r_lo + BM / 2u) * KK + ((kk_a + 0u) ^ b_swz);
+    const uint a_dst_b1 = (r_lo + BM / 2u) * KK + ((kk_a + 1u) ^ b_swz);
 
     const uint LPR = pc.lpr;        /* 32 or 16 */
     const uint nl = pc.K >> 5u;     /* K / 32 */
