@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **BCQ v4 packs with `--cuda`.** The CUDA expert kernels now read the 2x2 matrices of a v4 pack, in decode and in Tensor Core prefill.
+  On real v4 weights, an RTX 3080 agrees with the NumPy decoder to 7.4e-4 relative error. `--cuda --qpool` with a v4 pack also
+  runs with a BC-250 Vulkan worker (MTP, two sessions, images).
 - `scripts/download_model.sh qwen4-bcq` now downloads the BCQ v4 pack Qwen4-35B-A3B-BCQ-M into `gguf/Qwen4-35B-A3B-BCQ-M`. Before, it
   downloaded Qwen4-35B-A3B-BCQ v3.0; that folder is not changed. The Qwen4 profiles in `preonstar.example.toml` use the new folder.
 - `scripts/download_model.sh qwen4-bcq*` no longer downloads the optional Q8_0 PLE table (`ple/ple_ngram_q8_0.gguf`, 20.27 GiB). The

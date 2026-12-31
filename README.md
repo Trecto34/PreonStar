@@ -116,15 +116,15 @@ make -j"$(nproc)" WITH_CUDA=1
 Split **Qwen4-35B-A3B BCQ** layers between a server coordinator (`--qpool`) and a stage worker (`p36-stage --qwen4`):
 
 ```sh
-# 0. On both machines: get a v3 pack (--cuda cannot load BCQ v4)
-hf download Trecto/Qwen4-35B-A3B-BCQ --revision v3.0 --local-dir gguf/Qwen4-35B-A3B-BCQ
+# 0. On both machines: get the BCQ v4 pack
+./scripts/download_model.sh qwen4-bcq
 
 # 1. Start the worker on machine B (layers 20..40 + LM head + MTP)
 ./p36-stage --qwen4 --role worker --listen 0.0.0.0 9921 \
-  -m gguf/Qwen4-35B-A3B-BCQ --range 20 40 --ctx 65536 --sessions 4
+  -m gguf/Qwen4-35B-A3B-BCQ-M --range 20 40 --ctx 65536 --sessions 4
 
 # 2. Start the server on machine A (layers 0..20, using --vulkan or --cuda)
-./p36-server --cuda -m gguf/Qwen4-35B-A3B-BCQ \
+./p36-server --cuda -m gguf/Qwen4-35B-A3B-BCQ-M \
   --qpool WORKER_IP:9921 --qpool-cuts 20 --ctx 65536 --qpool-mtp on
 ```
 

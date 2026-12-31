@@ -131,7 +131,7 @@ mmap'd from disk) and optionally the MTP draft head. The Inkling-2 pack bundles
 the Adaptive-Harmonic Orbit-2 sidecar. Each model card states the minimum
 PreonStar commit. The bucketed-head v3.0 packs need `4882b3d` (tag `bcq-v3.0`),
 the Inkling-2 pack needs `022569d`, the Muse-Glimmer pack needs `v2026.12.27`,
-and BCQ v4 packs need `v2026.12.30` and Vulkan. Download one with
+and BCQ v4 packs need `v2026.12.30` (a later build for `--cuda`). Download one with
 `hf download <repo> --local-dir <dir>` and pass the directory to `-m`.
 
 ## Muse-Glimmer-1.5-30B (`muse_glimmer`)

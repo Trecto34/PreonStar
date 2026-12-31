@@ -2237,9 +2237,45 @@ __device__ __forceinline__ float moe_scale_val(const uint32_t * __restrict__ w1,
     return (float)q * __half2float(__ushort_as_half((uint16_t)((row & 1u) ? (h >> 16u) : h)));
 }
 
-__device__ __forceinline__ float moe_dot_pv_smem(uint4 w, const uint4 xv[8], uint32_t hv, uint32_t hv2,
+/* Scale step of a pair codec (pv2, pv25, pv3). v3: one scalar in .x. BCQ v4: the group byte picks a 2x2 matrix, and
+ * pair = srow * M[byte] * codebook[code]; the result is srow * (M00, M10, M01, M11). Table layout: P36_BCQ_CB_V4_WORDS. */
+template <bool V4>
+__device__ __forceinline__ float4 moe_scale_pv(const uint32_t * __restrict__ w1, const uint32_t * __restrict__ cb, uint32_t cid,
+                                               uint32_t base_sc, uint32_t row, uint32_t g_, uint32_t ng, uint32_t rows, bool u8) {
+    if (!V4) return make_float4(moe_scale_val(w1, base_sc, row, g_, ng, rows, u8), 0.0f, 0.0f, 0.0f);
+    const uint32_t qb = (base_sc << 2u) + row * ng + g_;
+    const uint32_t sb = (base_sc << 2u) + rows * ng + row * 2u;
+    const uint32_t q = (__ldg(w1 + (qb >> 2u)) >> ((qb & 3u) << 3u)) & 0xffu;
+    const uint32_t h = __ldg(w1 + (sb >> 2u));
+    const float srow = __half2float(__ushort_as_half((uint16_t)((row & 1u) ? (h >> 16u) : h)));
+    const uint2 m = __ldg(reinterpret_cast<const uint2 *>(cb + 192u + ((cid - 2u) << 9u) + (q << 1u)));
+    const half2 c0 = unpack_h2(m.x), c1 = unpack_h2(m.y);
+    return make_float4(srow * __half2float(c0.x), srow * __half2float(c0.y), srow * __half2float(c1.x), srow * __half2float(c1.y));
+}
+
+/* Scaled dot product from the four lane sums: a = sum(v * x), b = sum(v * x.yx) (v4 only). */
+template <bool V4>
+__device__ __forceinline__ float moe_dot_pv_scale(float4 s, const half2 a[4], const half2 b[4]) {
+    if (!V4)
+        return s.x * ((__half2float(a[0].x) + __half2float(a[0].y)) + (__half2float(a[1].x) + __half2float(a[1].y))
+                    + (__half2float(a[2].x) + __half2float(a[2].y)) + (__half2float(a[3].x) + __half2float(a[3].y)));
+    auto sx = [](const half2 *v) { return (__half2float(v[0].x) + __half2float(v[1].x)) + (__half2float(v[2].x) + __half2float(v[3].x)); };
+    auto sy = [](const half2 *v) { return (__half2float(v[0].y) + __half2float(v[1].y)) + (__half2float(v[2].y) + __half2float(v[3].y)); };
+    return s.x * sx(a) + s.w * sy(a) + s.y * sx(b) + s.z * sy(b);
+}
+
+template <bool V4>
+__device__ __forceinline__ void moe_acc_pv(half2 &a, half2 &b, uint32_t v, uint32_t x) {
+    a = __hfma2(unpack_h2(v), unpack_h2(x), a);
+    if (V4) b = __hfma2(unpack_h2(v), unpack_h2((x >> 16u) | (x << 16u)), b);
+}
+
+template <bool V4>
+__device__ __forceinline__ float moe_dot_pv_smem(float4 s, uint4 w, const uint4 xv[8], uint32_t hv, uint32_t hv2,
                                                  const uint32_t *sh_pv3) {
-    half2 a0 = unpack_h2(0u), a1 = unpack_h2(0u), a2 = unpack_h2(0u), a3 = unpack_h2(0u);
+    half2 a[4], b[4];
+    #pragma unroll
+    for (uint32_t i = 0u; i < 4u; i++) a[i] = b[i] = unpack_h2(0u);
     uint32_t wa[4] = { w.x, w.y, w.z, w.w };
     #pragma unroll
     for (uint32_t q = 0u; q < 4u; q++) {
@@ -2252,18 +2288,20 @@ __device__ __forceinline__ float moe_dot_pv_smem(uint4 w, const uint4 xv[8], uin
             uint32_t i1 = ((wq >> (4u*(p0+1u))) & 15u) | (((hv >> (b0+1u)) & 1u) << 4u) | (((hv2 >> (b0+1u)) & 1u) << 5u);
             uint32_t i2 = ((wq >> (4u*(p0+2u))) & 15u) | (((hv >> (b0+2u)) & 1u) << 4u) | (((hv2 >> (b0+2u)) & 1u) << 5u);
             uint32_t i3 = ((wq >> (4u*(p0+3u))) & 15u) | (((hv >> (b0+3u)) & 1u) << 4u) | (((hv2 >> (b0+3u)) & 1u) << 5u);
-            a0 = __hfma2(unpack_h2(sh_pv3[i0]), unpack_h2(x.x), a0);
-            a1 = __hfma2(unpack_h2(sh_pv3[i1]), unpack_h2(x.y), a1);
-            a2 = __hfma2(unpack_h2(sh_pv3[i2]), unpack_h2(x.z), a2);
-            a3 = __hfma2(unpack_h2(sh_pv3[i3]), unpack_h2(x.w), a3);
+            moe_acc_pv<V4>(a[0], b[0], sh_pv3[i0], x.x);
+            moe_acc_pv<V4>(a[1], b[1], sh_pv3[i1], x.y);
+            moe_acc_pv<V4>(a[2], b[2], sh_pv3[i2], x.z);
+            moe_acc_pv<V4>(a[3], b[3], sh_pv3[i3], x.w);
         }
     }
-    return (__half2float(a0.x) + __half2float(a0.y)) + (__half2float(a1.x) + __half2float(a1.y))
-         + (__half2float(a2.x) + __half2float(a2.y)) + (__half2float(a3.x) + __half2float(a3.y));
+    return moe_dot_pv_scale<V4>(s, a, b);
 }
 
-__device__ __forceinline__ float moe_dot_pv_reg(uint4 w, const uint4 xv[8], uint32_t hv, uint32_t cbreg, bool has_hi) {
-    half2 a0 = unpack_h2(0u), a1 = unpack_h2(0u), a2 = unpack_h2(0u), a3 = unpack_h2(0u);
+template <bool V4>
+__device__ __forceinline__ float moe_dot_pv_reg(float4 s, uint4 w, const uint4 xv[8], uint32_t hv, uint32_t cbreg, bool has_hi) {
+    half2 a[4], b[4];
+    #pragma unroll
+    for (uint32_t i = 0u; i < 4u; i++) a[i] = b[i] = unpack_h2(0u);
     uint32_t wa[4] = { w.x, w.y, w.z, w.w };
     #pragma unroll
     for (uint32_t q = 0u; q < 4u; q++) {
@@ -2276,14 +2314,13 @@ __device__ __forceinline__ float moe_dot_pv_reg(uint4 w, const uint4 xv[8], uint
             uint32_t i1 = ((wq >> (4u*(p0+1u))) & 15u) | (has_hi ? (((hv >> (b0+1u)) & 1u) << 4u) : 0u);
             uint32_t i2 = ((wq >> (4u*(p0+2u))) & 15u) | (has_hi ? (((hv >> (b0+2u)) & 1u) << 4u) : 0u);
             uint32_t i3 = ((wq >> (4u*(p0+3u))) & 15u) | (has_hi ? (((hv >> (b0+3u)) & 1u) << 4u) : 0u);
-            a0 = __hfma2(unpack_h2(__shfl_sync(0xffffffffu, cbreg, i0)), unpack_h2(x.x), a0);
-            a1 = __hfma2(unpack_h2(__shfl_sync(0xffffffffu, cbreg, i1)), unpack_h2(x.y), a1);
-            a2 = __hfma2(unpack_h2(__shfl_sync(0xffffffffu, cbreg, i2)), unpack_h2(x.z), a2);
-            a3 = __hfma2(unpack_h2(__shfl_sync(0xffffffffu, cbreg, i3)), unpack_h2(x.w), a3);
+            moe_acc_pv<V4>(a[0], b[0], __shfl_sync(0xffffffffu, cbreg, i0), x.x);
+            moe_acc_pv<V4>(a[1], b[1], __shfl_sync(0xffffffffu, cbreg, i1), x.y);
+            moe_acc_pv<V4>(a[2], b[2], __shfl_sync(0xffffffffu, cbreg, i2), x.z);
+            moe_acc_pv<V4>(a[3], b[3], __shfl_sync(0xffffffffu, cbreg, i3), x.w);
         }
     }
-    return (__half2float(a0.x) + __half2float(a0.y)) + (__half2float(a1.x) + __half2float(a1.y))
-         + (__half2float(a2.x) + __half2float(a2.y)) + (__half2float(a3.x) + __half2float(a3.y));
+    return moe_dot_pv_scale<V4>(s, a, b);
 }
 
 __device__ __forceinline__ float moe_dot_nf4_reg(uint4 w, const uint4 xv[4], uint32_t cbreg) {
@@ -2307,6 +2344,7 @@ __device__ __forceinline__ float moe_dot_nf4_reg(uint4 w, const uint4 xv[4], uin
 }
 
 /* Native CUDA MoE gate_up decode kernel (also portable fallback on SM < 8.0). */
+template <bool V4>
 __global__ void k_moe_gu_dec(const uint4 * __restrict__ w4, const uint32_t * __restrict__ et,
                              const uint32_t * __restrict__ topk_ids, const uint4 * __restrict__ x4,
                              float * __restrict__ act, const uint32_t * __restrict__ cb,
@@ -2348,16 +2386,16 @@ __global__ void k_moe_gu_dec(const uint4 * __restrict__ w4, const uint32_t * __r
             uint4 wu = __ldg(w4 + bw4 + r_up * nl + li);
             uint32_t hvg = has_hi ? __ldg(w1 + base_w + hi_w + r * nl + li) : 0u;
             uint32_t hvu = has_hi ? __ldg(w1 + base_w + hi_w + r_up * nl + li) : 0u;
-            float sg = moe_scale_val(w1, base_sc, r, li >> 1u, ng, srows, u8sc);
-            float su = moe_scale_val(w1, base_sc, r_up, li >> 1u, ng, srows, u8sc);
+            float4 sg = moe_scale_pv<V4>(w1, cb, cid, base_sc, r, li >> 1u, ng, srows, u8sc);
+            float4 su = moe_scale_pv<V4>(w1, cb, cid, base_sc, r_up, li >> 1u, ng, srows, u8sc);
             if (is_pv3) {
                 uint32_t hvg2 = __ldg(w1 + base_w + hi_w + hi2 + r * nl + li);
                 uint32_t hvu2 = __ldg(w1 + base_w + hi_w + hi2 + r_up * nl + li);
-                ag += sg * moe_dot_pv_smem(wg, xv, hvg, hvg2, sh_pv3);
-                au += su * moe_dot_pv_smem(wu, xv, hvu, hvu2, sh_pv3);
+                ag += moe_dot_pv_smem<V4>(sg, wg, xv, hvg, hvg2, sh_pv3);
+                au += moe_dot_pv_smem<V4>(su, wu, xv, hvu, hvu2, sh_pv3);
             } else {
-                ag += sg * moe_dot_pv_reg(wg, xv, hvg, cbreg, has_hi);
-                au += su * moe_dot_pv_reg(wu, xv, hvu, cbreg, has_hi);
+                ag += moe_dot_pv_reg<V4>(sg, wg, xv, hvg, cbreg, has_hi);
+                au += moe_dot_pv_reg<V4>(su, wu, xv, hvu, cbreg, has_hi);
             }
         }
     } else {
@@ -2382,6 +2420,7 @@ __global__ void k_moe_gu_dec(const uint4 * __restrict__ w4, const uint32_t * __r
 }
 
 /* Native CUDA MoE down_proj slot-split decode kernel (32 rows/CTA, 8 lanes/row). */
+template <bool V4>
 __global__ void k_moe_dn_slot_dec(const uint4 * __restrict__ w4, const uint32_t * __restrict__ et,
                                   const uint32_t * __restrict__ topk_ids, const float * __restrict__ topk_wts,
                                   const uint4 * __restrict__ a4, float * __restrict__ dtmp,
@@ -2417,16 +2456,16 @@ __global__ void k_moe_dn_slot_dec(const uint4 * __restrict__ w4, const uint32_t 
         uint32_t nl = K >> 6u; /* 8 for K=512 */
         uint4 w = __ldg(w4 + bw4 + r_safe * nl + j);
         uint32_t hv = has_hi ? __ldg(w1 + base_w + hi_w + r_safe * nl + j) : 0u;
-        float sc = moe_scale_val(w1, base_sc, r_safe, j >> 1u, ng, N, u8sc);
+        float4 sc = moe_scale_pv<V4>(w1, cb, cid, base_sc, r_safe, j >> 1u, ng, N, u8sc);
         uint4 xv[8];
         #pragma unroll
         for (uint32_t ii = 0u; ii < 8u; ii++) xv[ii] = a4[ab8 + ii * 8u + j];
         if (is_pv3) {
             uint32_t hv2 = __ldg(w1 + base_w + hi_w + N * nl + r_safe * nl + j);
-            acc = sc * moe_dot_pv_smem(w, xv, hv, hv2, sh_pv3);
+            acc = moe_dot_pv_smem<V4>(sc, w, xv, hv, hv2, sh_pv3);
         } else {
             uint32_t cbreg = has_hi ? cb[64u + lane] : cb[32u + (lane & 15u)];
-            acc = sc * moe_dot_pv_reg(w, xv, hv, cbreg, has_hi);
+            acc = moe_dot_pv_reg<V4>(sc, w, xv, hv, cbreg, has_hi);
         }
     } else {
         uint32_t cb_nf4 = cb[lane & 15u];
@@ -2478,8 +2517,17 @@ __global__ void k_moe_tiles(const uint32_t * __restrict__ ids, uint32_t * __rest
     }
 }
 
+struct MoeSc { half2 c0, c1; };   /* v3: c0 = scalar scale twice; v4: the matrix columns */
+
+template <bool V4>
+__device__ __forceinline__ MoeSc moe_sc16(float4 s) {
+    if (!V4) return { __float2half2_rn(s.x), unpack_h2(0u) };
+    return { __floats2half2_rn(s.x, s.y), __floats2half2_rn(s.z, s.w) };
+}
+
+template <bool V4>
 __device__ __forceinline__ uint4 dequant8_pv(uint32_t w16, uint32_t h1, uint32_t h2, uint32_t hb,
-                                             uint32_t cb0, uint32_t cb1, half2 sc, bool has_hi, bool is_pv3) {
+                                             uint32_t cb0, uint32_t cb1, MoeSc sc, bool has_hi, bool is_pv3) {
     auto dec = [&](uint32_t s) -> uint32_t {
         uint32_t c = (w16 >> (4u * s)) & 15u;
         if (has_hi) c |= ((h1 >> (hb + s)) & 1u) << 4u;
@@ -2488,7 +2536,9 @@ __device__ __forceinline__ uint4 dequant8_pv(uint32_t w16, uint32_t h1, uint32_t
             const uint32_t e2 = __shfl_sync(0xffffffffu, cb1, c);
             if ((h2 >> (hb + s)) & 1u) e = e2;
         }
-        half2 v = __hmul2(unpack_h2(e), sc);
+        half2 v = V4 ? __hfma2(sc.c0, unpack_h2((e & 0xffffu) | (e << 16u)),
+                               __hmul2(sc.c1, unpack_h2((e >> 16u) | (e & 0xffff0000u))))
+                     : __hmul2(unpack_h2(e), sc.c0);
         return *reinterpret_cast<uint32_t *>(&v);
     };
     return make_uint4(dec(0u), dec(1u), dec(2u), dec(3u));
@@ -2504,7 +2554,7 @@ __device__ __forceinline__ uint4 dequant8_nf4(uint32_t wq, uint32_t cb0, half2 s
     return make_uint4(dec(0u), dec(1u), dec(2u), dec(3u));
 }
 
-template <bool DOWN>
+template <bool DOWN, bool V4>
 __global__ void __launch_bounds__(256, 3)
 k_moe_tc(const uint4 * __restrict__ blob, const uint32_t * __restrict__ et, const uint32_t * __restrict__ cbw,
          const uint32_t * __restrict__ pairs, const uint4 * __restrict__ tiles, const uint32_t * __restrict__ n_tiles,
@@ -2585,16 +2635,16 @@ k_moe_tc(const uint4 * __restrict__ blob, const uint32_t * __restrict__ et, cons
             const uint4 wa = __ldg(blob + (base_w >> 2u) + at_a), wb = __ldg(blob + (base_w >> 2u) + at_b);
             const uint32_t h1a = has_hi ? __ldg(hi_base + at_a) : 0u, h1b = has_hi ? __ldg(hi_base + at_b) : 0u;
             const uint32_t h2a = is_pv3 ? __ldg(hi_base + hi2 + at_a) : 0u, h2b = is_pv3 ? __ldg(hi_base + hi2 + at_b) : 0u;
-            const half2 sca = ok_a ? __float2half2_rn(moe_scale_val(w1, base_sc, ra_s, li >> 1u, ng, rows, u8)) : unpack_h2(0u);
-            const half2 scb = ok_b ? __float2half2_rn(moe_scale_val(w1, base_sc, rb_s, li >> 1u, ng, rows, u8)) : unpack_h2(0u);
+            const MoeSc sca = moe_sc16<V4>(ok_a ? moe_scale_pv<V4>(w1, cbw, cid, base_sc, ra_s, li >> 1u, ng, rows, u8) : make_float4(0.0f, 0.0f, 0.0f, 0.0f));
+            const MoeSc scb = moe_sc16<V4>(ok_b ? moe_scale_pv<V4>(w1, cbw, cid, base_sc, rb_s, li >> 1u, ng, rows, u8) : make_float4(0.0f, 0.0f, 0.0f, 0.0f));
             for (uint32_t q = 0u; q < 8u; q++) {
                 const uint32_t qw = q >> 1u;
                 const uint32_t w0a = (qw < 2u) ? ((qw == 0u) ? wa.x : wa.y) : ((qw == 2u) ? wa.z : wa.w);
                 const uint32_t w0b = (qw < 2u) ? ((qw == 0u) ? wb.x : wb.y) : ((qw == 2u) ? wb.z : wb.w);
                 const uint32_t wsa = (q & 1u) ? (w0a >> 16u) : w0a, wsb = (q & 1u) ? (w0b >> 16u) : w0b;
                 const uint32_t hb = q << 2u;
-                *reinterpret_cast<uint4 *>(&sm.mm.A[r_lo * MOE_STR + lane_li * 8u]) = dequant8_pv(wsa, h1a, h2a, hb, cb0, cb1, sca, has_hi, is_pv3);
-                *reinterpret_cast<uint4 *>(&sm.mm.A[(r_lo + 64u) * MOE_STR + lane_li * 8u]) = dequant8_pv(wsb, h1b, h2b, hb, cb0, cb1, scb, has_hi, is_pv3);
+                *reinterpret_cast<uint4 *>(&sm.mm.A[r_lo * MOE_STR + lane_li * 8u]) = dequant8_pv<V4>(wsa, h1a, h2a, hb, cb0, cb1, sca, has_hi, is_pv3);
+                *reinterpret_cast<uint4 *>(&sm.mm.A[(r_lo + 64u) * MOE_STR + lane_li * 8u]) = dequant8_pv<V4>(wsb, h1b, h2b, hb, cb0, cb1, scb, has_hi, is_pv3);
                 if (tid < (hi16 ? 128u : 64u)) {
                     const uint32_t k_base = q * lpr * 8u + tg * 32u;
                     *reinterpret_cast<uint4 *>(&sm.mm.B[b_tok * MOE_STR + b_vec * 8u]) = b_valid
@@ -3308,7 +3358,8 @@ extern "C" int p36_cu_bcq_hc_up_mean(const void *w, const float *lo, const float
 }
 
 /* ---- BCQ MoE ---- */
-extern "C" int p36_cu_bcq_moe(const p36_cu_moe_args *a) {
+template <bool V4>
+static int cu_bcq_moe(const p36_cu_moe_args *a) {
     SET_DEV();
     const uint32_t M = a->M, K = a->K, I = a->I, top_k = a->top_k;
     const uint32_t pairs = M * top_k;
@@ -3340,12 +3391,12 @@ extern "C" int p36_cu_bcq_moe(const p36_cu_moe_args *a) {
         k_wht32_f32_to_f16<<<(M * (K >> 5u) + 7u) / 8u, 256u, 0, g.stream>>>(
             a->x, (const uint32_t *)a->signs, (half2 *)g.x16, M, K, a->gu_rot, a->gu_signs_off);
         k_moe_tiles<<<1u, 256u, 0, g.stream>>>(a->ids, d_pairs, d_tiles, d_nt, M, top_k);
-        k_moe_tc<false><<<dim3((I + 63u) / 64u, max_tiles), 256u, 0, g.stream>>>(
+        k_moe_tc<false, V4><<<dim3((I + 63u) / 64u, max_tiles), 256u, 0, g.stream>>>(
             (const uint4 *)a->blob, (const uint32_t *)a->et, (const uint32_t *)a->cb_gu,
             d_pairs, d_tiles, d_nt, g.x16, NULL, act, 2u * I, K, top_k);
         k_wht32_f32_to_f16<<<(pairs * (I >> 5u) + 7u) / 8u, 256u, 0, g.stream>>>(
             act, (const uint32_t *)a->signs, (half2 *)mid16, pairs, I, a->dn_rot, a->dn_signs_off);
-        k_moe_tc<true><<<dim3((K + 127u) / 128u, max_tiles), 256u, 0, g.stream>>>(
+        k_moe_tc<true, V4><<<dim3((K + 127u) / 128u, max_tiles), 256u, 0, g.stream>>>(
             (const uint4 *)a->blob, (const uint32_t *)a->et, (const uint32_t *)a->cb_dn,
             d_pairs, d_tiles, d_nt, mid16, a->wts, act, K, I, top_k);
         k_moe_reduce<<<dim3((K + 255u) / 256u, M), 256u, 0, g.stream>>>(
@@ -3370,12 +3421,12 @@ extern "C" int p36_cu_bcq_moe(const p36_cu_moe_args *a) {
 
     k_wht32_f32_to_f16<<<(M * (K >> 5u) + 7u) / 8u, 256u, 0, g.stream>>>(
         a->x, (const uint32_t *)a->signs, (half2 *)g.x16, M, K, a->gu_rot, a->gu_signs_off);
-    k_moe_gu_dec<<<dim3((I + 7u) >> 3u, top_k, M), 256u, 0, g.stream>>>(
+    k_moe_gu_dec<V4><<<dim3((I + 7u) >> 3u, top_k, M), 256u, 0, g.stream>>>(
         (const uint4 *)a->blob, (const uint32_t *)a->et, a->ids, (const uint4 *)g.x16,
         mid, (const uint32_t *)a->cb_gu, M, K, I, top_k);
     k_wht32_f32_to_f16<<<(pairs * (I >> 5u) + 7u) / 8u, 256u, 0, g.stream>>>(
         mid, (const uint32_t *)a->signs, (half2 *)mid16, pairs, I, a->dn_rot, a->dn_signs_off);
-    k_moe_dn_slot_dec<<<dim3((K + 31u) >> 5u, M, top_k), 256u, 0, g.stream>>>(
+    k_moe_dn_slot_dec<V4><<<dim3((K + 31u) >> 5u, M, top_k), 256u, 0, g.stream>>>(
         (const uint4 *)a->blob, (const uint32_t *)a->et, a->ids, a->wts, (const uint4 *)mid16,
         dtmp, (const uint32_t *)a->cb_dn, M, K, I, top_k);
     k_moe_reduce<<<dim3((K + 255u) / 256u, M), 256u, 0, g.stream>>>(
@@ -3383,6 +3434,10 @@ extern "C" int p36_cu_bcq_moe(const p36_cu_moe_args *a) {
     CHK(cudaGetLastError());
     prof_end(P_MOE_DEC);
     return 1;
+}
+
+extern "C" int p36_cu_bcq_moe(const p36_cu_moe_args *a) {
+    return a->v4 ? cu_bcq_moe<true>(a) : cu_bcq_moe<false>(a);
 }
 
 /* ---- Generic Matmul / Norm / Activation / Router / Top2 ---- */

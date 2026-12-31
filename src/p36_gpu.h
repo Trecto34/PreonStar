@@ -1855,7 +1855,7 @@ void p36_gpu_bcq_upload_prof_dump(const char *phase);
 int p36_gpu_bcq_set_codebooks(const uint32_t cb_gu[P36_BCQ_CB_WORDS], const uint32_t cb_dn[P36_BCQ_CB_WORDS]);
 /* BCQ v4 codebooks: [0..191] as above, then T[codec - 2][group byte] as two words of f16 matrix columns
  * (M00,M10),(M01,M11), scale step included. A layer whose expert table has P36_BCQ_ET_V4 reads this buffer;
- * other layers (the MTP head) keep the buffers above. Vulkan only. */
+ * other layers (the MTP head) keep the buffers above. */
 #define P36_BCQ_CB_V4_WORDS (P36_BCQ_CB_WORDS + 3u * 512u)
 #define P36_BCQ_ET_U8 0x100u
 #define P36_BCQ_ET_V4 0x200u

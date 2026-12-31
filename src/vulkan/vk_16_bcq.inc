@@ -790,10 +790,6 @@ int p36_gpu_bcq_set_codebooks(const uint32_t cb_gu[P36_BCQ_CB_WORDS], const uint
 int p36_gpu_bcq_set_codebooks_v4(const uint32_t cb[P36_BCQ_CB_V4_WORDS]) {
     pthread_mutex_lock(&p36_vk_mu);
     int ok = cb && p36_vk.ready;
-    if (ok && p36_cu_on()) {
-        fprintf(stderr, "p36: BCQ v4 packs need the Vulkan backend (no CUDA kernels yet)\n");
-        ok = 0;
-    }
     if (ok) {
         p36_vk_tensor_free_unlocked(p36_vk_bcq.cb_v4);
         p36_vk_bcq.cb_v4 = p36_vk_bcq_arena_alloc_unlocked(P36_BCQ_CB_V4_WORDS * sizeof(uint32_t));
@@ -1634,7 +1630,8 @@ static int p36_cu_bcq_moe_unlocked(p36_gpu_tensor *out, const p36_gpu_tensor *x,
     const p36_gpu_tensor *signs = l->signs_buf ? l->signs_buf : (p36_vk_bcq.signs ? p36_vk_bcq.signs : p36_vk_bcq.cb_gu);
     p36_cu_moe_args a = {
         .blob = p36_cu_ptr(l->blob), .et = p36_cu_ptr(l->et),
-        .cb_gu = p36_cu_ptr(p36_vk_bcq.cb_gu), .cb_dn = p36_cu_ptr(p36_vk_bcq.cb_dn),
+        .cb_gu = p36_cu_ptr(l->v4 ? p36_vk_bcq.cb_v4 : p36_vk_bcq.cb_gu),
+        .cb_dn = p36_cu_ptr(l->v4 ? p36_vk_bcq.cb_v4 : p36_vk_bcq.cb_dn),
         .signs = p36_cu_ptr(signs), .x = (const float *)p36_cu_ptr(x),
         .ids = (const uint32_t *)p36_cu_ptr(ids), .wts = (const float *)p36_cu_ptr(wts),
         .shared_out = sh ? (const float *)p36_cu_ptr(shared_out) : NULL,
@@ -1642,6 +1639,7 @@ static int p36_cu_bcq_moe_unlocked(p36_gpu_tensor *out, const p36_gpu_tensor *x,
         .out = (float *)p36_cu_ptr(out), .M = M, .K = l->K, .I = l->I, .top_k = top_k,
         .gu_rot = l->gu_rot ? 1u : 0u, .gu_signs_off = l->gu_signs_off,
         .dn_rot = l->dn_rot ? 1u : 0u, .dn_signs_off = l->dn_signs_off,
+        .v4 = l->v4,
     };
     if (!a.blob || !a.et || !a.cb_gu || !a.cb_dn || !a.signs || !a.x || !a.ids || !a.wts || !a.out ||
         (sh && (!a.shared_out || !a.shared_scalar))) return 0;
@@ -1664,7 +1662,7 @@ int p36_gpu_bcq_moe_tensor(p36_gpu_tensor *out, const p36_gpu_tensor *x,
     pthread_mutex_lock(&p36_vk_mu);
     const p36_vk_bcq_moe_entry *l = &p36_vk_bcq.moe[layer];
     if (!p36_vk.ready || !l->ready || !p36_vk_bcq.cb_gu || !p36_vk_bcq.cb_dn ||
-        (l->v4 && (!p36_vk_bcq.cb_v4 || p36_cu_on()))) {
+        (l->v4 && !p36_vk_bcq.cb_v4)) {
         pthread_mutex_unlock(&p36_vk_mu);
         return 0;
     }

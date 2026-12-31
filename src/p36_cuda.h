@@ -55,6 +55,7 @@ typedef struct {
     const float *shared_out, *shared_scalar;
     float *out;
     uint32_t M, K, I, top_k, gu_rot, gu_signs_off, dn_rot, dn_signs_off;
+    int v4;                    /* BCQ v4 experts: cb_gu and cb_dn hold P36_BCQ_CB_V4_WORDS */
 } p36_cu_moe_args;
 int p36_cu_bcq_moe(const p36_cu_moe_args *a);
 

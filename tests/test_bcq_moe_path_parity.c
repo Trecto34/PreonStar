@@ -1,6 +1,7 @@
 /* BCQ expert layer against the NumPy decoder, through p36_gpu_bcq_moe_tensor: M=1 (plain), M=3 (dedup) and
  * M=24 (grouped prefill), with real weights of a v3 or v4 pack.
- *   tests/bcq_moe_path_parity_gen.py PACK DIR && ./tests/test_bcq_moe_path_parity DIR */
+ *   tests/bcq_moe_path_parity_gen.py PACK DIR && ./tests/test_bcq_moe_path_parity DIR
+ * With a WITH_CUDA=1 build, P36_CUDA_BACKEND=1 tests the CUDA kernels. */
 #include "p36_gpu.h"
 #include <math.h>
 #include <stdio.h>

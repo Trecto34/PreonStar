@@ -45,7 +45,7 @@ Flagship BCQ & Inkling-2 Targets (directory download via hf / huggingface-cli):
   qwen4-bcq
        Qwen4-35B-A3B-BCQ-M (BCQ v4) from $QWEN4_BCQ_REPO,
        about 12.43 GiB GPU weights + 10.13 GiB mmap'd ple_ngram.bin + optional MTP/vision.
-       Needs PreonStar v2026.12.30 or newer and Vulkan (--cuda needs a v3 pack).
+       Needs PreonStar v2026.12.30 or newer (--cuda needs a later build).
 
   qwen4-bcq-unbound
        Qwen4-35B-A3B-Unbound-BCQ (v3.0) from $QWEN4_BCQ_UNBOUND_REPO.
